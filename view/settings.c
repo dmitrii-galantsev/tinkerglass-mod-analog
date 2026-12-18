@@ -29,6 +29,7 @@ static int choice(const char *v, const char *const *labels, int dflt) {
     for (int i = 0; labels[i]; i++) if (!strcmp(v, labels[i])) return i;
     return dflt;
 }
+static const char *const PICTURE_CALM[] = { "Off", "Colour", "Colour + edges", NULL };   /* picture.h's PICTURE_CALM_* */
 static const char *const HUD_SIDE[] = { "Off", "Left", "Right", "Center", NULL };
 static const char *const HUD_VPOS[] = { "Bottom", "Middle", "Top", NULL };
 static const char *const HUD_SIZE[] = { "Small", "Medium", "Large", "Extra large", NULL };
@@ -43,6 +44,7 @@ void settings_read(const char *path, analog_settings_t *s) {
     s->gamma = 100;
     s->click_filter = 2;
     s->temporal = 1;
+    s->picture_calm = 0;
     s->channel_filter = 1;
     s->steady_black = 1;
     s->flywheel = 1;
@@ -73,6 +75,7 @@ void settings_read(const char *path, analog_settings_t *s) {
         if (!strcmp(line, "sync_flywheel")) s->flywheel = on(v, 1);
         if (!strcmp(line, "hold_lost_lines")) s->hold_lost = on(v, 1);
         if (!strcmp(line, "temporal_filter")) s->temporal = on(v, 1);
+        if (!strcmp(line, "picture_calm")) s->picture_calm = choice(v, PICTURE_CALM, 0);
         if (!strcmp(line, "cp_offload")) s->cp_offload = on(v, 1);
         if (!strcmp(line, "hud_side")) s->hud_side = choice(v, HUD_SIDE, 3);
         if (!strcmp(line, "hud_vpos")) s->hud_vpos = choice(v, HUD_VPOS, 2);
@@ -81,11 +84,14 @@ void settings_read(const char *path, analog_settings_t *s) {
     fclose(f);
 }
 
-void settings_apply(const analog_settings_t *s, int *despike, int *steady, int *calm, int *lowpass, int *flywheel, int *hold) {
+void settings_apply(const analog_settings_t *s, int *despike, int *steady, int *calm, int *lowpass, int *flywheel, int *hold,
+                    int *picture, int *chroma_lp) {
     *despike = s->click_filter;
     *steady = s->steady_black;
     *flywheel = s->flywheel;
     __atomic_store_n(hold, s->hold_lost, __ATOMIC_RELAXED);
     __atomic_store_n(lowpass, s->channel_filter, __ATOMIC_RELAXED);
     __atomic_store_n(calm, s->temporal, __ATOMIC_RELAXED);
+    __atomic_store_n(picture, s->picture_calm, __ATOMIC_RELAXED);
+    *chroma_lp = s->picture_calm != 0;
 }

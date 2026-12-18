@@ -8,6 +8,7 @@
 #include <unistd.h>
 
 static int fails;
+static int picture, chroma_lp;     /* picture_calm, as settings_apply sets it */
 #define CHECK(c) do { if (!(c)) { fails++; printf("FAIL %s:%d: %s\n", __FILE__, __LINE__, #c); } } while (0)
 #define CHECK_GRADE(c, ...) do { if (!(c)) { fails++; printf("FAIL %s:%d: ", __FILE__, __LINE__); printf(__VA_ARGS__); puts(""); } } while (0)
 
@@ -28,7 +29,7 @@ static int second_field(int temporal) {
     static field_t f;
     analog_settings_t s = from(temporal ? "temporal_filter=1\n" : "temporal_filter=0\n");
     int despike = 1, steady = 0, lowpass = 0, fly = 1;
-    settings_apply(&s, &despike, &steady, &g_calm, &lowpass, &fly, &g_hold_lost);
+    settings_apply(&s, &despike, &steady, &g_calm, &lowpass, &fly, &g_hold_lost, &picture, &chroma_lp);
     memset(&m, 0, sizeof m);
     memset(&f, 0, sizeof f);
     f.h = 240;
@@ -46,7 +47,7 @@ static int click(int on) {
     analog_settings_t s = from(on ? "click_filter=Single samples\n" : "click_filter=Off\n");
     int calm = 1, lowpass = 0, hold = 1;
     memset(&d, 0, sizeof d);
-    settings_apply(&s, &d.despike, &d.steady_black, &calm, &lowpass, &d.flywheel, &hold);
+    settings_apply(&s, &d.despike, &d.steady_black, &calm, &lowpass, &d.flywheel, &hold, &picture, &d.chroma_lp);
     int16_t x[9] = { 0, 100, 0, -100, 20000, -100, 0, 100, 0 };
     despike_q13(&d, x, 8, NULL);
     return x[4];
@@ -468,6 +469,20 @@ int main(void) {
     CHECK(s.channel_filter == 1 && s.steady_black == 1 && s.flywheel == 1 && s.hold_lost == 1);
     CHECK(s.hud_side == 3 && s.hud_vpos == 2 && s.hud_size == 1);
     CHECK(s.cp_offload == 1);
+    CHECK(s.picture_calm == 0);
+    s = from("picture_calm=Colour\n");
+    CHECK(s.picture_calm == PICTURE_CALM_COLOUR);
+    s = from("picture_calm=Colour + edges\n");
+    CHECK(s.picture_calm == PICTURE_CALM_EDGES);
+    {
+        int despike, steady, calm, lowpass, fly, hold;
+        settings_apply(&s, &despike, &steady, &calm, &lowpass, &fly, &hold, &picture, &chroma_lp);
+        CHECK(picture == PICTURE_CALM_EDGES && chroma_lp == 1);
+        s = from("picture_calm=something else\n");
+        CHECK(s.picture_calm == 0);
+        settings_apply(&s, &despike, &steady, &calm, &lowpass, &fly, &hold, &picture, &chroma_lp);
+        CHECK(picture == PICTURE_CALM_OFF && chroma_lp == 0);
+    }
     s = from("cp_offload=0\n");
     CHECK(s.cp_offload == 0);
     s = from("record_fields=1\nbandwidth=20 MHz\nclick_filter=Off\ntemporal_filter=0\n");
@@ -517,10 +532,10 @@ int main(void) {
     {
         int despike = 0, steady = 0, calm = 1, lowpass = 0, fly = 0, hold = 0;
         s = from("click_filter=Phase impulses\nchannel_filter=1\nsteady_black=1\n");
-        settings_apply(&s, &despike, &steady, &calm, &lowpass, &fly, &hold);
+        settings_apply(&s, &despike, &steady, &calm, &lowpass, &fly, &hold, &picture, &chroma_lp);
         CHECK(despike == CVBS_CLICK_IMPULSES && steady == 1 && lowpass == 1 && fly == 1 && hold == 1);
         s = from("sync_flywheel=0\nhold_lost_lines=0\n");
-        settings_apply(&s, &despike, &steady, &calm, &lowpass, &fly, &hold);
+        settings_apply(&s, &despike, &steady, &calm, &lowpass, &fly, &hold, &picture, &chroma_lp);
         CHECK(fly == 0 && hold == 0);
     }
 

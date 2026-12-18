@@ -65,6 +65,7 @@ typedef struct {
     int      despike;          /* click filter of the phase8 path: CVBS_CLICK_* (default CVBS_CLICK_SPIKES) */
     int      steady_black;     /* 1 = each line takes the smoothed blanking level instead of its own back porch's */
     int      flywheel;         /* 1 = line and field flywheel (pulses only where predicted; default), 0 = any pulse */
+    int      chroma_lp;        /* 1 = a further [1 2 1] low-pass on each line's chroma samples (picture_calm) */
     cvbs_std_t force_std;      /* CVBS_STD_AUTO, NTSC, or PAL */
 
     /* Discriminator state */

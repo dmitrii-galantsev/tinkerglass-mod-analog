@@ -516,6 +516,30 @@ typedef struct {
     int            avg;         /* average with the delay line */
 } chroma_cfg_t;
 
+/* About [1 2 1] / 4 over a line's chroma samples (3.84 MHz apart), as (c + (l + r) / 2) / 2 rounded like SHADD and
+ * URHADD: the band-pass lets about 1.6 MHz of noise either side of the subcarrier through, more than an FPV camera's
+ * colour fills (setting picture_calm). n is a multiple of 8; the edge samples are repeated. */
+static void chroma_lowpass(int16_t *x, int n)
+{
+    int i = 0;
+    int32_t prev = x[0];
+#if CVBS_NEON
+    int16x8_t before = vdupq_n_s16(x[0]), now = vld1q_s16(x);
+    for (; i < n; i += 8) {
+        const int16x8_t next = i + 8 < n ? vld1q_s16(x + i + 8) : vdupq_n_s16(x[n - 1]);
+        const int16x8_t side = vhaddq_s16(vextq_s16(before, now, 7), vextq_s16(now, next, 1));
+        vst1q_s16(x + i, vrhaddq_s16(now, side));
+        before = now; now = next;
+    }
+    return;
+#endif
+    for (; i < n; i++) {
+        const int32_t c = x[i], next = x[i + 1 < n ? i + 1 : n - 1];
+        x[i] = (int16_t)((c + hadd16(prev, next) + 1) >> 1);
+        prev = c;
+    }
+}
+
 static void chroma_line(const int16_t *x, const chroma_cfg_t *c, int16_t *dr, int16_t *dg, int16_t *db)
 {
 #if CVBS_NEON
@@ -1837,6 +1861,11 @@ static void decode_scanline(fm_cvbs_demod_t *d, const int16_t *line, int avail, 
 
     int16_t dr[CVBS_CHROMA_MAX], dg[CVBS_CHROMA_MAX], db[CVBS_CHROMA_MAX];
     chroma_line(act - d->c_dec, &cc, dr, dg, db);
+    if (d->chroma_lp) {
+        chroma_lowpass(dr, cn);
+        chroma_lowpass(dg, cn);
+        chroma_lowpass(db, cn);
+    }
     for (int i = cn; i < cn + 8; i++) dr[i] = dg[i] = db[i] = 0;
     d->pal_prev_line  = d->line_ctr;
     d->pal_prev_valid = 1;
