@@ -36,5 +36,17 @@
     "version": 32,
     "fixed": "dji,no-change-rate",
     "most_ppm": 100
+  },
+  "iqcap": {
+    "$comment": "A short copy of the receive stream on request (view/iqcap.c, README.md \"IQ capture\"). dir: RAM (tmpfs) for requests, status and RAM captures, made by the viewer. sd_mount: where the goggles mount the card; sd_dir: captures copied there (dest=sd), names iq-<id>.*. A request older than stale_ms is refused. Bytes: at most max_bytes, and mem_margin_bytes must stay available; the card must keep sd_margin_bytes free.",
+    "dir": "/mnt/tg-analog-iq",
+    "sd_mount": "/mnt/media_rw/sdcard0",
+    "sd_dir": "/mnt/media_rw/sdcard0/TINKERGLASS/IQ",
+    "min_ms": 100,
+    "max_ms": 3000,
+    "stale_ms": 5000,
+    "max_bytes": 100663296,
+    "mem_margin_bytes": 50331648,
+    "sd_margin_bytes": 268435456
   }
 }

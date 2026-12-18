@@ -30,4 +30,14 @@
 #define TG_CLOCK_FIXED "dji,no-change-rate"
 #define TG_CLOCK_MOST_PPM 100
 
+#define TG_IQCAP_DIR "/mnt/tg-analog-iq"
+#define TG_IQCAP_SD_MOUNT "/mnt/media_rw/sdcard0"
+#define TG_IQCAP_SD_DIR "/mnt/media_rw/sdcard0/TINKERGLASS/IQ"
+#define TG_IQCAP_MIN_MS 100
+#define TG_IQCAP_MAX_MS 3000
+#define TG_IQCAP_STALE_MS 5000
+#define TG_IQCAP_MAX_BYTES 100663296
+#define TG_IQCAP_MEM_MARGIN_BYTES 50331648
+#define TG_IQCAP_SD_MARGIN_BYTES 268435456
+
 #endif /* TG_ANALOG_CONTRACT_H */

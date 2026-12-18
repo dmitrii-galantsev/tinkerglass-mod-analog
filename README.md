@@ -247,6 +247,41 @@ In the mod's run folder (`run/analog/`):
 
 Live Spectrum snapshots travel over a RAM-only abstract-namespace `AF_UNIX` `SOCK_DGRAM` socket bound by `channels` (no files written in `run/analog/` during continuous sweeps).
 
+## IQ capture
+
+A short copy of the receive stream the picture is decoding, for offline work ([view/iqcap.c](view/iqcap.c)). Nothing
+records unless asked, there is no setting, and the radio and its hook are not changed: the frames are the ones the
+picture gets, copied as they pass to the decoder. The paths and limits are `iqcap` in [contract.json](contract.json).
+
+- **Ask** (only while a live picture runs): write the one line `id=<16 lowercase hex> ms=<100..3000> dest=ram|sd\n` to a
+  new file and rename or link it to `iqcap.req` in `/mnt/tg-analog-iq` (RAM; the picture makes the folder). It is
+  read within a second and removed, good or not. A request older than 5 s, a line that is not exactly that, an id
+  that has an answer already, a duration out of range, too few bytes free (at most 96 MB, and 48 MB of RAM must stay
+  available) or a stream format nobody knows is refused. One capture at a time.
+- **Status**: `<id>.status`, `state=armed|capturing|writing|done|failed`, with `reason=` when it failed. `done` comes
+  after every file is closed.
+- **Files**, in the same folder: `<id>.iqp`, the frames as the radio sent them: IQP1 header (16 bytes) and its payload,
+  `n` bytes for PHASE8 and IQ44, `2n + 4` for PH8X2, `8n` for IQ8X4, `2n + 16` for IQ8_MRC4 (all four antennas combined
+  on the radio, after a prelude of their powers: what the picture gets with All four and CP offload), and none in a
+  frame without samples (a pause or loss marker). `analog_view -r <id>.iqp` replays it. The first frame's `lost` is set
+  to 0 (it was before the capture; `lead_lost` in the metadata). `<id>.idx`: 24 bytes a frame, `iqcap_idx_t` in
+  [view/iqcap.h](view/iqcap.h) (arrival time, stream position, run, gain, epoch). `<id>.meta`: `key=value` lines:
+  `result` (`clean`: nothing lost, no pause, sequence gap, overrun, restart, run change or format change; else `lossy`;
+  `failed` with `reason`), `format` and `content` (which data it is: I/Q or phase, combined or not), `frames`,
+  `samples`, `bytes`, `lost` (samples), `lost_frames`, `pauses`, `sequence_gaps`, `overruns`, `restarts`,
+  `gain_changes`, `synced_pct` (of the picture's fields meanwhile), the channel, and the settings as `setting.*`.
+  The RAM files stay until the host removes them or the goggles restart.
+- **`dest=sd`**: the same capture, then copied by the capture thread to `TINKERGLASS/IQ/iq-<id>.{iqp,idx,meta}` on the
+  card, only if the card is mounted at `/mnt/media_rw/sdcard0`, FAT or exFAT, on an SD card (never internal flash), with
+  the capture and 256 MB more free. Never overwrites; a copy slower than 2 MB/s (after 30 s) fails and leaves its
+  `.part`. Then the RAM copies are removed.
+- **Cost**: idle, one `lstat` a second in a thread of normal priority. While capturing, the radio's reader copies each
+  frame into RAM reserved before the start (about 31 MB a second for IQ8_MRC4); no lock, wait or allocation on its way.
+
+The frame-size rule and the idea of a tee beside the decoder follow yi5's raw capture
+([tinkerglass-mod-analog PR #21](https://github.com/tinkerglass-org/tinkerglass-mod-analog/pull/21)); IQ8_MRC4 is
+added here.
+
 ## The ANALOG row
 
 The class map is in [RE-aircraft-switch.md](RE-aircraft-switch.md). Three pointers in `libew_gls.so` are replaced from
