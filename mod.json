@@ -3,7 +3,7 @@
   "sdk": "^1.0.0",
   "id": "analog",
   "name": "Analog FPV",
-  "version": "0.6.0+tg.6",
+  "version": "0.6.0+tg.7",
   "summary": "Analog 5.8 GHz video, received by the goggles' own radio.",
   "description": "Analog video via the goggles' own O4 radio, no receiver module. Combines all four antennas for a steadier picture on weak links. Adds ANALOG to the Select Aircraft menu. Experimental picture controls. Goggles 3, firmware 01.00.1600 only.",
   "authors": [
@@ -257,6 +257,7 @@
     "hud_side": {
       "type": "enum",
       "label": "Reception HUD",
+      "section": "hud",
       "default": "Center",
       "options": [
         "Center",
@@ -270,6 +271,7 @@
     "hud_vpos": {
       "type": "enum",
       "label": "HUD position",
+      "section": "hud",
       "default": "Top",
       "options": [
         "Top",
@@ -282,6 +284,7 @@
     "hud_size": {
       "type": "enum",
       "label": "HUD size",
+      "section": "hud",
       "default": "Medium",
       "options": [
         "Small",
@@ -295,6 +298,7 @@
     "click_filter": {
       "type": "enum",
       "label": "Click filter",
+      "section": "signal",
       "default": "Phase impulses",
       "options": [
         "Off",
@@ -307,6 +311,7 @@
     "channel_filter": {
       "type": "bool",
       "label": "Channel filter",
+      "section": "signal",
       "default": true,
       "live": true,
       "help": "All four antennas: a 6 MHz low-pass on the combined signal before its phase is taken. On recordings of a weak link about 1 dB less noise, the finest detail a little softer. Applies at once."
@@ -314,6 +319,7 @@
     "steady_black": {
       "type": "bool",
       "label": "Steady black level",
+      "section": "signal",
       "default": true,
       "live": true,
       "help": "Each line takes the black level learnt from clean lines instead of its own: fewer bright and dark stripes on a weak link, no dark band after a Wi-Fi burst. Applies at once."
@@ -321,6 +327,7 @@
     "weak_picture": {
       "type": "bool",
       "label": "Calm weak picture",
+      "section": "signal",
       "default": true,
       "live": true,
       "help": "On a weak link the decoder narrows its bandwidth as the noise grows: much less grain and colour confetti, softer detail and paler colour on small things. A strong picture is unchanged. Applies at once."
@@ -328,6 +335,7 @@
     "sync_flywheel": {
       "type": "bool",
       "label": "Sync flywheel",
+      "section": "signal",
       "default": true,
       "live": true,
       "help": "Line and field syncs are taken only where the camera's timing puts them; in noise the picture keeps its place instead of tearing or jumping. Off: any sync pulse is taken, and the antennas in the headband are not used. Applies at once."
@@ -335,6 +343,7 @@
     "hold_lost_lines": {
       "type": "bool",
       "label": "Hold lost lines",
+      "section": "signal",
       "default": true,
       "live": true,
       "help": "Lines with nothing of the picture left (the signal gone for a moment) show the frame before's, for up to two frames. Applies at once."
@@ -342,6 +351,7 @@
     "temporal_filter": {
       "type": "bool",
       "label": "Temporal filter",
+      "section": "signal",
       "default": true,
       "live": true,
       "help": "Mixes still parts of the picture with the frame before: less grain, by the noise the decoder measures. Also mends the dots left by clicks of a weak signal. Applies at once."
@@ -349,6 +359,7 @@
     "search_on_open": {
       "type": "bool",
       "label": "Search on open",
+      "section": "signal",
       "default": false,
       "live": true,
       "help": "Off by default: the channel matrix opens right away on your last channel so you can tune immediately or pick any channel. When on, opening in analog mode searches automatically if the last scan is old or found no video (never over a live picture)."
@@ -356,6 +367,7 @@
     "cp_offload": {
       "type": "bool",
       "label": "CP offload",
+      "section": "signal",
       "default": true,
       "live": true,
       "help": "All four antennas: offloads 4-antenna combining onto the radio's idle 624 MHz CP core, which leaves the goggles' own cores more idle. The picture has the same quality and comes a little later (estimated under 1 ms). Falls back automatically if unavailable. Off: the antennas in the headband are not used. The picture starts again within a second."
@@ -365,7 +377,19 @@
     "picture": {
       "label": "Picture tuning",
       "glyph": "picture",
-      "summary": "Colour, contrast, brightness and gamma"
+      "summary": "Colour, contrast, brightness, gamma, calm",
+      "hint": "On to adjust colour, contrast, brightness, gamma, calm"
+    },
+    "hud": {
+      "label": "Reception HUD",
+      "glyph": "hud",
+      "summary": "Place, position and size"
+    },
+    "signal": {
+      "label": "Signal filters",
+      "glyph": "filter",
+      "summary": "Click, channel, sync and decoder filters",
+      "count": true
     }
   },
   "menu": [

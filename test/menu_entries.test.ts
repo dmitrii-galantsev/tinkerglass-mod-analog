@@ -23,15 +23,29 @@ test("the quick bar and the Status menu's row open the channel list", () => {
   assert.equal(entry("stock_ui.c"), "channels");
 });
 
-test("the picture controls keep flat settings and gain section metadata and glyphs", () => {
+test("the settings keep flat keys and gain section metadata and glyphs", () => {
   const manifest = JSON.parse(readFileSync(join(MOD, "mod.json"), "utf8"));
-  const glyphs = { picture_tuning: "picture", saturation: "saturation", contrast: "contrast",
+  const pictureGlyphs = { picture_tuning: "picture", saturation: "saturation", contrast: "contrast",
     brightness: "brightness", gamma: "gamma", picture_calm: "calm" };
   assert.equal(manifest.sections?.picture?.label, "Picture tuning");
   assert.equal(manifest.sections?.picture?.glyph, "picture");
-  for (const [key, glyph] of Object.entries(glyphs)) {
+  assert.equal(manifest.sections?.picture?.summary, "Colour, contrast, brightness, gamma, calm");
+  assert.equal(manifest.sections?.picture?.hint, "On to adjust colour, contrast, brightness, gamma, calm");
+  for (const [key, glyph] of Object.entries(pictureGlyphs)) {
     assert.ok(manifest.config?.[key], `${key} stays in the flat config`);
     assert.equal(manifest.config[key].section, "picture", key);
     assert.equal(manifest.config[key].glyph, glyph, key);
   }
+  assert.equal(manifest.sections?.hud?.label, "Reception HUD");
+  assert.equal(manifest.sections?.hud?.glyph, "hud");
+  for (const key of ["hud_side", "hud_vpos", "hud_size"])
+    assert.equal(manifest.config?.[key]?.section, "hud", key);
+  assert.equal(manifest.sections?.signal?.label, "Signal filters");
+  assert.equal(manifest.sections?.signal?.glyph, "filter");
+  assert.equal(manifest.sections?.signal?.count, true);
+  for (const key of ["click_filter", "channel_filter", "steady_black", "weak_picture", "sync_flywheel",
+    "hold_lost_lines", "temporal_filter", "search_on_open", "cp_offload"])
+    assert.equal(manifest.config?.[key]?.section, "signal", key);
+  for (const key of ["bandwidth", "antennas", "picture_shape"])
+    assert.equal(manifest.config?.[key]?.section, undefined, `${key} stays on the mod page`);
 });
