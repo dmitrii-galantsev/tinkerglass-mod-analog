@@ -304,7 +304,8 @@ ANALOG row stays after DJI's rows, with a copy of the first aircraft tile that i
 - **The 2.4 GHz link to DJI's remotes is off while analog is on** ([view/gfsk.c](view/gfsk.c)). It is a module of its
   own that hops over its channels without a remote too. Its DJI service is stopped and the module put to sleep the way
   DJI leaves it with the goggles off: its radio off, its clock on. The goggles have no clock of their own and take the
-  time from this one at the next start. A module that does not answer is held in reset instead; its clock then stands
+  time from this one at the next start. A module that does not answer is held in reset instead (answers still queued
+  for DJI's service are read before ours is sent, so only a fresh one counts); its clock then stands
   still, and goggles switched off in analog start with the time they had when analog started. Leaving analog starts the
   service, which wakes the module and sets it up again. After a killed service the next one does; if the modded UI is
   gone as well, a power cycle does. Held in reset, the module was measured silent; asleep, not yet. In the first minute

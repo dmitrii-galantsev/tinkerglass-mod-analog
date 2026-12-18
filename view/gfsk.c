@@ -24,6 +24,8 @@
 #define L_OFF     5         /* what DJI sets when the goggles are switched off: radio off, the module's clock runs */
 #define FIND_MS   1000      /* it reports at least every 300 ms */
 #define ACK_MS    300       /* it answers within ~25 ms */
+#define DRAIN     4         /* transfers in a row without a power answer before ours is sent */
+#define FRAMES    8
 
 #ifndef gfsk_spi_open
 #define gfsk_spi_open() open(TG_GFSK_SPI, O_RDWR | O_CLOEXEC)
@@ -77,6 +79,32 @@ static int frame(const unsigned char *b, int from, int *type) {
     return -1;
 }
 
+/* Where the module's transfer starts in ours: its first frame, the one no other frame ends at. A second frame can lie
+ * at a lower index than the first when the first wraps over the end of our buffer. */
+static int start(const unsigned char *b) {
+    int at[FRAMES], end[FRAMES], n = 0, type;
+    for (int o = frame(b, 0, &type); o >= 0 && n < FRAMES; o = frame(b, o + 1, &type)) {
+        at[n] = o;
+        end[n++] = (o + (byte(b, o + 1) & 0x7f)) % XFER;
+    }
+    for (int i = 0; i < n; i++) {
+        int follows = 0;
+        for (int j = 0; j < n && !follows; j++) follows = j != i && end[j] == at[i];
+        if (!follows) return at[i];
+    }
+    return -1;
+}
+
+/* One transfer, 0 when it came. A read a signal cuts short is read again. */
+static int xfer(int fd, unsigned char *b) {
+    for (int i = 0; i < 4; i++) {
+        const ssize_t n = read(fd, b, XFER);
+        if (n == XFER) return 0;
+        if (n >= 0 || errno != EINTR) break;
+    }
+    return -1;
+}
+
 static int power(int fd, int at, int level) {
     unsigned char b[XFER] = {0};
     const unsigned char f[] = {0x69, 0x40 | (HEAD + 4), 0x56, (unsigned char)(T_POWER + level), T_POWER, 0, 0,
@@ -94,8 +122,10 @@ static int answered(const unsigned char *b) {
 
 #define SILENT    (-2)
 
-/* The agent must be gone: it reads the same device. 0 once the module sleeps; SILENT when no frame of its own comes,
- * as when it gives no transfers (held in reset, or asleep for more than ~30 s, measured); -1 otherwise. */
+/* The agent must be gone: it reads the same device. 0 once the module sleeps; SILENT when it gives no transfer for
+ * all of FIND_MS (held in reset, or asleep for more than ~30 s, measured); -1 otherwise. A failed read is not silence:
+ * only the whole window is. Answers the module gave the dying agent may still wait in the driver, and one of them
+ * would pass for ours: they are read first, until DRAIN transfers in a row carry none, and only then is ours sent. */
 static int asleep(void) {
     const int fd = gfsk_spi_open();
     if (fd < 0) {
@@ -103,14 +133,24 @@ static int asleep(void) {
         return -1;
     }
     unsigned char b[XFER];
-    int at = -1, type, ok = 0;
-    for (const long end = ms_now() + FIND_MS; at < 0 && ms_now() < end && read(fd, b, XFER) == XFER;)
-        at = frame(b, 0, &type);
-    if (at >= 0 && power(fd, at, L_OFF) == 0)
-        for (const long end = ms_now() + ACK_MS; !ok && ms_now() < end && read(fd, b, XFER) == XFER;)
-            ok = answered(b);
+    int at = -1, heard = 0, clean = 0, ok = 0;
+    for (const long end = ms_now() + FIND_MS; clean < DRAIN && ms_now() < end;) {
+        if (xfer(fd, b) < 0) {
+            usleep(5000);
+            continue;
+        }
+        heard = 1;
+        if (at < 0) at = start(b);
+        clean = at >= 0 && !answered(b) ? clean + 1 : 0;
+    }
+    if (clean == DRAIN && power(fd, at, L_OFF) == 0) {
+        for (const long end = ms_now() + ACK_MS; !ok && ms_now() < end;) {
+            if (xfer(fd, b) == 0) ok = answered(b);
+            else usleep(5000);
+        }
+    }
     close(fd);
-    return ok ? 0 : at < 0 ? SILENT : -1;
+    return ok ? 0 : heard ? -1 : SILENT;
 }
 
 /* The agent first: stopped, it leaves the module as it is, and alive it resets one that does not answer. Then the
@@ -123,7 +163,8 @@ int gfsk_quiet(void) {
         /* left asleep by a service that was killed: by now it may give no transfers */
         if (r == SILENT && pin_is(TG_GFSK_RESET, '1') && pin_is(TG_GFSK_AMPLIFIER, '1') && pin_is(TG_GFSK_SYNC, '0'))
             return 0;
-        fprintf(stderr, "gfsk: the module %s; held in reset\n", r == SILENT ? "is not heard" : "is not put to sleep");
+        fprintf(stderr, "gfsk: the module %s; held in reset\n", r == 0 ? "sleeps, but its pins cannot be set"
+                : r == SILENT ? "is not heard" : "does not confirm the sleep");
         if (pin(TG_GFSK_RESET, "0") == 0 && pin(TG_GFSK_AMPLIFIER, "1") == 0 && pin(TG_GFSK_SYNC, "0") == 0) return 0;
     }
     gfsk_back();
