@@ -21,6 +21,7 @@
 #define TG_GFSK_RESET "/sys/class/gpio/gpio56/value"
 #define TG_GFSK_AMPLIFIER "/sys/class/gpio/gpio91/value"
 #define TG_GFSK_SYNC "/sys/class/gpio/gpio83/value"
+#define TG_GFSK_SPI "/dev/slave_nrf52810_rx"
 #define TG_GFSK_UP_MS 60000
 
 #define TG_CLOCK_NODE "/proc/device-tree/clocks/media0_pll"

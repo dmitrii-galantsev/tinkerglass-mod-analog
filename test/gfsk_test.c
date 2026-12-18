@@ -1,4 +1,6 @@
-// gfsk.c with a pretended init and pins that are files.
+// gfsk.c with a pretended init, pins that are files and a pretended module on its link.
+#include <errno.h>
+#include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -14,7 +16,15 @@ static char g_reset[128], g_amp[128], g_sync[128];
 #define PROP_VALUE_MAX 92
 int __system_property_set(const char *name, const char *value);
 int __system_property_get(const char *name, char *value);
+static int t_spi_open(void);
+static ssize_t t_read(int fd, void *b, size_t n);
+static ssize_t t_write(int fd, const void *b, size_t n);
+#define gfsk_spi_open() t_spi_open()
+#define read t_read
+#define write t_write
 #include "../view/gfsk.c"
+#undef read
+#undef write
 
 static int fails, g_running, g_stubborn, g_early;
 static int g_takes, g_dying;    /* looks until init has reaped the agent */
@@ -23,6 +33,50 @@ static int g_takes, g_dying;    /* looks until init has reaped the agent */
 static void set_pin(const char *p, const char *v) { FILE *f = fopen(p, "w"); if (f) { fputs(v, f); fclose(f); } }
 static char at(const char *p) { FILE *f = fopen(p, "r"); int c = f ? fgetc(f) : '?'; if (f) fclose(f); return (char)c; }
 static int working(void) { return at(g_reset) == '1' && at(g_amp) == '0' && at(g_sync) == '1'; }
+
+/* The module: it clocks a transfer for each read and reports now and then, all from an offset into our buffer. Held
+ * in reset, it clocks none. mute: it reports nothing; deaf: it takes no level; deep: asleep, it soon clocks none. */
+static int g_spi = -1, g_off, g_n, g_ack, g_mute, g_deaf, g_deep, g_bad, g_levels[8], g_nlevels;
+
+static int t_spi_open(void) {       /* a number the pins, opened after it is closed, never get */
+    const int fd = open("/dev/null", O_RDWR | O_CLOEXEC);
+    g_spi = fcntl(fd, F_DUPFD_CLOEXEC, 100);
+    close(fd);
+    return g_spi;
+}
+static void put(unsigned char *b, int type, const char *text) {
+    unsigned char f[64] = {0x69, 0, 0x65, 0, (unsigned char)type, 0, 0};
+    const int n = text ? 7 + (int)strlen(text) : 8;
+    if (text) memcpy(f + 7, text, strlen(text));
+    unsigned sum = 0;
+    for (int k = 4; k < n; k++) sum += f[k];
+    f[1] = (unsigned char)(0x80 | n);
+    f[3] = (unsigned char)sum;
+    for (int k = 0; k < n; k++) b[(g_off + k) % XFER] = f[k];
+}
+static ssize_t t_read(int fd, void *v, size_t n) {
+    if (fd != g_spi) return read(fd, v, n);
+    if (at(g_reset) == '0' || (g_deep && g_nlevels && g_levels[g_nlevels - 1] == L_OFF && !g_ack)) { errno = EIO; return -1; }
+    unsigned char *b = v;
+    memset(b, 0, n);
+    b[(g_off + 500) % XFER] = 0x69;     /* not a frame */
+    if (g_ack) put(b, T_POWER, NULL), g_ack = 0;
+    else if (!g_mute && ++g_n % 20 == 0) put(b, 0x14, "sleep:0,level:ff,rtc tick:1");
+    return (ssize_t)n;
+}
+static ssize_t t_write(int fd, const void *v, size_t n) {
+    if (fd != g_spi) return write(fd, v, n);
+    const unsigned char *b = v;
+    unsigned char f[8];
+    for (int k = 0; k < 8; k++) f[k] = b[(g_off + k) % XFER];
+    if (n != XFER || f[0] != 0x69 || f[1] != 0x48 || f[2] != 0x56 || f[3] != (unsigned char)(f[4] + f[7]) || f[4] != 3)
+        g_bad++;
+    else {
+        if (g_nlevels < 8) g_levels[g_nlevels++] = f[7];
+        if (!g_deaf) g_ack = 1;
+    }
+    return (ssize_t)n;
+}
 
 /* init and, at its start, the agent: it sets its pins itself */
 int __system_property_set(const char *name, const char *value) {
@@ -38,34 +92,78 @@ int __system_property_get(const char *name, char *value) {
     if (g_dying && --g_dying == 0) g_running = 0;
     return (int)strlen(value);
 }
-static void fresh(void) { g_stubborn = g_early = g_running = g_takes = g_dying = 0; __system_property_set("dji.gfsk_agent_service", "1"); }
+static void fresh(void) {
+    g_stubborn = g_early = g_running = g_takes = g_dying = 0;
+    g_n = g_ack = g_mute = g_deaf = g_deep = g_bad = g_nlevels = 0;
+    g_off = 1020;                                   /* its reports run over the end of our buffer */
+    __system_property_set("dji.gfsk_agent_service", "1");
+}
+static int asleep_by_us(void) { return at(g_reset) == '1' && at(g_amp) == '1' && at(g_sync) == '0'; }
+static int held(void) { return at(g_reset) == '0' && at(g_amp) == '1' && at(g_sync) == '0'; }
 
-static void silent_once_the_agent_is_gone(void) {
+static void asleep_once_the_agent_is_gone(void) {
     fresh();
     CHECK(gfsk_quiet() == 0);
-    CHECK(!g_running && !g_early);
-    CHECK(at(g_reset) == '0' && at(g_amp) == '1' && at(g_sync) == '0');
-    CHECK(gfsk_quiet() == 0 && at(g_reset) == '0');         /* after a killed service: it already is */
+    CHECK(!g_running && !g_early && asleep_by_us());
+    CHECK(g_nlevels == 1 && g_levels[0] == L_OFF && !g_bad);
+    CHECK(gfsk_quiet() == 0 && asleep_by_us());     /* after a killed service: it still answers */
+}
+static void asleep_wherever_its_transfers_start(void) {
+    const int offs[] = {0, 32, 567, 1029, 1030};
+    for (int i = 0; i < 5; i++) {
+        fresh();
+        g_off = offs[i];
+        CHECK(gfsk_quiet() == 0 && asleep_by_us() && g_nlevels == 1 && !g_bad);
+    }
+}
+static void asleep_still_after_a_killed_service(void) {
+    fresh();
+    g_deep = 1;
+    CHECK(gfsk_quiet() == 0 && asleep_by_us() && g_nlevels == 1);
+    CHECK(gfsk_quiet() == 0 && asleep_by_us() && g_nlevels == 1);
 }
 static void waits_for_an_agent_still_stopping(void) {
     fresh();
     g_takes = 5;
     CHECK(gfsk_quiet() == 0);
-    CHECK(!g_running && !g_early && at(g_reset) == '0');
+    CHECK(!g_running && !g_early && asleep_by_us());
 }
 static void back_with_the_agent(void) {
     fresh();
     gfsk_quiet();
     gfsk_back();
-    CHECK(g_running && working());
+    CHECK(g_running && working() && g_nlevels == 1);
     gfsk_back();
-    CHECK(g_running && working());
+    CHECK(g_running && working() && g_nlevels == 1);
+}
+static void held_in_reset_when_not_heard(void) {
+    fresh();
+    g_mute = 1;
+    CHECK(gfsk_quiet() == 0);
+    CHECK(!g_running && held() && g_nlevels == 0);
+    gfsk_back();
+    CHECK(g_running && working() && g_nlevels == 0);
+}
+static void held_in_reset_when_the_level_is_not_taken(void) {
+    fresh();
+    g_deaf = 1;
+    CHECK(gfsk_quiet() == 0);
+    CHECK(!g_running && held() && g_nlevels == 1);
+    gfsk_back();
+    CHECK(g_running && working() && g_nlevels == 1);
+}
+static void held_in_reset_already(void) {     /* by an earlier version, killed */
+    fresh();
+    __system_property_set("dji.gfsk_agent_service", "0");
+    set_pin(g_reset, "0");
+    CHECK(gfsk_quiet() == 0);
+    CHECK(held() && g_nlevels == 0);
 }
 static void left_alone_under_an_agent_that_stays(void) {
     fresh();
     g_stubborn = 1;
     CHECK(gfsk_quiet() < 0);
-    CHECK(g_running && working() && !g_early);
+    CHECK(g_running && working() && !g_early && g_nlevels == 0);
 }
 static void back_when_a_pin_is_missing(void) {
     fresh();
@@ -84,7 +182,9 @@ int main(void) {
     snprintf(g_reset, sizeof g_reset, "%s/reset", dir);
     snprintf(g_amp, sizeof g_amp, "%s/amp", dir);
     snprintf(g_sync, sizeof g_sync, "%s/sync", dir);
-    silent_once_the_agent_is_gone(); waits_for_an_agent_still_stopping(); back_with_the_agent(); left_alone_under_an_agent_that_stays(); back_when_a_pin_is_missing();
+    asleep_once_the_agent_is_gone(); asleep_wherever_its_transfers_start(); asleep_still_after_a_killed_service(); waits_for_an_agent_still_stopping(); back_with_the_agent();
+    held_in_reset_when_not_heard(); held_in_reset_when_the_level_is_not_taken(); held_in_reset_already();
+    left_alone_under_an_agent_that_stays(); back_when_a_pin_is_missing();
     snprintf(c, sizeof c, "rm -rf %s", dir);
     if (system(c) != 0) fails++;
     puts(fails ? "FAILED" : "ok");

@@ -22,10 +22,11 @@
     "lib": "/system/lib64/libOmxLcdcWBSource.so"
   },
   "gfsk": {
-    "$comment": "DJI's 2.4 GHz link to its remotes (view/gfsk.c): an nRF52810 with an amplifier of its own, held by dji_gfsk_agent. The pins are those of the agent's /system/etc/gfsk_agent_cfg.json (reset_pin, fem_pin, sync_pin); it exports them. Until up_ms after the goggles' start the module is left alone: DJI's updater asks it for its version then (15 s after the start, measured).",
+    "$comment": "DJI's 2.4 GHz link to its remotes (view/gfsk.c): an nRF52810 with an amplifier of its own, held by dji_gfsk_agent. The pins are those of the agent's /system/etc/gfsk_agent_cfg.json (reset_pin, fem_pin, sync_pin); it exports them. spi is the device the agent talks to the module through, the only one while it runs (the other, master_nrf52810_rx, stays unused). Until up_ms after the goggles' start the module is left alone: DJI's updater asks it for its version then (15 s after the start, measured).",
     "reset": "/sys/class/gpio/gpio56/value",
     "amplifier": "/sys/class/gpio/gpio91/value",
     "sync": "/sys/class/gpio/gpio83/value",
+    "spi": "/dev/slave_nrf52810_rx",
     "up_ms": 60000
   },
   "clock": {

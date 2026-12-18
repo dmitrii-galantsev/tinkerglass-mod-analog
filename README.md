@@ -301,12 +301,16 @@ ANALOG row stays after DJI's rows, with a copy of the first aircraft tile that i
 
 - **The mod only receives.** The hook has no command to transmit and refuses writes to the transmitter's registers.
   Whether DJI's firmware sends anything by itself while it searches for an aircraft was not measured.
-- **The 2.4 GHz link to DJI's remotes is off while analog is on** ([view/gfsk.c](view/gfsk.c)). It is a module of its own that
-  hops over its channels without a remote too. Its DJI service is stopped and the chip held in reset; leaving analog starts
-  the service, which sets the module up again. After a killed service the next one does; if the modded UI is gone as well,
-  a power cycle does. In the first minute after the goggles' start it stays on, as DJI's updater asks it for its version
-  then. During analog a remote has no link over it and cannot be paired. Goggles in ham mode have the country's 2.4 GHz channels
-  after analog until an O4 aircraft links.
+- **The 2.4 GHz link to DJI's remotes is off while analog is on** ([view/gfsk.c](view/gfsk.c)). It is a module of its
+  own that hops over its channels without a remote too. Its DJI service is stopped and the module put to sleep the way
+  DJI leaves it with the goggles off: its radio off, its clock on. The goggles have no clock of their own and take the
+  time from this one at the next start. A module that does not answer is held in reset instead; its clock then stands
+  still, and goggles switched off in analog start with the time they had when analog started. Leaving analog starts the
+  service, which wakes the module and sets it up again. After a killed service the next one does; if the modded UI is
+  gone as well, a power cycle does. Held in reset, the module was measured silent; asleep, not yet. In the first minute
+  after the goggles' start it stays on, as DJI's updater asks it for its version then. During analog a remote has no
+  link over it and cannot be paired. Goggles in ham mode have the country's 2.4 GHz channels after analog until an O4
+  aircraft links.
 - **O4 gets its own radio back.** The channel table is changed only while analog is on: every way out of analog restarts
   the radio with DJI's firmware and tables. If the service and the modded UI are both killed at once, a power cycle does.
 - **DJI's radio firmware stays as it is.** The hook is only ever in the radio's RAM and is loaded anew each time analog
