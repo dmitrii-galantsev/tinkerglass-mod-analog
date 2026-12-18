@@ -37,11 +37,11 @@ test("the settings keep flat keys and gain section metadata and glyphs", () => {
     assert.equal(manifest.config[key].glyph, glyph, key);
   }
   assert.equal(manifest.sections?.hud?.label, "Reception HUD");
-  assert.equal(manifest.sections?.hud?.glyph, "hud");
+  assert.equal(manifest.sections?.hud?.glyph, "display");
   for (const key of ["hud_side", "hud_vpos", "hud_size"])
     assert.equal(manifest.config?.[key]?.section, "hud", key);
   assert.equal(manifest.sections?.signal?.label, "Signal filters");
-  assert.equal(manifest.sections?.signal?.glyph, "filter");
+  assert.equal(manifest.sections?.signal?.glyph, "settings");
   assert.equal(manifest.sections?.signal?.count, true);
   for (const key of ["click_filter", "channel_filter", "steady_black", "weak_picture", "sync_flywheel",
     "hold_lost_lines", "temporal_filter", "search_on_open", "cp_offload"])
