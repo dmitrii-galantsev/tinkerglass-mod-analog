@@ -52,6 +52,11 @@ typedef enum {
 #define CVBS_CLICK_SPIKES   1   /* one sample of frequency far outside both neighbours: their mean */
 #define CVBS_CLICK_IMPULSES 2   /* one sample of phase whose steps in and out disagree: midway */
 
+/* The picture grade of every decoder in the process, before the 8-bit pixel pack; percent, clamped
+ * to the settings' ranges. Not reentrant: one caller at a time (startup, then the settings thread).
+ * 100 % saturation, contrast and gamma with 0 brightness keep the decoder's ungraded output bit for bit. */
+void fm_cvbs_grade_set(int saturation, int contrast, int brightness, int gamma);
+
 typedef struct {
     /* Configuration */
     uint32_t sample_rate_hz;   /* e.g. 15360000 or 7680000 */
@@ -60,6 +65,7 @@ typedef struct {
     int      despike;          /* click filter of the phase8 path: CVBS_CLICK_* (default CVBS_CLICK_SPIKES) */
     int      steady_black;     /* 1 = each line takes the smoothed blanking level instead of its own back porch's */
     int      flywheel;         /* 1 = line and field flywheel (pulses only where predicted; default), 0 = any pulse */
+    int      chroma_lp;        /* 1 = a further [1 2 1] low-pass on each line's chroma samples (picture_calm) */
     cvbs_std_t force_std;      /* CVBS_STD_AUTO, NTSC, or PAL */
 
     /* Discriminator state */

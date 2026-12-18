@@ -60,8 +60,24 @@ O4's link, battery and connection displays are hidden while analog is on.
 
 In More > tinkerglass > Mods > Analog FPV (or `tg config analog key=value`):
 
+Picture controls apply before the 8-bit pixel pack and temporal filtering. Neutral settings
+use the original decoder. Lower contrast can recover levels the final pack would otherwise
+clip, but not detail already lost in the camera or receiver. On the goggles the mod page has a
+row per group: **Picture tuning** (`picture_tuning` first, then the five adjustments with their own
+icons and sliders), **Reception HUD** (`hud_side`, `hud_vpos`, `hud_size`, its row showing the side),
+**Signal filters** (`click_filter`, `channel_filter`, `steady_black`, `weak_picture`,
+`sync_flywheel`, `hold_lost_lines`, `temporal_filter`, `search_on_open`, `cp_offload`, its row
+showing how many are active), then `bandwidth`, `antennas` and `picture_shape`. Switched Off,
+the five picture adjustments are hidden (a muted hint says so) and the picture is the stock one,
+bit for bit, whatever they hold; they keep their values for the next time it is On.
+
 | Setting | Default | What it does |
 |---|---|---|
+| `picture_tuning` | Off | `On` shows and applies the five settings below (`saturation`, `contrast`, `brightness`, `gamma`, `picture_calm`). `Off`: the stock picture. Applies at once. |
+| `saturation` | 100% | Colour strength from grey (0%) to double (200%). |
+| `contrast` | 100% | Compress or expand the range around mid-grey (0–200%). |
+| `brightness` | 0% | Shift levels by up to a quarter of the black-to-white range (−100% to +100%). |
+| `gamma` | 100% | Darken midtones below 100% or lift them above it (50–200%). |
 | `bandwidth` | 20 MHz | 20 MHz has less grain and stronger colour on a weak link; 10 MHz leaves the radio more spare time. The picture starts again within a second when it changes. |
 | `antennas` | All four | All four antennas combined on the goggles, the best two, or the best one alone. The picture starts again within a second when it changes. |
 | `picture_shape` | 4:3 | `16:9` fills the whole panel (1920x1080), for a camera that sends 16:9: in an analog signal it looks squeezed in 4:3 (1440x1080). `Native 2x` centres 1280x960 with doubled pixels across and exact 2x NTSC height (4:3 on PAL), keeping the OSD crisp. The signal does not say which it is. The picture starts again a second or two after it changes. |
@@ -72,6 +88,7 @@ In More > tinkerglass > Mods > Analog FPV (or `tg config analog key=value`):
 | `sync_flywheel` | on | Line and field syncs are taken only near where the camera's timing puts them, and missed ones are replaced by that prediction: at the edge of range the picture stays noisy but tears and jumps by rows or fields far less often (none in the bench test at -86 dB). Another timing (a camera or transmitter restarted) is taken after a few pulses agree on it. Off: any sync pulse is taken, as before. Measurements in [SYNC.md](SYNC.md). Applies at once. |
 | `hold_lost_lines` | on | Lines with nothing of the picture left (the signal gone for a moment) show the frame before's, up to two frames in a row; a weak picture is still shown as it is. Applies at once. |
 | `temporal_filter` | on | Mixes still parts of the picture with the frame before, for less grain; how much follows the noise the decoder measures on the sync pulses, and on a weak link it also mends the dots that clicks leave. Applies at once. |
+| `picture_calm` | Off | Experimental. `Colour`: a narrower colour filter, colour mixed with the frame before where luma stands still, and colour faded below Y 64. On recordings of a clean link, colour noise drops by about half, and in dark areas by about 60%. `Colour + edges` also takes off the bright and dark line that a camera's sharpening puts on either side of a horizontal edge, which the scaler stretches into bands. Thin lines and OSD text stay. `Off` is the picture as before, bit for bit. Applies from the next field. |
 | `search_on_open` | off | Off by default: opening the channel picker goes straight to the matrix on your last channel without scanning. When on, opening in analog mode searches automatically if the last search is older than 10 minutes or found no video (never while a picture is on air or an O4 aircraft is armed). |
 | `cp_offload` | on | All four antennas: the radio's idle second core (CP, `hook/cp_hook.c`) combines them instead of the goggles, and sends the combined I/Q (31 MB/s instead of 123 MB/s). The goggles still run `channel_filter` and take the phase. Without that core the goggles combine as before. The picture starts again within a second when it changes. |
 
