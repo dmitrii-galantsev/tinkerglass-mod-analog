@@ -62,8 +62,13 @@ In More > tinkerglass > Mods > Analog FPV (or `tg config analog key=value`):
 
 Picture controls apply before the 8-bit pixel pack and temporal filtering. Neutral settings
 use the original decoder. Lower contrast can recover levels the final pack would otherwise
-clip, but not detail already lost in the camera or receiver. They sit under `picture_tuning`,
-right after the picture shape: switched Off, they are hidden and the picture is the stock one,
+clip, but not detail already lost in the camera or receiver. On the goggles the mod page has a
+row per group: **Picture tuning** (`picture_tuning` first, then the five adjustments with their own
+icons and sliders), **Reception HUD** (`hud_side`, `hud_vpos`, `hud_size`, its row showing the side),
+**Signal filters** (`click_filter`, `channel_filter`, `steady_black`, `weak_picture`,
+`sync_flywheel`, `hold_lost_lines`, `temporal_filter`, `search_on_open`, `cp_offload`, its row
+showing how many are active), then `bandwidth`, `antennas` and `picture_shape`. Switched Off,
+the five picture adjustments are hidden (a muted hint says so) and the picture is the stock one,
 bit for bit, whatever they hold; they keep their values for the next time it is On.
 
 | Setting | Default | What it does |
