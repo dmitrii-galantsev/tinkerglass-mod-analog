@@ -36,6 +36,7 @@
 #include "gfsk.h"
 #include "headband.h"
 #include "hud.h"
+#include "iqcap.h"
 #include "later.h"
 #include "pace.h"
 #include "picture.h"
@@ -46,6 +47,7 @@
 #include "trim.h"
 #include "video.h"
 #include "tg_contract.h"
+#include "../gen/tg_analog_contract.h"
 
 
 /* Ahead of the goggles' other programs, which keep all four cores busy: with normal priority half of a
@@ -675,8 +677,9 @@ static int replay(FILE *fp, radio_frame_t *r) {
         rewind(fp);
         if (fread(&r->u.h, sizeof r->u.h, 1, fp) != 1) return -1;
     }
-    if (r->u.h.magic != IQP_MAGIC || r->u.h.n + sizeof r->u.h > sizeof r->u.bytes ||
-        fread(r->u.bytes + sizeof r->u.h, 1, r->u.h.n, fp) != r->u.h.n) return -1;
+    const uint32_t pl = iqp_payload_bytes(r->u.h.fmt, r->u.h.n);     /* not `n` bytes but for one-byte formats */
+    if (r->u.h.magic != IQP_MAGIC || pl == UINT32_MAX || pl + sizeof r->u.h > sizeof r->u.bytes ||
+        fread(r->u.bytes + sizeof r->u.h, 1, pl, fp) != pl) return -1;
     static uint64_t start, samples;
     if (!start) start = now_us();
     samples += r->u.h.n + r->u.h.lost;
@@ -728,6 +731,7 @@ static void *cleaner(void *arg) {
         pthread_mutex_unlock(&C.mu);
         if (r->u.h.n) __atomic_store_n(&g_heard, heard(r), __ATOMIC_RELAXED);
         clock_frame(r);
+        if (!g_file) iqcap_frame(&r->u.h, r->u.bytes + sizeof r->u.h, r->t_us, r->pos, r->run, r->gain, r->led, r->gain_epoch);
         if (!g_file && g_auto) gain_follow(r);
         clean(r);
         if (!g_file) radio_done();
@@ -826,6 +830,15 @@ static void settings_fetch(void) {
     if (__atomic_load_n(&g_set_read, __ATOMIC_ACQUIRE)) return;
     settings_read(TG_PATH_CONFIG "/" SETTINGS_FILE, &g_set_next);
     __atomic_store_n(&g_set_read, 1, __ATOMIC_RELEASE);
+}
+
+/* For a capture's metadata, from its thread: counters only grow, a torn read is not possible for these sizes */
+static void iq_counts(iqcap_counts_t *c) {
+    radio_stats_t r;
+    radio_stats(&r);
+    c->fields = __atomic_load_n(&V.fields, __ATOMIC_RELAXED);
+    c->synced = __atomic_load_n(&V.synced, __ATOMIC_RELAXED);
+    c->overruns = r.overruns; c->restarts = r.restarts;
 }
 
 static void flight_report(int mhz, uint64_t t, uint64_t start) {
@@ -952,6 +965,15 @@ int main(int argc, char **argv) {
     }
     __atomic_store_n(&g_mrc4_dc, (flags & IQP_F_BW(15)) == IQP_F_BW(5) ? 3 : 2, __ATOMIC_RELAXED);
     g_flags = flags;
+    if (!file && g_status) {                /* before first_in_line: the capture thread is not real-time */
+        const iqcap_conf_t iq = {
+            .dir = TG_IQCAP_DIR, .sd_mount = TG_IQCAP_SD_MOUNT, .sd_dir = TG_IQCAP_SD_DIR, .config = TG_PATH_CONFIG "/" SETTINGS_FILE,
+            .mhz = mhz, .bw_mhz = (flags & IQP_F_BW(15)) == IQP_F_BW(5) ? 20 : 10, .channel = g_name, .flags = flags,
+            .min_ms = TG_IQCAP_MIN_MS, .max_ms = TG_IQCAP_MAX_MS, .stale_ms = TG_IQCAP_STALE_MS,
+            .max_bytes = TG_IQCAP_MAX_BYTES, .mem_margin = TG_IQCAP_MEM_MARGIN_BYTES, .sd_margin = TG_IQCAP_SD_MARGIN_BYTES,
+            .counts = iq_counts };
+        if (iqcap_start(&iq) < 0) fprintf(stderr, "iqcap: not available\n");
+    }
     if (!file && g_status) hud_start(hud_sample, TG_PATH_CONFIG "/" SETTINGS_FILE);   /* before first_in_line: not real-time */
     if (!file && g_status) flight_log("picture starts: %s, %d MHz, %s MHz wide, gain %d, %s", g_name, mhz, (flags & IQP_F_BW(15)) == IQP_F_BW(5) ? "20" : "10", g_gain, shape_name(set.shape));
     if (!file && g_status && (flags & (IQP_F_COMBINE | IQP_F_FOUR)))
@@ -1027,6 +1049,7 @@ out:
         pthread_mutex_lock(&G.mu); G.quit = 1; pthread_mutex_unlock(&G.mu);
         pthread_join(pa, NULL);
     }
+    iqcap_stop();                           /* after the reader: a capture still running ends as failed */
     hud_stop();
     later_stop();
     trim_close();
