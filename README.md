@@ -60,8 +60,16 @@ O4's link, battery and connection displays are hidden while analog is on.
 
 In More > tinkerglass > Mods > Analog FPV (or `tg config analog key=value`):
 
+Picture controls apply before the 8-bit pixel pack and temporal filtering. Neutral settings
+use the original decoder. Lower contrast can recover levels the final pack would otherwise
+clip, but not detail already lost in the camera or receiver.
+
 | Setting | Default | What it does |
 |---|---|---|
+| `saturation` | 100% | Colour strength from grey (0%) to double (200%). |
+| `contrast` | 100% | Compress or expand the range around mid-grey (0–200%). |
+| `brightness` | 0% | Shift levels by up to a quarter of the black-to-white range (−100% to +100%). |
+| `gamma` | 100% | Darken midtones below 100% or lift them above it (50–200%). |
 | `bandwidth` | 20 MHz | 20 MHz has less grain and stronger colour on a weak link; 10 MHz leaves the radio more spare time. The picture starts again within a second when it changes. |
 | `antennas` | All four | All four antennas combined on the goggles, the best two, or the best one alone. The picture starts again within a second when it changes. |
 | `picture_shape` | 4:3 | `16:9` fills the whole panel (1920x1080), for a camera that sends 16:9: in an analog signal it looks squeezed in 4:3 (1440x1080). `Native 2x` centres 1280x960 with doubled pixels across and exact 2x NTSC height (4:3 on PAL), keeping the OSD crisp. The signal does not say which it is. The picture starts again a second or two after it changes. |

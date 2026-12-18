@@ -149,6 +149,50 @@
       "live": true,
       "help": "4:3 fills 1440x1080; 16:9 fills the whole width for a wide camera. Native 2x centres 1280x960 with doubled pixels across and exact 2x NTSC height (4:3 on PAL), keeping the OSD crisp. The picture starts again a second or two later."
     },
+    "saturation": {
+      "type": "int",
+      "label": "Saturation",
+      "default": 100,
+      "min": 0,
+      "max": 200,
+      "step": 5,
+      "unit": "%",
+      "live": true,
+      "help": "Colour strength around neutral grey. 100 is unchanged, lower is less saturated, 0 is black and white, and higher is stronger. Applied to fixed-point chroma before the 8-bit pixel pack. Applies at once."
+    },
+    "contrast": {
+      "type": "int",
+      "label": "Contrast",
+      "default": 100,
+      "min": 0,
+      "max": 200,
+      "step": 5,
+      "unit": "%",
+      "live": true,
+      "help": "Luma contrast around the middle of the video range. 100 is unchanged; lower compresses the tones and higher expands them. The fixed-point map keeps shadow and highlight headroom before final clipping at black and white. Applies at once."
+    },
+    "brightness": {
+      "type": "int",
+      "label": "Brightness",
+      "default": 0,
+      "min": -100,
+      "max": 100,
+      "step": 5,
+      "unit": "%",
+      "live": true,
+      "help": "Lifts or lowers the whole picture without changing its contrast, in the fixed-point stage before the 8-bit pixel pack. 0 is unchanged; 100 lifts it by a quarter of the range from black to white. Applies at once."
+    },
+    "gamma": {
+      "type": "int",
+      "label": "Gamma",
+      "default": 100,
+      "min": 50,
+      "max": 200,
+      "step": 5,
+      "unit": "%",
+      "live": true,
+      "help": "Redistributes midtones while keeping black and white fixed. 100 is unchanged, higher brightens midtones and lower darkens them. The fixed-point map includes highlight headroom, but cannot recover detail clipped at the camera, radio or earlier decoder stages. Applies at once."
+    },
     "hud_side": {
       "type": "enum",
       "label": "Reception HUD",
