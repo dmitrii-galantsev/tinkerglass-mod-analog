@@ -48,7 +48,8 @@
     "ignores the double tap for DJI's camera view while analog is on, and closes the view before analog starts",
     "adds an Analog FPV page to the tinkerglass console's Mods, the channel list first, and a row on its Home",
     "takes the joystick pushed up over the analog picture for a quick bar of band, channel, frequency and signal",
-    "shows a reception HUD of antennas, signal bars and channel over the analog picture, through core.display's overlay card"
+    "shows a reception HUD of antennas, signal bars and channel over the analog picture, through core.display's overlay card",
+    "on request (a file in /mnt/tg-analog-iq), copies up to 3 s of the receive stream the picture decodes to RAM, and optionally to TINKERGLASS/IQ on the SD card, for offline work"
   ],
   "assets": [
     "assets/icon.rgba",
