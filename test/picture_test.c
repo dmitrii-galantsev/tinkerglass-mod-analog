@@ -251,6 +251,101 @@ static void sparks(void) {
         CHECK(f.y[50][105] > 200, "a line marked from end to end is left alone, field %d: %d", i, f.y[50][105]); }
 }
 
+/* picture_calm: Off is the stock path; the edge limiter takes a camera's paired overshoot off a horizontal edge and
+ * leaves thin lines and the OSD's text alone; colour fades in the dark; chunks give the whole field's result; and a
+ * checksum to compare C with NEON */
+static void calm_lines(calm_t *m, field_t *g, int chunk, int *limits_ok) {
+    for (int l = 0, done = 0; l < g->h || done < g->h;) {
+        const int e = l + chunk < g->h ? l + chunk : g->h;
+        const int fin = field_calm(m, g, l, e);
+        if (fin < done || fin > e || (e < g->h && g_picture_calm == PICTURE_CALM_EDGES && fin > e - 2) ||
+            (g_picture_calm != PICTURE_CALM_EDGES && fin != e)) *limits_ok = 0;
+        done = fin;
+        if (l == e) break;
+        l = e;
+    }
+}
+
+static void picture_calm(void) {
+    static calm_t m;
+    static field_t g, in;
+    int limits = 1;
+    g_picture_calm = PICTURE_CALM_EDGES;
+    memset(&m, 0, sizeof m);
+    memset(&g, 0, sizeof g);
+    g.h = 240;
+    memset(g.y, 100, sizeof g.y);
+    memset(g.c, 128, sizeof g.c);
+    for (int l = 0; l < 240; l++) {
+        /* x 0..199: a camera's peaked edge, 100 above, 61 below */
+        memset(&g.y[l][0], l < 50 ? 100 : l == 50 ? 128 : l == 51 ? 34 : 61, 200);
+        /* x 208..303: thin bright lines on an even ground (line 200; line 80 with a dark one under it); one on an edge (line 120 above 40); a thin dark line
+         * on an edge (line 160, 100 above, 180 below) */
+        memset(&g.y[l][208], l == 80 || l == 200 ? 160 : l == 81 ? 40 : 100, 96);
+        if (l >= 110 && l < 130) memset(&g.y[l][208], l < 120 ? 100 : l == 120 ? 160 : 40, 96);
+        if (l >= 150 && l < 170) memset(&g.y[l][208], l < 160 ? 100 : l == 160 ? 30 : 180, 96);
+    }
+    /* x 320..639: OSD text, one-line white strokes with black edges above and below, a little dimmer than full white */
+    for (int l = 20; l < 220; l += 10) for (int x = 320; x < 640; x += 16) {
+        memset(&g.y[l][x], 16, 12); memset(&g.y[l + 1][x], 16, 12); memset(&g.y[l + 1][x + 2], 230, 8);
+        memset(&g.y[l + 2][x], 16, 12);
+    }
+    in = g;
+    calm_lines(&m, &g, 8, &limits);
+    CHECK(limits, "the limit field_calm returns");
+    CHECK(g.y[50][100] == 100 && g.y[51][100] == 61 && g.y[49][100] == 100 && g.y[52][100] == 61,
+          "a peaked edge goes flat: %d %d %d %d", g.y[49][100], g.y[50][100], g.y[51][100], g.y[52][100]);
+    int moved = 0;
+    for (int l = 0; l < 240; l++) for (int x = 208; x < 640; x++) moved += g.y[l][x] != in.y[l][x];
+    CHECK(!moved, "thin lines and the OSD stay: %d pixels moved", moved);
+
+    /* colour in the dark: a quarter of it at Y 32 and below, all of it from Y 64 */
+    g_picture_calm = PICTURE_CALM_COLOUR;
+    memset(&m, 0, sizeof m);
+    for (int l = 0; l < 240; l++) memset(g.y[l], l < 120 ? 20 : 64, FIELD_W);
+    memset(g.c, 200, sizeof g.c);
+    calm_lines(&m, &g, 8, &limits);
+    CHECK(g.c[0][60][100] == 146 && g.c[1][60][100] == 146 && g.c[0][180][100] == 200, "dark colour: %d %d %d",
+          g.c[0][60][100], g.c[1][60][100], g.c[0][180][100]);
+
+    /* noise, three frames of each mode: chunks of 3 and 8 lines give the whole field's picture; the checksum is C's and
+     * NEON's */
+    uint32_t sum = 2166136261u;
+    for (int mode = PICTURE_CALM_OFF; mode <= PICTURE_CALM_EDGES; mode++) {
+        static calm_t a, b, c;
+        static field_t fa, fb, fc;
+        memset(&a, 0, sizeof a); memset(&b, 0, sizeof b); memset(&c, 0, sizeof c);
+        g_picture_calm = mode;
+        unsigned seed = 7;
+        int bad = 0;
+        for (int fr = 0; fr < 6; fr++) {
+            fa.h = 240; fa.lower = fr & 1;
+            for (int l = 0; l < 240; l++) fa.tip[l] = (uint8_t)(l * 7 % 120);     /* the reach follows the noise */
+            for (int l = 0; l < 240; l++) for (int x = 0; x < FIELD_W; x++) {
+                seed = seed * 1103515245u + 12345u;
+                const int base = (x / 40 + l / 12) % 3 * 60 + 30 + (l % 12 == 0 ? 30 : 0);
+                fa.y[l][x] = (uint8_t)(base + (int)(seed >> 28) - 8);
+                if (!(x & 1)) fa.c[0][l][x / 2] = (uint8_t)(128 + (int)(seed >> 25 & 63) - 32);
+                if (!(x & 1)) fa.c[1][l][x / 2] = (uint8_t)(128 + (int)(seed >> 19 & 63) - 32);
+            }
+            fb = fa; fc = fa;
+            const int lim = field_calm(&a, &fa, 0, 240);
+            calm_lines(&b, &fb, 8, &limits);
+            calm_lines(&c, &fc, 3, &limits);
+            bad += lim != 240 || memcmp(&fa.y, &fb.y, sizeof fa.y) || memcmp(&fa.c, &fb.c, sizeof fa.c) ||
+                   memcmp(&fa.y, &fc.y, sizeof fa.y) || memcmp(&fa.c, &fc.c, sizeof fa.c);
+            for (int l = 0; l < 240; l++) {
+                for (int x = 0; x < FIELD_W; x++) sum = (sum ^ fa.y[l][x]) * 16777619u;
+                for (int x = 0; x < FIELD_W / 2; x++) sum = (sum ^ fa.c[0][l][x] ^ (uint32_t)fa.c[1][l][x] << 8) * 16777619u;
+            }
+        }
+        CHECK(!bad, "mode %d: %d frames differ between whole fields and chunks", mode, bad);
+    }
+    CHECK(limits, "the limit field_calm returns, in chunks");
+    CHECK(sum == 0x1c41e6b5u, "picture_calm checksum %08x", sum);
+    g_picture_calm = PICTURE_CALM_OFF;
+}
+
 int main(void) {
     pictures(PIC_W, PIC_H, 0xfab9dd1du);
     pictures(PIC_WIDE, PIC_H, 0xdc6c90a7u);
@@ -270,6 +365,7 @@ int main(void) {
     bursts();
     grain();
     sparks();
+    picture_calm();
 
     puts(fails ? "FAIL" : "ok");
     return fails != 0;

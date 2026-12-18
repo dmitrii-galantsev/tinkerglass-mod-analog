@@ -51,6 +51,10 @@ void field_lines_from_argb(field_t *f, const uint32_t *argb, int line0, int line
 #define LOST_NOISE 15           /* line_noise of a line that is noise from end to end */
 typedef struct {
     int h;
+    int mode, shaped;                   /* this field's picture_calm; with edges: its lines that are final */
+    uint8_t was[2][FIELD_W];            /* edges: the two lines above the next one, as they were */
+    uint8_t text[FIELD_H][FIELD_W / 8]; /* edges: OSD text blocks of each line (255) */
+    uint8_t text_any[FIELD_H];          /*   ... and whether the line has any */
     int burst, torn;                    /* the line before was torn; leaky count of them, in 1/256 */
     int seen[2];                        /* fields of each parity mixed so far, to 2 */
     unsigned hist[64], hist_n;          /* this field's tip noise, in codes, of the lines away from the edges */
@@ -60,8 +64,13 @@ typedef struct {
     uint8_t held[2][FIELD_H];           /* times in a row; HOLD_MAX also while there is nothing to hold */
     uint8_t y[2][FIELD_H][FIELD_W], c[2][2][FIELD_H][FIELD_W / 2];      /* by field->lower */
 } calm_t;
-void field_calm(calm_t *m, field_t *f, int line0, int line1);     /* lines in order; line0 == 0 begins a field */
+/* With g_picture_calm, also less colour noise (chroma mixed where luma stands still, colour faded in the dark) and,
+ * with edges, the camera's single-line overshoot taken off horizontal edges: a line is final once the two below it
+ * are in. Returns the lines from the field's top that are final, the scaler's limit: line1 but with edges. */
+int field_calm(calm_t *m, field_t *f, int line0, int line1);     /* lines in order; line0 == 0 begins a field */
 extern int g_calm;                      /* 0: no mixing with the frame before (the setting temporal_filter) */
+enum { PICTURE_CALM_OFF, PICTURE_CALM_COLOUR, PICTURE_CALM_EDGES };
+extern int g_picture_calm;              /* the setting picture_calm; taken at each field's start */
 extern int g_hold_lost;                 /* the setting hold_lost_lines */
 
 /* The flight controller's OSD chip draws its text one line higher in every lower field, although the
