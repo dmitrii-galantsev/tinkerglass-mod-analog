@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 #include "picture.h"
 #include <math.h>
+#include <stdlib.h>
 #include <string.h>
 #ifdef __ARM_NEON
 #include <arm_neon.h>
@@ -663,16 +664,180 @@ static void calm(uint8_t *p, uint8_t *old, int n) {
 #endif
 }
 
+/* ---- picture calm (setting picture_calm): Off, Colour, Colour + edges ---- */
+int g_picture_calm;
+
+/* Chroma noise is several times luma's (5.8 against 5.2 codes in still areas of a clean link, recorded 2026-12-18): its
+ * own difference says little about motion. Chroma takes the mix from luma's difference over the six luma pixels under
+ * it and its neighbours. `e`: old - new luma, with 4 copies of the edge values either side. */
+static void calm_chroma(uint8_t *c, uint8_t *old, const int16_t *e, int n) {
+    int x = 0;
+#ifdef __ARM_NEON
+    /* m = P[x-1] + 2 P[x] + P[x+1], P[j] the pair e[2j] + e[2j+1]; (d w + 128) >> 8 as calm()'s SQRDMULH */
+    const int16x8_t reach = vdupq_n_s16(CALM_REACH * 8), top = vdupq_n_s16(CALM_MAX);
+    for (; x + 8 <= n; x += 8) {
+        const int16x8x2_t a = vld2q_s16(e + 2 * x - 2), b = vld2q_s16(e + 2 * x), d = vld2q_s16(e + 2 * x + 2);
+        const int16x8_t pa = vaddq_s16(a.val[0], a.val[1]), pb = vaddq_s16(b.val[0], b.val[1]), pd = vaddq_s16(d.val[0], d.val[1]);
+        const int16x8_t m = vabsq_s16(vaddq_s16(vaddq_s16(pa, pd), vshlq_n_s16(pb, 1)));
+        const int16x8_t w = vshlq_n_s16(vminq_s16(vshlq_n_s16(vmaxq_s16(vsubq_s16(reach, m), vdupq_n_s16(0)), 2), top), 7);
+        const uint8x8_t cv = vld1_u8(c + x);
+        const int16x8_t df = vreinterpretq_s16_u16(vsubl_u8(vld1_u8(old + x), cv));
+        const uint8x8_t o = vqmovun_s16(vaddq_s16(vreinterpretq_s16_u16(vmovl_u8(cv)), vqrdmulhq_s16(df, w)));
+        vst1_u8(c + x, o);
+        vst1_u8(old + x, o);
+    }
+#endif
+    for (; x < n; x++) {
+        const int16_t *q = e + 2 * x;
+        int m = q[-2] + q[-1] + 2 * q[0] + 2 * q[1] + q[2] + q[3];      /* 8 x the mean */
+        m = m < 0 ? -m : m;
+        int w = m < CALM_REACH * 8 ? (CALM_REACH * 8 - m) * 4 : 0;
+        w = w > CALM_MAX ? CALM_MAX : w;
+        c[x] = old[x] = (uint8_t)(c[x] + (((old[x] - c[x]) * w + 128) >> 8));
+    }
+}
+
+/* Under Y 64 colour is mostly noise: its gain falls to a quarter at Y 32 and below */
+#define DARK_LO 32
+#define DARK_HI 64
+#define DARK_FLOOR 64
+#define DARK_STEP ((256 - DARK_FLOOR) / (DARK_HI - DARK_LO))
+static void dark_chroma(field_t *f, int l) {
+    int x = 0;
+#ifdef __ARM_NEON
+    for (; x + 16 <= FIELD_W / 2; x += 16) {
+        const uint8x16x2_t yy = vld2q_u8(f->y[l] + 2 * x);
+        const uint8x16_t y = vrhaddq_u8(yy.val[0], yy.val[1]);
+        const uint8x16_t keep = vcgeq_u8(y, vdupq_n_u8(DARK_HI));
+        if (vminvq_u8(keep) == 255) continue;
+        const uint8x16_t t = vqsubq_u8(y, vdupq_n_u8(DARK_LO));
+        const int16x8_t g0 = vreinterpretq_s16_u16(vmlal_u8(vdupq_n_u16(DARK_FLOOR), vget_low_u8(t), vdup_n_u8(DARK_STEP)));
+        const int16x8_t g1 = vreinterpretq_s16_u16(vmlal_high_u8(vdupq_n_u16(DARK_FLOOR), t, vdupq_n_u8(DARK_STEP)));
+        for (int p = 0; p < 2; p++) {
+            uint8_t *c = f->c[p][l] + x;
+            const uint8x16_t cv = vld1q_u8(c);
+            const int16x8_t d0 = vreinterpretq_s16_u16(vsubl_u8(vget_low_u8(cv), vdup_n_u8(128)));
+            const int16x8_t d1 = vreinterpretq_s16_u16(vsubl_high_u8(cv, vdupq_n_u8(128)));
+            const int16x8_t r0 = vaddq_s16(vrshrq_n_s16(vmulq_s16(d0, g0), 8), vdupq_n_s16(128));
+            const int16x8_t r1 = vaddq_s16(vrshrq_n_s16(vmulq_s16(d1, g1), 8), vdupq_n_s16(128));
+            vst1q_u8(c, vbslq_u8(keep, cv, vqmovun_high_s16(vqmovun_s16(r0), r1)));
+        }
+    }
+#endif
+    for (; x < FIELD_W / 2; x++) {
+        const int y = (f->y[l][2 * x] + f->y[l][2 * x + 1] + 1) >> 1;
+        if (y >= DARK_HI) continue;
+        const int g = DARK_FLOOR + DARK_STEP * (y > DARK_LO ? y - DARK_LO : 0);
+        for (int p = 0; p < 2; p++) f->c[p][l][x] = (uint8_t)(128 + (((f->c[p][l][x] - 128) * g + 128) >> 8));
+    }
+}
+
+/* The OSD's text, by the scaler's rule for Native 2x (find_text_2x): blocks of OSD_BLOCK / 2 field pixels with white
+ * and black in them */
+#define TEXT_N (FIELD_W / (OSD_BLOCK / 2))
+static void text_line(const uint8_t *p, uint8_t *text) {
+    int b = 0;
+#ifdef __ARM_NEON
+    for (; b + 8 <= TEXT_N; b += 8, p += 8 * (OSD_BLOCK / 2)) {
+        uint8x8_t x[8];
+        for (int i = 0; i < 8; i++) x[i] = vld1_u8(p + i * (OSD_BLOCK / 2));
+        const uint8x8_t h4 = vpmax_u8(vpmax_u8(vpmax_u8(x[0], x[1]), vpmax_u8(x[2], x[3])), vpmax_u8(vpmax_u8(x[4], x[5]), vpmax_u8(x[6], x[7])));
+        const uint8x8_t l4 = vpmin_u8(vpmin_u8(vpmin_u8(x[0], x[1]), vpmin_u8(x[2], x[3])), vpmin_u8(vpmin_u8(x[4], x[5]), vpmin_u8(x[6], x[7])));
+        vst1_u8(text + b, vand_u8(vcge_u8(h4, vdup_n_u8(OSD_WHITE)), vcle_u8(l4, vdup_n_u8(OSD_BLACK))));
+    }
+#endif
+    for (; b < TEXT_N; b++, p += OSD_BLOCK / 2) {
+        uint8_t hi = 0, lo = 255;
+        for (int x = 0; x < OSD_BLOCK / 2; x++) { hi = p[x] > hi ? p[x] : hi; lo = p[x] < lo ? p[x] : lo; }
+        text[b] = hi >= OSD_WHITE && lo <= OSD_BLACK ? 255 : 0;
+    }
+}
+
+/* FPV cameras peak vertical edges: the line above a step is brighter than both its neighbours and the one below it
+ * darker (+-27 codes on a 40-code step, recorded 2026-12-18), which the bob stretches into a bright and a dark band 4.5
+ * rows each. Such a line goes back to the nearer of its neighbours, only if the line on the step's other side overshoots
+ * the other way and the levels beyond the pair differ (a step): a thin line, on an even ground or next to an edge, and a
+ * bright and a dark line together on an even ground, are no such pair and stay. So do the OSD's text blocks and white.
+ * o2, o1: the two lines above as they were; d1, d2: the two below. skip: per text block, 255 for one with text in it or
+ * next to it in the three lines. */
+#define RING_GATE 20            /* levels beyond the pair this far apart and less: no step */
+#define RING_RAMP 16            /* the correction's share grows by 16 / 256 a code beyond */
+static void ring_line(uint8_t *out, const uint8_t *y, const uint8_t *o2, const uint8_t *o1, const uint8_t *d1, const uint8_t *d2,
+                      const uint8_t *skip) {
+    int x = 0;
+#ifdef __ARM_NEON
+    const uint8x16_t white = vdupq_n_u8(OSD_WHITE), gate = vdupq_n_u8(RING_GATE);
+    for (; x + 16 <= FIELD_W; x += 16) {
+        const uint8x16_t a = vld1q_u8(o1 + x), b = vld1q_u8(d1 + x), v = vld1q_u8(y + x);
+        const uint8x16_t lo = vminq_u8(a, b), hi = vmaxq_u8(a, b);
+        const uint8x16_t sk = vorrq_u8(vcombine_u8(vdup_n_u8(skip[x / 8]), vdup_n_u8(skip[x / 8 + 1])),
+                                       vcgeq_u8(vmaxq_u8(hi, v), white));
+        const uint8x16_t o2v = vld1q_u8(o2 + x), d2v = vld1q_u8(d2 + x);
+        const uint8x16_t bright = vbslq_u8(vcltq_u8(a, b), vcltq_u8(a, o2v), vcltq_u8(b, d2v));
+        const uint8x16_t dark = vbslq_u8(vcgtq_u8(a, b), vcgtq_u8(a, o2v), vcgtq_u8(b, d2v));
+        const uint8x16_t up = vbicq_u8(vandq_u8(vqsubq_u8(v, hi), bright), sk);
+        const uint8x16_t dn = vbicq_u8(vandq_u8(vqsubq_u8(lo, v), dark), sk);
+        const uint8x16_t ex = vorrq_u8(up, dn);
+        if (!vmaxvq_u8(ex)) { vst1q_u8(out + x, v); continue; }
+        /* the step beyond the pair: partner above (o2 against d1) or below (o1 against d2) */
+        const uint8x16_t above = vabdq_u8(o2v, b), below = vabdq_u8(a, d2v);
+        const uint8x16_t step = vbslq_u8(vtstq_u8(up, up), vbslq_u8(vcltq_u8(a, b), above, below), vbslq_u8(vcgtq_u8(a, b), above, below));
+        const uint8x16_t t = vqsubq_u8(step, gate);
+        const uint16x8_t g0 = vminq_u16(vshll_n_u8(vget_low_u8(t), 4), vdupq_n_u16(256));
+        const uint16x8_t g1 = vminq_u16(vshll_high_n_u8(t, 4), vdupq_n_u16(256));
+        const uint16x8_t c0 = vrshrq_n_u16(vmulq_u16(vmovl_u8(vget_low_u8(ex)), g0), 8);
+        const uint16x8_t c1 = vrshrq_n_u16(vmulq_u16(vmovl_high_u8(ex), g1), 8);
+        const uint8x16_t corr = vmovn_high_u16(vmovn_u16(c0), c1);
+        vst1q_u8(out + x, vqaddq_u8(vqsubq_u8(v, vandq_u8(corr, vtstq_u8(up, up))), vandq_u8(corr, vtstq_u8(dn, dn))));
+    }
+#endif
+    for (; x < FIELD_W; x++) {
+        const int a = o1[x], b = d1[x], v = y[x];
+        const int lo = a < b ? a : b, hi = a < b ? b : a;
+        int up = 0, dn = 0, step = 0;
+        if (!skip[x / 8] && hi < OSD_WHITE && v < OSD_WHITE) {
+            if (v > hi && (a < b ? a < o2[x] : b < d2[x])) { up = v - hi; step = a < b ? abs(o2[x] - b) : abs(a - d2[x]); }
+            if (v < lo && (a > b ? a > o2[x] : b > d2[x])) { dn = lo - v; step = a > b ? abs(o2[x] - b) : abs(a - d2[x]); }
+        }
+        int g = (step - RING_GATE) * RING_RAMP;
+        g = g < 0 ? 0 : g > 256 ? 256 : g;
+        out[x] = (uint8_t)(v - ((up * g + 128) >> 8) + ((dn * g + 128) >> 8));
+    }
+}
+
+/* Lines that have two calmed lines below them, [m->shaped, end), through ring_line */
+static void ring_lines(calm_t *m, field_t *f, int end) {
+    for (int l = m->shaped; l < end; l++) {
+        uint8_t *was = m->was[l & 1];   /* holds line l - 2 as it was, then line l */
+        if (l >= 2 && l + 2 < f->h) {
+            uint8_t near[TEXT_N + 2] = { 0 }, skip[TEXT_N + 1] = { 0 }, out[FIELD_W];
+            if (m->text_any[l - 1] | m->text_any[l] | m->text_any[l + 1]) {
+                for (int b = 0; b < TEXT_N; b++) near[b + 1] = m->text[l - 1][b] | m->text[l][b] | m->text[l + 1][b];
+                for (int b = 0; b < TEXT_N; b++) skip[b] = near[b] | near[b + 1] | near[b + 2];
+            }
+            ring_line(out, f->y[l], was, m->was[(l - 1) & 1], f->y[l + 1], f->y[l + 2], skip);
+            memcpy(was, f->y[l], FIELD_W);
+            memcpy(f->y[l], out, FIELD_W);
+        } else memcpy(was, f->y[l], FIELD_W);
+    }
+    if (end > m->shaped) m->shaped = end;
+}
+
 int g_calm = 1;
 int g_hold_lost = 1;
 
-void field_calm(calm_t *m, field_t *f, int line0, int line1) {
+int field_calm(calm_t *m, field_t *f, int line0, int line1) {
     const int k = f->lower != 0;
     if (m->h != f->h) {                 /* first field, or another standard: nothing to mix with */
         memset(m, 0, sizeof *m);
         memset(m->held, HOLD_MAX, sizeof m->held);
         m->h = f->h;
     }
+    if (line0 == 0) {                   /* a field is done one way */
+        m->shaped = 0;
+        m->mode = __atomic_load_n(&g_picture_calm, __ATOMIC_RELAXED);
+    }
+    const int mode = m->mode;
     const int lost_ok = __atomic_load_n(&g_hold_lost, __ATOMIC_RELAXED);
     for (int l = line0; l < line1; l++) {
         const int torn = f->noise[l] >= (m->burst ? BURST_GOES_ON : BURST_BEGIN);
@@ -691,7 +856,26 @@ void field_calm(calm_t *m, field_t *f, int line0, int line1) {
             for (int p = 0; p < 2; p++) memcpy(m->c[k][p][l], f->c[p][l], FIELD_W / 2);
             continue;
         }
+        if (mode == PICTURE_CALM_OFF) {
+            calm(f->y[l], m->y[k][l], FIELD_W);
+            for (int p = 0; p < 2; p++) calm(f->c[p][l], m->c[k][p][l], FIELD_W / 2);
+            continue;
+        }
+        int16_t e[FIELD_W + 8];
+        for (int i = 0; i < FIELD_W; i++) e[i + 4] = (int16_t)(m->y[k][l][i] - f->y[l][i]);
+        for (int i = 0; i < 4; i++) { e[i] = e[4]; e[FIELD_W + 4 + i] = e[FIELD_W + 3]; }
         calm(f->y[l], m->y[k][l], FIELD_W);
-        for (int p = 0; p < 2; p++) calm(f->c[p][l], m->c[k][p][l], FIELD_W / 2);
+        for (int p = 0; p < 2; p++) calm_chroma(f->c[p][l], m->c[k][p][l], e + 4, FIELD_W / 2);
     }
+    if (mode == PICTURE_CALM_OFF) return line1;
+    for (int l = line0; l < line1; l++) dark_chroma(f, l);
+    if (mode != PICTURE_CALM_EDGES) return line1;
+    for (int l = line0; l < line1; l++) {
+        text_line(f->y[l], m->text[l]);
+        uint8_t any = 0;
+        for (int b = 0; b < TEXT_N; b++) any |= m->text[l][b];
+        m->text_any[l] = any;
+    }
+    ring_lines(m, f, line1 >= f->h ? f->h : line1 - 2);
+    return m->shaped;
 }
