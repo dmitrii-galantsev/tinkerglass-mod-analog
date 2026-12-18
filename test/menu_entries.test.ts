@@ -22,3 +22,16 @@ test("the quick bar and the Status menu's row open the channel list", () => {
   assert.equal(entry("quickbar.c"), "channels");
   assert.equal(entry("stock_ui.c"), "channels");
 });
+
+test("the picture controls keep flat settings and gain section metadata and glyphs", () => {
+  const manifest = JSON.parse(readFileSync(join(MOD, "mod.json"), "utf8"));
+  const glyphs = { picture_tuning: "picture", saturation: "saturation", contrast: "contrast",
+    brightness: "brightness", gamma: "gamma", picture_calm: "calm" };
+  assert.equal(manifest.sections?.picture?.label, "Picture tuning");
+  assert.equal(manifest.sections?.picture?.glyph, "picture");
+  for (const [key, glyph] of Object.entries(glyphs)) {
+    assert.ok(manifest.config?.[key], `${key} stays in the flat config`);
+    assert.equal(manifest.config[key].section, "picture", key);
+    assert.equal(manifest.config[key].glyph, glyph, key);
+  }
+});
