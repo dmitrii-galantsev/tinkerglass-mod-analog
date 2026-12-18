@@ -3,7 +3,7 @@
   "sdk": "^1.0.0",
   "id": "analog",
   "name": "Analog FPV",
-  "version": "0.6.0+tg.5",
+  "version": "0.6.0+tg.6",
   "summary": "Analog 5.8 GHz video, received by the goggles' own radio.",
   "description": "Analog video via the goggles' own O4 radio, no receiver module. Combines all four antennas for a steadier picture on weak links. Adds ANALOG to the Select Aircraft menu. Experimental picture controls. Goggles 3, firmware 01.00.1600 only.",
   "authors": [
@@ -153,6 +153,8 @@
     "picture_tuning": {
       "type": "enum",
       "label": "Picture tuning",
+      "section": "picture",
+      "glyph": "picture",
       "default": "Off",
       "options": [
         "Off",
@@ -164,6 +166,8 @@
     "saturation": {
       "type": "int",
       "label": "Saturation",
+      "section": "picture",
+      "glyph": "saturation",
       "default": 100,
       "min": 0,
       "max": 200,
@@ -180,6 +184,8 @@
     "contrast": {
       "type": "int",
       "label": "Contrast",
+      "section": "picture",
+      "glyph": "contrast",
       "default": 100,
       "min": 0,
       "max": 200,
@@ -196,6 +202,8 @@
     "brightness": {
       "type": "int",
       "label": "Brightness",
+      "section": "picture",
+      "glyph": "brightness",
       "default": 0,
       "min": -100,
       "max": 100,
@@ -212,6 +220,8 @@
     "gamma": {
       "type": "int",
       "label": "Gamma",
+      "section": "picture",
+      "glyph": "gamma",
       "default": 100,
       "min": 50,
       "max": 200,
@@ -228,6 +238,8 @@
     "picture_calm": {
       "type": "enum",
       "label": "Picture calm",
+      "section": "picture",
+      "glyph": "calm",
       "default": "Off",
       "options": [
         "Off",
@@ -347,6 +359,13 @@
       "default": true,
       "live": true,
       "help": "All four antennas: offloads 4-antenna combining onto the radio's idle 624 MHz CP core, which leaves the goggles' own cores more idle. The picture has the same quality and comes a little later (estimated under 1 ms). Falls back automatically if unavailable. Off: the antennas in the headband are not used. The picture starts again within a second."
+    }
+  },
+  "sections": {
+    "picture": {
+      "label": "Picture tuning",
+      "glyph": "picture",
+      "summary": "Colour, contrast, brightness and gamma"
     }
   },
   "menu": [
