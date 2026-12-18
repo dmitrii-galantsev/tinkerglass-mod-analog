@@ -182,8 +182,8 @@ def main():
     p = argparse.ArgumentParser(
         description=__doc__,
         formatter_class=argparse.RawDescriptionHelpFormatter,
-        epilog="Examples:\n  iq.py record --goggles 13b7 --ms 500 --out captures\n"
-        "  iq.py record --goggles 13b7 --sd\n  iq.py pull --goggles 13b7 --sd ID --out captures\n"
+        epilog="Examples:\n  iq.py record --goggles NAME --ms 500 --out captures\n"
+        "  iq.py record --goggles NAME --sd\n  iq.py pull --goggles NAME --sd ID --out captures\n"
         "  iq.py inspect captures/iq-ID/iq-ID.iqp\nSet TG to the tg executable with goggles support.",
     )
     commands = p.add_subparsers(required=True, dest="cmd")
