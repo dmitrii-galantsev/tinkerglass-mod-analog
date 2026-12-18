@@ -11,6 +11,7 @@ enum { PIC_SHAPE_43 = 0, PIC_SHAPE_169 = 1, PIC_SHAPE_2X = 2 };
 typedef struct {
     int wide;           /* bandwidth: 20 MHz instead of 10 */
     int shape;          /* picture_shape: PIC_SHAPE_43 (1440x1080), PIC_SHAPE_169 (1920x1080), PIC_SHAPE_2X (1280x960) */
+    int tuning;         /* picture_tuning: the five settings below apply; off, the stock picture whatever they hold */
     int saturation;     /* fixed-point chroma offset gain before the pixel pack, percent; 100 leaves it alone */
     int contrast;       /* fixed-point luma contrast around mid-range, percent; 100 leaves it alone */
     int brightness;     /* fixed-point luma offset, percent of a quarter of the range; 0 leaves it alone */

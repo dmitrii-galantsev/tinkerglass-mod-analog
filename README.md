@@ -63,10 +63,13 @@ In More > tinkerglass > Mods > Analog FPV (or `tg config analog key=value`):
 
 Picture controls apply before the 8-bit pixel pack and temporal filtering. Neutral settings
 use the original decoder. Lower contrast can recover levels the final pack would otherwise
-clip, but not detail already lost in the camera or receiver.
+clip, but not detail already lost in the camera or receiver. They sit under `picture_tuning`,
+right after the picture shape: switched Off, they are hidden and the picture is the stock one,
+bit for bit, whatever they hold; they keep their values for the next time it is On.
 
 | Setting | Default | What it does |
 |---|---|---|
+| `picture_tuning` | Off | `On` shows and applies the five settings below (`saturation`, `contrast`, `brightness`, `gamma`, `picture_calm`). `Off`: the stock picture. Applies at once. |
 | `saturation` | 100% | Colour strength from grey (0%) to double (200%). |
 | `contrast` | 100% | Compress or expand the range around mid-grey (0–200%). |
 | `brightness` | 0% | Shift levels by up to a quarter of the black-to-white range (−100% to +100%). |
