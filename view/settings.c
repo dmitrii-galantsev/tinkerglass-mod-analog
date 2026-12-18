@@ -1,10 +1,20 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 #include "settings.h"
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 static int on(const char *v, int dflt) {
     return v[0] == '1' ? 1 : v[0] == '0' ? 0 : dflt;
+}
+
+static int setting_int(const char *v, int dflt, int lo, int hi) {
+    char *end;
+    long n = strtol(v, &end, 10);
+    if (end == v || *end) return dflt;
+    if (n < lo) return lo;
+    if (n > hi) return hi;
+    return (int)n;
 }
 
 /* click_filter's 0 and 1 from before it got a third choice: the default, as Settings shows them (tgc_cfg_get) */
@@ -27,6 +37,10 @@ void settings_read(const char *path, analog_settings_t *s) {
     s->wide = 1;
     s->combine = 2;
     s->shape = PIC_SHAPE_43;
+    s->saturation = 100;
+    s->contrast = 100;
+    s->brightness = 0;
+    s->gamma = 100;
     s->click_filter = 2;
     s->temporal = 1;
     s->channel_filter = 1;
@@ -49,6 +63,10 @@ void settings_read(const char *path, analog_settings_t *s) {
         if (!strcmp(line, "antennas"))
             s->combine = !strncmp(v, "All", 3) ? 2 : !strncmp(v, "Two", 3) ? 1 : !strncmp(v, "Best", 4) ? 0 : s->combine;
         if (!strcmp(line, "picture_shape")) s->shape = !strcmp(v, "16:9") ? PIC_SHAPE_169 : !strcmp(v, "Native 2x") ? PIC_SHAPE_2X : !strcmp(v, "4:3") ? PIC_SHAPE_43 : s->shape;
+        if (!strcmp(line, "saturation")) s->saturation = setting_int(v, 100, 0, 200);
+        if (!strcmp(line, "contrast")) s->contrast = setting_int(v, 100, 0, 200);
+        if (!strcmp(line, "brightness")) s->brightness = setting_int(v, 0, -100, 100);
+        if (!strcmp(line, "gamma")) s->gamma = setting_int(v, 100, 50, 200);
         if (!strcmp(line, "click_filter")) s->click_filter = click_choice(v, 2);
         if (!strcmp(line, "channel_filter")) s->channel_filter = on(v, 1);
         if (!strcmp(line, "steady_black")) s->steady_black = on(v, 1);
