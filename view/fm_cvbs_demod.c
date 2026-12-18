@@ -3,13 +3,14 @@
 /*
  * fm_cvbs_demod.c — Real-time Analog FPV (NTSC / PAL) FM-CVBS demodulator
  *
- * Self-contained C for GCC / Clang: no libc, no libm, tables built at init, so it
- * compiles on a host and into freestanding -nostdlib aarch64 binaries.
+ * Self-contained C for GCC / Clang: tables are built at init, so it compiles on a
+ * host and into the goggles' aarch64 binaries.
  *
  * The data path is 16-bit fixed point. The discriminator output is Q13 radians per
- * sample (int16), and everything after it stays in int16 until the ARGB pixel:
+ * sample (int16), and everything after it stays in int16 until the pixel pack:
  * on the in-order Cortex-A53/A55 a 128-bit NEON operation costs two cycles whatever
- * the lane width, so eight int16 lanes do twice the work of four float lanes.
+ * the lane width, so eight int16 lanes do twice the work of four float lanes. A live
+ * picture grade (fm_cvbs_grade_set) widens luma to int32 and its tone curve to float.
  *
  * Every kernel exists twice: a plain C reference (any host; this is what the x86
  * test suite runs) and a NEON version for AArch64 with the same arithmetic
@@ -34,6 +35,7 @@
  */
 
 #include "fm_cvbs_demod.h"
+#include <math.h>
 #include <string.h>
 
 #if defined(__aarch64__) && !defined(CVBS_NO_NEON)
@@ -643,8 +645,192 @@ static inline void yuv16(uint8x16_t b, uint8x16_t g, uint8x16_t r, uint8_t *y, u
 #define PX_OUT_T uint32_t *
 #endif
 
-static void pixels_line(const int16_t *yb, const px_cfg_t *c, const int16_t *dr, const int16_t *dg,
-                        const int16_t *db, PX_OUT_T row)
+/* ---- Live grade before the pixel pack ----
+ * NEON cannot gather a full tone map. Fit gamma once per settings change, then evaluate it
+ * on Q6 luma before clipping. One sequence count keeps the entire line on the same grade. */
+#define GRADE_ONE  (255 * 64)
+#define GRADE_UNIT 8192                         /* chroma gain of saturation 100 %, Q13 */
+enum { TONE_NONE, TONE_LINEAR, TONE_GAMMA };
+typedef struct {
+    int32_t chroma;     /* Q13 */
+    int32_t kl, kc;     /* Q31 scales of grade_colour(): chroma / 220 and chroma / 1024 */
+    int32_t tone;       /* TONE_* */
+    float   k, c0;      /* v = k * g + c0, Q6 */
+    float   p;          /* gamma exponent, 100 / gamma */
+    float   oct[16];    /* GRADE_ONE^(1-p) * 2^(e p), e the octave of x: x = 2^e m, 1 <= m < 2 */
+    float   a[5];       /* m^p ~ a0 + a1 t + ... + a4 t^4, t = m - 1 (Chebyshev interpolation, 1.3e-5) */
+} grade_t;
+static struct { unsigned seq; grade_t g; } g_grade = { .g = { .chroma = GRADE_UNIT } };
+
+static int grade_clamp(int v, int lo, int hi)
+{
+    if (v < lo) return lo;
+    if (v > hi) return hi;
+    return v;
+}
+
+/* x^p for the gamma as GRADE_ONE^(1-p) 2^(e p) m^p: a table over the octave e, which the vector code
+ * reads with one TBL, and a quartic in the mantissa, interpolated at Chebyshev nodes (on the settings
+ * thread, so the decoder needs no log or exp). */
+static void grade_gamma_fit(grade_t *g, double p)
+{
+    for (int e = 0; e < 16; e++) g->oct[e] = (float)(pow(GRADE_ONE, 1.0 - p) * pow(2.0, e * p));
+    double v[5][6];
+    for (int i = 0; i < 5; i++) {
+        const double t = 0.5 + 0.5 * cos((2 * i + 1) * M_PI / 10);
+        for (int j = 0; j < 5; j++) v[i][j] = pow(t, j);
+        v[i][5] = pow(1.0 + t, p);
+    }
+    for (int col = 0; col < 5; col++) {          /* Gauss-Jordan with partial pivoting */
+        int piv = col;
+        for (int r = col + 1; r < 5; r++) if (fabs(v[r][col]) > fabs(v[piv][col])) piv = r;
+        for (int j = 0; j < 6; j++) { const double t = v[col][j]; v[col][j] = v[piv][j]; v[piv][j] = t; }
+        for (int r = 0; r < 5; r++) {
+            if (r == col) continue;
+            const double f = v[r][col] / v[col][col];
+            for (int j = col; j < 6; j++) v[r][j] -= f * v[col][j];
+        }
+    }
+    for (int i = 0; i < 5; i++) g->a[i] = (float)(v[i][5] / v[i][i]);
+}
+
+static int32_t grade_tone_kind(int contrast, int brightness, int gamma)
+{
+    if (gamma != 100) return TONE_GAMMA;
+    if (contrast != 100 || brightness != 0) return TONE_LINEAR;
+    return TONE_NONE;
+}
+
+void fm_cvbs_grade_set(int saturation, int contrast, int brightness, int gamma)
+{
+    static int last[4] = { 100, 100, 0, 100 };
+    saturation = grade_clamp(saturation, 0, 200);
+    contrast   = grade_clamp(contrast, 0, 200);
+    brightness = grade_clamp(brightness, -100, 100);
+    gamma      = grade_clamp(gamma, 50, 200);
+    if (last[0] == saturation && last[1] == contrast && last[2] == brightness && last[3] == gamma) return;
+    last[0] = saturation; last[1] = contrast; last[2] = brightness; last[3] = gamma;
+
+    const double k = contrast / 100.0, p = 100.0 / gamma;
+    grade_t g = {
+        .chroma = (saturation * GRADE_UNIT + 50) / 100,
+        .kl     = (int32_t)lround((saturation * GRADE_UNIT + 50) / 100 * (262144.0 / 220.0)),
+        .kc     = (saturation * GRADE_UNIT + 50) / 100 * 256,
+        .tone   = grade_tone_kind(contrast, brightness, gamma),
+        .k      = (float)k,
+        .c0     = (float)(GRADE_ONE * (0.5 - 0.5 * k + brightness * (0.25 / 100.0))),
+        .p      = (float)p,
+    };
+    grade_gamma_fit(&g, p);
+    __atomic_store_n(&g_grade.seq, g_grade.seq + 1, __ATOMIC_RELAXED);
+    __atomic_thread_fence(__ATOMIC_RELEASE);    /* the odd count before any change below */
+    __atomic_store(&g_grade.g.chroma, &g.chroma, __ATOMIC_RELAXED);
+    __atomic_store(&g_grade.g.kl, &g.kl, __ATOMIC_RELAXED);
+    __atomic_store(&g_grade.g.kc, &g.kc, __ATOMIC_RELAXED);
+    __atomic_store(&g_grade.g.tone, &g.tone, __ATOMIC_RELAXED);
+    __atomic_store(&g_grade.g.k, &g.k, __ATOMIC_RELAXED);
+    __atomic_store(&g_grade.g.c0, &g.c0, __ATOMIC_RELAXED);
+    __atomic_store(&g_grade.g.p, &g.p, __ATOMIC_RELAXED);
+    for (int i = 0; i < 16; i++) __atomic_store(&g_grade.g.oct[i], &g.oct[i], __ATOMIC_RELAXED);
+    for (int i = 0; i < 5; i++) __atomic_store(&g_grade.g.a[i], &g.a[i], __ATOMIC_RELAXED);
+    __atomic_store_n(&g_grade.seq, g_grade.seq + 1, __ATOMIC_RELEASE);
+}
+
+static void grade_read(grade_t *g)
+{
+    for (;;) {
+        const unsigned seq = __atomic_load_n(&g_grade.seq, __ATOMIC_ACQUIRE);
+        if (seq & 1) continue;
+        __atomic_load(&g_grade.g.chroma, &g->chroma, __ATOMIC_RELAXED);
+        __atomic_load(&g_grade.g.kl, &g->kl, __ATOMIC_RELAXED);
+        __atomic_load(&g_grade.g.kc, &g->kc, __ATOMIC_RELAXED);
+        __atomic_load(&g_grade.g.tone, &g->tone, __ATOMIC_RELAXED);
+        __atomic_load(&g_grade.g.k, &g->k, __ATOMIC_RELAXED);
+        __atomic_load(&g_grade.g.c0, &g->c0, __ATOMIC_RELAXED);
+        __atomic_load(&g_grade.g.p, &g->p, __ATOMIC_RELAXED);
+        for (int i = 0; i < 16; i++) __atomic_load(&g_grade.g.oct[i], &g->oct[i], __ATOMIC_RELAXED);
+        for (int i = 0; i < 5; i++) __atomic_load(&g_grade.g.a[i], &g->a[i], __ATOMIC_RELAXED);
+        __atomic_thread_fence(__ATOMIC_ACQUIRE);    /* the loads complete before the count's second read */
+        if (__atomic_load_n(&g_grade.seq, __ATOMIC_RELAXED) == seq) return;
+    }
+}
+
+/* x^p between black and white, the curve's end slopes outside them; the vector code's operations in
+ * its order, fused where it fuses, so both give the same bits */
+static inline float grade_gamma(float x, const grade_t *g)
+{
+    if (x <= 0.0f) return x;
+    if (x >= (float)GRADE_ONE) return __builtin_fmaf(x - (float)GRADE_ONE, g->p, (float)GRADE_ONE);
+    uint32_t b;
+    memcpy(&b, &x, sizeof b);
+    const int e = (int)(b >> 23) - 127;
+    b = (b & 0x7fffffu) | 0x3f800000u;
+    float m;
+    memcpy(&m, &b, sizeof m);
+    const float t = m - 1.0f;
+    float q = g->a[4];
+    q = __builtin_fmaf(q, t, g->a[3]);
+    q = __builtin_fmaf(q, t, g->a[2]);
+    q = __builtin_fmaf(q, t, g->a[1]);
+    q = __builtin_fmaf(q, t, g->a[0]);
+    return g->oct[e] * q;
+}
+
+/* Q6 luma through the tone curve, to black..white */
+static inline int32_t grade_tone(int32_t y, const grade_t *g)
+{
+    float v = (float)y;
+    if (g->tone == TONE_GAMMA) v = grade_gamma(v, g);
+    v = __builtin_fmaf(v, g->k, g->c0);
+    v = __builtin_fmaxf(v, 0.0f);
+    v = __builtin_fminf(v, (float)GRADE_ONE);
+    return (int32_t)__builtin_nearbyintf(v);
+}
+
+#ifdef CVBS_OUT_YUV
+/* The line's colour, once per chroma sample instead of per pixel: the converter's luma weights on the
+ * offsets as a Q6 luma correction, lo = (47 dR + 157 dG + 16 dB) / 220, and its colour weights, which sum
+ * to zero so Y drops out, as cb = (112 dB - 86 dG - 26 dR) / 1024 and cr = (112 dR - 102 dG - 10 dB) / 1024
+ * (a pair of them is the pixel pair's Cb - 128 in 1/32 codes). The saturation gain is in the Q31 scales
+ * (SQRDMULH). Samples [0, n): n from the last group's base, so only samples the caller set are read. */
+typedef struct { int16_t lo[CVBS_CHROMA_MAX], cb[CVBS_CHROMA_MAX], cr[CVBS_CHROMA_MAX]; } grade_colour_t;
+
+static inline int16_t grade_q31(int32_t a, int32_t k)       /* SQRDMULH, then SQXTN */
+{
+    return (int16_t)sat16((int32_t)(((int64_t)a * k * 2 + (1LL << 31)) >> 32));
+}
+
+static void grade_colour(const px_cfg_t *c, const int16_t *dr, const int16_t *dg, const int16_t *db, const grade_t *gr,
+                         grade_colour_t *o)
+{
+    int n = (c->cbase[CVBS_PX_GROUPS - 1] + 8 + 7) & ~7;
+    if (n > CVBS_CHROMA_MAX) n = CVBS_CHROMA_MAX & ~7;
+    int i = 0;
+#if CVBS_NEON
+    for (; i + 8 <= n; i += 8) {      /* eight at a time: two independent chains for the in-order core */
+        const int16x8_t r = vld1q_s16(dr + i), g = vld1q_s16(dg + i), b = vld1q_s16(db + i);
+        const int32x4_t l0 = vmlal_n_s16(vmlal_n_s16(vmull_n_s16(vget_low_s16(r), 47), vget_low_s16(g), 157), vget_low_s16(b), 16);
+        const int32x4_t l1 = vmlal_high_n_s16(vmlal_high_n_s16(vmull_high_n_s16(r, 47), g, 157), b, 16);
+        const int32x4_t b0 = vmlsl_n_s16(vmlsl_n_s16(vmull_n_s16(vget_low_s16(b), 112), vget_low_s16(g), 86), vget_low_s16(r), 26);
+        const int32x4_t b1 = vmlsl_high_n_s16(vmlsl_high_n_s16(vmull_high_n_s16(b, 112), g, 86), r, 26);
+        const int32x4_t r0 = vmlsl_n_s16(vmlsl_n_s16(vmull_n_s16(vget_low_s16(r), 112), vget_low_s16(g), 102), vget_low_s16(b), 10);
+        const int32x4_t r1 = vmlsl_high_n_s16(vmlsl_high_n_s16(vmull_high_n_s16(r, 112), g, 102), b, 10);
+        vst1q_s16(o->lo + i, vqmovn_high_s32(vqmovn_s32(vqrdmulhq_n_s32(l0, gr->kl)), vqrdmulhq_n_s32(l1, gr->kl)));
+        vst1q_s16(o->cb + i, vqmovn_high_s32(vqmovn_s32(vqrdmulhq_n_s32(b0, gr->kc)), vqrdmulhq_n_s32(b1, gr->kc)));
+        vst1q_s16(o->cr + i, vqmovn_high_s32(vqmovn_s32(vqrdmulhq_n_s32(r0, gr->kc)), vqrdmulhq_n_s32(r1, gr->kc)));
+    }
+#endif
+    for (; i < n; i++) {
+        const int32_t r = dr[i], g = dg[i], b = db[i];
+        o->lo[i] = grade_q31(47 * r + 157 * g + 16 * b, gr->kl);
+        o->cb[i] = grade_q31(112 * b - 86 * g - 26 * r, gr->kc);
+        o->cr[i] = grade_q31(112 * r - 102 * g - 10 * b, gr->kc);
+    }
+}
+#endif
+
+static void pixels_line_neutral(const int16_t *yb, const px_cfg_t *c, const int16_t *dr, const int16_t *dg,
+                                const int16_t *db, PX_OUT_T row)
 {
 #if CVBS_NEON
     if (c->simd) {
@@ -720,6 +906,189 @@ static void pixels_line(const int16_t *yb, const px_cfg_t *c, const int16_t *dr,
 #endif
         }
     }
+}
+
+/* The graded pixels, the reference for the NEON kernel below (which gives the same bits) and the
+ * whole path where there is none. Luma is interpolated as in pixels_line_neutral(), but blanking and
+ * gain go through int32 with one saturation to int16 at the end (+-512 codes, beyond the tone curve's
+ * headroom, where the neutral path can clip at 256); the gain my * 2^sy is applied as a rounding shift by 15 - sy, the same
+ * rounding as one by 15 after the multiply. Then Y = 16 + 220 (Y' + lo) / 2^14 and Cb, Cr from the
+ * pair's colour (grade_colour); R, G and B are never formed. */
+static inline int32_t grade_luma(const int16_t *p, int16_t w, const px_cfg_t *c, const grade_t *gr)
+{
+    const int sh = 15 - c->sy;
+    const int64_t d = (int64_t)(p[0] - c->blank) + ((qsub16(p[1], p[0]) * w + 0x4000) >> 15);
+    const int32_t y = sat16((int32_t)((d * c->my + (1LL << (sh - 1))) >> sh));
+    if (gr->tone == TONE_NONE) return y;
+    return grade_tone(y, gr);
+}
+
+#ifdef CVBS_OUT_YUV
+static void pixels_line_graded(const int16_t *yb, const px_cfg_t *c, const grade_colour_t *col, const grade_t *gr,
+                               PX_OUT_T row)
+{
+    int32_t cb0 = 0, cr0 = 0;           /* the pixel before */
+    for (int g = 0; g < CVBS_PX_GROUPS; g++) {
+        for (int j = 0; j < 8; j++) {
+            const int32_t y = grade_luma(yb + c->base[g] + (c->idx[g][2 * j] >> 1), c->w[g][j], c, gr);
+            int32_t lo = 0, cb = 0, cr = 0;
+            if (col) {
+                const int ck = c->cbase[g] + (c->cidx[g][2 * j] >> 1);
+                lo = col->lo[ck];
+                cb = col->cb[ck];
+                cr = col->cr[ck];
+            }
+            const int x = 8 * g + j;
+            row.y[x] = (uint8_t)grade_clamp(16 + ((220 * sat16(y + lo) + 8192) >> 14), 16, 235);
+            if (x & 1) {
+                row.cb[x / 2] = (uint8_t)grade_clamp(128 + ((cb0 + cb + 16) >> 5), 16, 240);
+                row.cr[x / 2] = (uint8_t)grade_clamp(128 + ((cr0 + cr + 16) >> 5), 16, 240);
+            }
+            cb0 = cb;
+            cr0 = cr;
+        }
+    }
+}
+#else
+/* ARGB (hosts' tests only): R, G and B from the gained offsets */
+static void pixels_line_graded_argb(const int16_t *yb, const px_cfg_t *c, const int16_t *dr, const int16_t *dg,
+                                    const int16_t *db, const grade_t *gr, PX_OUT_T row)
+{
+    for (int g = 0; g < CVBS_PX_GROUPS; g++) {
+        for (int j = 0; j < 8; j++) {
+            const int32_t y = grade_luma(yb + c->base[g] + (c->idx[g][2 * j] >> 1), c->w[g][j], c, gr);
+            int32_t r = y, gg = y, b = y;
+            if (dr) {
+                const int ck = c->cbase[g] + (c->cidx[g][2 * j] >> 1);
+                r += sat16((dr[ck] * gr->chroma + 4096) >> 13);
+                gg += sat16((dg[ck] * gr->chroma + 4096) >> 13);
+                b += sat16((db[ck] * gr->chroma + 4096) >> 13);
+            }
+            row[8 * g + j] = 0xff000000u | (narrow_u8(r) << 16) | (narrow_u8(gg) << 8) | narrow_u8(b);
+        }
+    }
+}
+#endif
+
+#if CVBS_NEON && defined(CVBS_OUT_YUV)
+/* x^p for 1 <= x < GRADE_ONE as grade_gamma(); other lanes give garbage, which the caller replaces */
+/* The grade and the line's luma gain as vectors, made once per line: the kernel's per-pixel code
+ * reading them through pointers had them reloaded at every group, as the byte stores may alias them */
+typedef struct {
+    int32_t tone;
+    float32x4_t a0, a1, a2, a3, a4, k, c0, p;
+    uint8x16x4_t oct;
+    int16x8_t blank;
+    int32x4_t my, sh;
+} grade_vec_t;
+
+/* x^p for 1 <= x < GRADE_ONE as grade_gamma(); other lanes give garbage, which the caller replaces */
+static inline float32x4_t grade_gamma_v(float32x4_t x, const grade_vec_t *v)
+{
+    const uint32x4_t b = vreinterpretq_u32_f32(x);
+    /* the octave's four bytes of the table, 4 (exponent - 127) + 0, 1, 2, 3, in one multiply-add */
+    const uint8x16_t ix = vreinterpretq_u8_u32(vmlaq_n_u32(vdupq_n_u32(0x03020100u - 127u * 0x04040404u), vshrq_n_u32(b, 23), 0x04040404u));
+    const float32x4_t scale = vreinterpretq_f32_u8(vqtbl4q_u8(v->oct, ix));
+    const float32x4_t t = vsubq_f32(vreinterpretq_f32_u32(vorrq_u32(vandq_u32(b, vdupq_n_u32(0x7fffffu)), vdupq_n_u32(0x3f800000u))),
+                                    vdupq_n_f32(1.0f));
+    float32x4_t q = vfmaq_f32(v->a3, v->a4, t);
+    q = vfmaq_f32(v->a2, q, t);
+    q = vfmaq_f32(v->a1, q, t);
+    q = vfmaq_f32(v->a0, q, t);
+    return vmulq_f32(scale, q);
+}
+
+static inline int32x4_t grade_tone_v(int32x4_t y, const grade_vec_t *v)
+{
+    const float32x4_t one = vdupq_n_f32((float)GRADE_ONE), x = vcvtq_f32_s32(y);
+    float32x4_t r = x;
+    if (v->tone == TONE_GAMMA) {
+        const float32x4_t above = vfmaq_f32(one, vsubq_f32(x, one), v->p);
+        r = vbslq_f32(vcgeq_f32(x, one), above, vbslq_f32(vcgtq_f32(x, vdupq_n_f32(0.0f)), grade_gamma_v(x, v), x));
+    }
+    r = vminq_f32(vmaxq_f32(vfmaq_f32(v->c0, r, v->k), vdupq_n_f32(0.0f)), one);
+    return vcvtnq_s32_f32(r);
+}
+
+/* Eight pixels' Q6 luma, as grade_luma() */
+static inline int16x8_t grade_luma_v(const int16_t *yb, const px_cfg_t *c, int g, const grade_vec_t *v)
+{
+    const uint8_t *src = (const uint8_t *)(yb + c->base[g]);
+    uint8x16x2_t t;
+    t.val[0] = vld1q_u8(src);
+    t.val[1] = vld1q_u8(src + 16);
+    const uint8x16_t ix = vld1q_u8(c->idx[g]);
+    const int16x8_t ya = vreinterpretq_s16_u8(vqtbl2q_u8(t, ix));
+    const int16x8_t diff = vqsubq_s16(vreinterpretq_s16_u8(vqtbl2q_u8(t, vaddq_u8(ix, vdupq_n_u8(2)))), ya);
+    const int16x8_t w = vld1q_s16(c->w[g]);
+    int32x4_t lo = vaddq_s32(vsubl_s16(vget_low_s16(ya), vget_low_s16(v->blank)),
+                             vrshrq_n_s32(vmull_s16(vget_low_s16(diff), vget_low_s16(w)), 15));
+    int32x4_t hi = vaddq_s32(vsubl_high_s16(ya, v->blank), vrshrq_n_s32(vmull_high_s16(diff, w), 15));
+    const int16x8_t y = vqmovn_high_s32(vqmovn_s32(vrshlq_s32(vmulq_s32(lo, v->my), v->sh)), vrshlq_s32(vmulq_s32(hi, v->my), v->sh));
+    if (v->tone == TONE_NONE) return y;
+    lo = grade_tone_v(vmovl_s16(vget_low_s16(y)), v);
+    hi = grade_tone_v(vmovl_high_s16(y), v);
+    return vqmovn_high_s32(vqmovn_s32(lo), hi);
+}
+
+static inline int16x8_t grade_gather_v(const int16_t *v, const px_cfg_t *c, int g)
+{
+    return vreinterpretq_s16_u8(vqtbl1q_u8(vreinterpretq_u8_s16(vld1q_s16(v + c->cbase[g])), vld1q_u8(c->cidx[g])));
+}
+
+static void pixels_line_graded_neon(const int16_t *yb, const px_cfg_t *c, const grade_colour_t *col, const grade_t *gr,
+                                    PX_OUT_T row)
+{
+    const int16x8_t c16 = vdupq_n_s16(16), c128 = vdupq_n_s16(128), c235 = vdupq_n_s16(235), c240 = vdupq_n_s16(240);
+    const grade_vec_t v = {
+        .tone = gr->tone, .a0 = vdupq_n_f32(gr->a[0]), .a1 = vdupq_n_f32(gr->a[1]), .a2 = vdupq_n_f32(gr->a[2]),
+        .a3 = vdupq_n_f32(gr->a[3]), .a4 = vdupq_n_f32(gr->a[4]), .k = vdupq_n_f32(gr->k), .c0 = vdupq_n_f32(gr->c0),
+        .p = vdupq_n_f32(gr->p), .oct = vld1q_u8_x4((const uint8_t *)gr->oct), .blank = vdupq_n_s16(c->blank),
+        .my = vdupq_n_s32(c->my), .sh = vdupq_n_s32(c->sy - 15),
+    };
+    for (int g = 0; g < CVBS_PX_GROUPS; g += 2) {
+        int16x8_t y0 = grade_luma_v(yb, c, g, &v), y1 = grade_luma_v(yb, c, g + 1, &v);
+        int16x8_t cb = vdupq_n_s16(0), cr = cb;
+        if (col) {
+            y0 = vqaddq_s16(y0, grade_gather_v(col->lo, c, g));
+            y1 = vqaddq_s16(y1, grade_gather_v(col->lo, c, g + 1));
+            cb = vrshrq_n_s16(vpaddq_s16(grade_gather_v(col->cb, c, g), grade_gather_v(col->cb, c, g + 1)), 5);
+            cr = vrshrq_n_s16(vpaddq_s16(grade_gather_v(col->cr, c, g), grade_gather_v(col->cr, c, g + 1)), 5);
+        }
+        y0 = vminq_s16(vmaxq_s16(vaddq_s16(vqrdmulhq_n_s16(y0, 440), c16), c16), c235);   /* (220 y + 8192) >> 14 */
+        y1 = vminq_s16(vmaxq_s16(vaddq_s16(vqrdmulhq_n_s16(y1, 440), c16), c16), c235);
+        vst1q_u8(row.y + 8 * g, vcombine_u8(vqmovun_s16(y0), vqmovun_s16(y1)));
+        vst1_u8(row.cb + 4 * g, vqmovun_s16(vminq_s16(vmaxq_s16(vaddq_s16(cb, c128), c16), c240)));
+        vst1_u8(row.cr + 4 * g, vqmovun_s16(vminq_s16(vmaxq_s16(vaddq_s16(cr, c128), c16), c240)));
+    }
+}
+#endif
+
+/* One output line under one grade. Neutral settings, and saturation 0 without a tone change (as a
+ * grey line), take pixels_line_neutral() unchanged. */
+static void pixels_line(const int16_t *yb, const px_cfg_t *c, const int16_t *dr, const int16_t *dg,
+                        const int16_t *db, PX_OUT_T row)
+{
+    grade_t gr;
+    grade_read(&gr);
+    if (!gr.chroma) dr = NULL;
+    if (gr.tone == TONE_NONE && (!dr || gr.chroma == GRADE_UNIT)) {
+        pixels_line_neutral(yb, c, dr, dg, db, row);
+        return;
+    }
+#ifdef CVBS_OUT_YUV
+    grade_colour_t col;
+    if (dr) grade_colour(c, dr, dg, db, &gr, &col);
+#if CVBS_NEON
+    if (c->simd) {
+        pixels_line_graded_neon(yb, c, dr ? &col : NULL, &gr, row);
+        return;
+    }
+#endif
+    pixels_line_graded(yb, c, dr ? &col : NULL, &gr, row);
+#else
+    pixels_line_graded_argb(yb, c, dr, dg, db, &gr, row);
+#endif
 }
 
 /* ====================================================================================

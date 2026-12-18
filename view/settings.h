@@ -11,6 +11,10 @@ enum { PIC_SHAPE_43 = 0, PIC_SHAPE_169 = 1, PIC_SHAPE_2X = 2 };
 typedef struct {
     int wide;           /* bandwidth: 20 MHz instead of 10 */
     int shape;          /* picture_shape: PIC_SHAPE_43 (1440x1080), PIC_SHAPE_169 (1920x1080), PIC_SHAPE_2X (1280x960) */
+    int saturation;     /* fixed-point chroma offset gain before the pixel pack, percent; 100 leaves it alone */
+    int contrast;       /* fixed-point luma contrast around mid-range, percent; 100 leaves it alone */
+    int brightness;     /* fixed-point luma offset, percent of a quarter of the range; 0 leaves it alone */
+    int gamma;          /* fixed-point midtone curve with headroom, percent; 100 leaves it alone, higher is brighter */
     int combine;        /* antennas: 0 the best one, 1 the best two combined, 2 all four combined */
     int click_filter;   /* fm_cvbs_demod's CVBS_CLICK_*: off, single samples (despike), phase impulses */
     int channel_filter; /* four antennas: a low-pass on the combined I/Q before its phase (iqlp.h) */
