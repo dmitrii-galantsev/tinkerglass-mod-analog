@@ -136,8 +136,7 @@ static const float BURST_NOM[2] = { 0.2f, 0.2142857f };
 /* Blanking->white span as a multiple of the sync pulse height: NTSC 100/40 IRE, PAL 700/300 mV */
 static const float SPAN_PER_SYNC[2] = { 2.5f, 2.3333333f };
 
-/* Black above blanking, as a part of that span: NTSC's 7.5 IRE setup */
-static const float SETUP[2] = { 0.075f, 0.0f };
+#define LEVEL_CLEAN_NOISE 5     /* line_noise below which a line may teach the levels (BURST_BEGIN in picture.h) */
 
 /* ====================================================================================
  * Kernel 1: FM discriminator
@@ -616,6 +615,138 @@ static void chroma_line(const int16_t *x, const chroma_cfg_t *c, int16_t *dr, in
         dr[k] = (int16_t)cr;
         dg[k] = (int16_t)cg;
         db[k] = (int16_t)cb;
+    }
+}
+
+/* ====================================================================================
+ * Weak signal: the bandwidth follows the noise
+ * FM noise rises with frequency, and at full bandwidth a weak picture is mostly grain and colour confetti. Once
+ * the last field's median sync-tip noise passes WEAK_ON (about CNR 16) the filter after the line comb goes from the
+ * equaliser to ever wider low-passes, and colour is smoothed across and down the lines and cored. Below 3/4 of
+ * WEAK_ON the decoder is the strong-signal one, bit for bit. Measured offline on flight clips and real captures at
+ * the edge of range, 2026-12-16: luma error -2 to -5 dB, colour noise -5 to -12 dB from CNR 12 to 2 (README).
+ * ==================================================================================== */
+#define WEAK_ON 14
+
+static inline int32_t rhadd16(int32_t a, int32_t b) { return (a + b + 1) >> 1; }               /* SRHADD */
+
+static void weak_field(fm_cvbs_demod_t *d)
+{
+    if (!d->wk_n) return;
+    unsigned c = 0;
+    int b = 0;
+    while (b < 63 && (c += d->wk_hist[b]) <= d->wk_n / 2u) b++;
+    const int med = 4 * b + 2;
+    memset(d->wk_hist, 0, sizeof d->wk_hist);
+    d->wk_n = 0;
+    const int on = d->wk ? med >= WEAK_ON * 3 / 4 : med >= WEAK_ON;
+    if (!on || d->no_weak || !d->chroma_ok) {
+        if (d->wk) memcpy(d->comb_fir, d->comb_eq, sizeof d->comb_fir);
+        d->wk = d->wk_lv = 0;
+        return;
+    }
+    d->wk = med;
+    /* Taps minus the unit impulse (as CVBS_EQ, Q16) between anchors: the equaliser, flat, [.16 .68 .16],
+     * [1 4 6 4 1]/16, [1 6 15 20 15 6 1]/64 */
+    static const int at[5] = { WEAK_ON, 20, 30, 48, 80 };
+    static const int32_t an[5][CVBS_COMB_K] = { { 0, 0, 0 } /* comb_eq */, { 0, 0, 0 }, { 10486, 0, 0 }, { 16384, 4096, 0 }, { 15360, 6144, 1024 } };
+    int k = 0;
+    while (k < 3 && med >= at[k + 1]) k++;
+    const int den = at[k + 1] - at[k];
+    int num = med - at[k];
+    num = num < 0 ? 0 : num > den ? den : num;
+    int32_t side = 0;
+    for (int i = 1; i <= CVBS_COMB_K; i++) {
+        const int32_t lo = k ? an[k][i - 1] : d->comb_eq[i], hi = an[k + 1][i - 1];
+        const int32_t v = lo * den + (hi - lo) * num;
+        d->comb_fir[i] = (int16_t)((v + (v >= 0 ? den / 2 : -(den / 2))) / den);
+        side += d->comb_fir[i];
+    }
+    d->comb_fir[0] = (int16_t)sat16(-side);
+    /* Colour steps up at 34 and 62 and back only 8 lower: a steady signal's median moves a bin or two, and without
+     * the margin the colour width flipped up to 30 times in 60 fields */
+    const int lv = med >= (d->wk_lv >= 2 ? 54 : 62) ? 2 : med >= (d->wk_lv >= 1 ? 26 : 34) ? 1 : 0;
+    d->wk_lv     = lv;
+    d->wk_across = 2 << lv;
+    d->wk_down   = lv == 2 ? 2 : 1;
+    const int core = (med - WEAK_ON) * 15 / 64;
+    d->wk_core   = core > 13 ? 13 : core;
+    /* field_calm judges motion by the noise it is told; about half of the luma noise is left at 48 */
+    const int tip = 256 - (med - WEAK_ON) * 128 / (48 - WEAK_ON);
+    d->wk_tip    = tip < 128 ? 128 : tip > 256 ? 256 : tip;
+}
+
+/* Two box means of n (2, 4 or 8) in a row, centred: a triangle 2n - 1 wide. Each mean is a tree of rounding halving
+ * adds; the edges are repeated once. Entries past cn + 32 may be stale: no output reaches them. */
+static void weak_box(int16_t *x, int cn, int n)
+{
+    int16_t t[3][CVBS_CHROMA_MAX + 64];
+    int16_t *s = t[0];
+    for (int i = 0; i < 16; i++) s[i] = x[0];
+    for (int i = 0; i < 48; i++) s[16 + cn + i] = x[cn - 1];
+    memcpy(s + 16, x, (size_t)cn * sizeof *x);
+    const int len = cn + 40;
+    int o = 1;
+    for (int pass = 0; pass < 2; pass++)
+        for (int step = 1; step < n; step *= 2, o = 3 - o) {
+            int16_t *r = t[o];
+#if CVBS_NEON
+            for (int j = 0; j < len; j += 8) vst1q_s16(r + j, vrhaddq_s16(vld1q_s16(s + j), vld1q_s16(s + j + step)));
+#else
+            for (int j = 0; j < len; j++) r[j] = (int16_t)rhadd16(s[j], s[j + step]);
+#endif
+            s = r;
+        }
+    memcpy(x, s + 16 - (n - 1), (size_t)cn * sizeof *x);
+}
+
+/* On the R and B offsets (V and U); G is made again from them, as the colour matrix would */
+static void weak_chroma(fm_cvbs_demod_t *d, int cn, int16_t *dr, int16_t *dg, int16_t *db)
+{
+    int16_t *pl[2] = { dr, db };
+    const int ok = d->wk_acc_ok && d->wk_acc_line == d->line_ctr - 1u, sd = d->wk_down;
+    for (int p = 0; p < 2; p++) {
+        int16_t *x = pl[p], *acc = d->wk_acc[p];
+        if (!ok) { memcpy(acc, x, (size_t)cn * sizeof *x); continue; }
+        int i = 0;
+#if CVBS_NEON
+        const int16x8_t nsh = vdupq_n_s16((int16_t)(1 - sd));
+        for (; i + 8 <= cn; i += 8) {
+            const int16x8_t a = vld1q_s16(acc + i), v = vaddq_s16(a, vshlq_s16(vhsubq_s16(vld1q_s16(x + i), a), nsh));
+            vst1q_s16(acc + i, v);
+            vst1q_s16(x + i, v);
+        }
+#endif
+        for (; i < cn; i++) x[i] = acc[i] = (int16_t)(acc[i] + ((x[i] - acc[i]) >> sd));
+    }
+    d->wk_acc_line = d->line_ctr;
+    d->wk_acc_ok = 1;
+    const int n = d->wk_across;
+    for (int p = 0; p < 2; p++) weak_box(pl[p], cn, n);
+    /* Coring: U and V each lose wk_core luma codes (B = 2.032 U, R = 1.140 V, Q6) */
+    const int tb = d->wk_core * 130, tr = d->wk_core * 73;
+    int i = 0;
+#if CVBS_NEON
+    const int16x8_t vtb = vdupq_n_s16((int16_t)tb), vtr = vdupq_n_s16((int16_t)tr);
+    const int16x8_t gb = vdupq_n_s16(6370), gr = vdupq_n_s16(16699);
+    for (; i + 8 <= cn; i += 8) {
+        const int16x8_t b = vld1q_s16(db + i), r = vld1q_s16(dr + i);
+        const int16x8_t z = vdupq_n_s16(0);
+        const int16x8_t mb = vmaxq_s16(vsubq_s16(vqabsq_s16(b), vtb), z), mr = vmaxq_s16(vsubq_s16(vqabsq_s16(r), vtr), z);
+        const int16x8_t b2 = vbslq_s16(vcltzq_s16(b), vnegq_s16(mb), mb);
+        const int16x8_t r2 = vbslq_s16(vcltzq_s16(r), vnegq_s16(mr), mr);
+        vst1q_s16(db + i, b2);
+        vst1q_s16(dr + i, r2);
+        vst1q_s16(dg + i, vnegq_s16(vqaddq_s16(vqrdmulhq_s16(b2, gb), vqrdmulhq_s16(r2, gr))));
+    }
+#endif
+    for (; i < cn; i++) {
+        const int b = db[i], r = dr[i];
+        const int mb = (b < -32767 ? 32767 : b < 0 ? -b : b) - tb, mr = (r < -32767 ? 32767 : r < 0 ? -r : r) - tr;
+        const int b2 = b < 0 ? -(mb > 0 ? mb : 0) : (mb > 0 ? mb : 0), r2 = r < 0 ? -(mr > 0 ? mr : 0) : (mr > 0 ? mr : 0);
+        db[i] = (int16_t)b2;
+        dr[i] = (int16_t)r2;
+        dg[i] = (int16_t)-qadd16(q15mul(b2, 6370), q15mul(r2, 16699));
     }
 }
 
@@ -1154,6 +1285,8 @@ static void line_tables_init(fm_cvbs_demod_t *d)
             side += d->comb_fir[i];
         }
         d->comb_fir[0] = (int16_t)sat16(-side);         /* unity gain at DC */
+        memcpy(d->comb_eq, d->comb_fir, sizeof d->comb_eq);
+        d->wk = 0;
     }
 
     for (int si = 0; si < 2; si++) {
@@ -1445,6 +1578,7 @@ static void advance_line(fm_cvbs_demod_t *d, int n_samples)
         d->lo_rot_c = 1.0f;
         d->lo_rot_s = 0.0f;
         d->burst_prev_valid = 0;
+        d->kb_amp = 0.0f;
     }
 }
 
@@ -1576,6 +1710,28 @@ static int blank_steps(const int16_t *x, int s0, int s1, int32_t sum)
     return k;
 }
 
+/* Where a click hit the line: samples whose step is over a quarter turn (as noise_stretch counts them), each marking
+ * the pixels within 2 of it. White strokes of a far-deviating VTX cross the same threshold, so the picture stage only
+ * trusts a mark that the last field of this parity did not have at the same place. */
+static void mark_clicks(fm_cvbs_demod_t *d, int y, int si, const int16_t *act, int n, int ph)
+{
+    uint8_t *m = d->click[y];
+    memset(m, 0, CVBS_OUT_W / 8);
+    const float step = (si ? 52.0f : 52.4f) * (float)d->sample_rate_hz * 1e-6f / (float)CVBS_OUT_W;
+    const int need = (int)((float)CVBS_OUT_W * step) + 2;
+    if (n > need) n = need;
+    for (int i0 = 0; i0 < n; i0 += 16) {
+        const int e = i0 + 16 < n ? i0 + 16 : n;
+        int any = 0;
+        for (int i = i0; i < e; i++) any |= (act[i] > 12868) | (act[i] < -12868);
+        if (!any) continue;
+        for (int i = i0; i < e; i++) if (act[i] > 12868 || act[i] < -12868) {
+            const int c = (int)(((float)i - (float)ph / (float)CVBS_PX_PHASES) / step);
+            for (int x = c - 2 < 0 ? 0 : c - 2; x <= c + 2 && x < CVBS_OUT_W; x++) m[x >> 3] |= (uint8_t)(1u << (x & 7));
+        }
+    }
+}
+
 static void decode_scanline(fm_cvbs_demod_t *d, const int16_t *line, int avail, float frac)
 {
     const int is_pal = (d->detected_std == CVBS_STD_PAL);
@@ -1650,10 +1806,50 @@ static void decode_scanline(fm_cvbs_demod_t *d, const int16_t *line, int avail, 
             blank_avg = d->steady_black ? d->blank_ref : blank_avg - e + in;
         }
     }
-    float video_span = (d->sync_h_ema > 0.0f) ? SPAN_PER_SYNC[si] * d->sync_h_ema
-                                              : glob_span * 0.7143f;
+    /* At the edge of range nearly every line has some noise, so sync_h_long never becomes known and the limits above
+     * never apply; in a Wi-Fi burst (no sync pulse for ~80 lines) blank_ref walked away and took ~50 lines to come
+     * back: a dark band after every burst. With steady_black the levels are learnt only from lines whose sync the
+     * flywheel found where it expected it, without noise, and of the transmitter's height (within 40 %); after a
+     * second of snow the noise lines that passed the height test by chance had darkened the picture that came back.
+     * Fewer than 5 % such lines in two fields: snow or another transmitter, the levels above until they are back. */
+    float sync_h_use = d->sync_h_ema;
+    if (d->steady_black) {
+        const float raw_blank = (float)bsum / ((float)(d->bp_s1 - d->bp_s0) * Q13_F);
+        const int clean = d->hsync_locked && d->missed_hsync == 0 && d->line_noise[y] < LEVEL_CLEAN_NOISE;
+        const int ok = clean && (d->lv_n < 16 ? (line_sync_h > glob_span * 0.14f && line_sync_h < glob_span * 0.48f)
+                                              : (line_sync_h > 0.6f * d->lv_sync && line_sync_h < 1.4f * d->lv_sync));
+        d->lv_win++; d->lv_pass += ok;
+        if (d->lv_win >= 525) { if (d->lv_pass < 26) d->lv_n = 0; d->lv_win = d->lv_pass = 0; }
+        if (ok) {
+            if (d->lv_n < 16) {
+                d->lv_n++;
+                d->lv_sync  += (line_sync_h - d->lv_sync) / (float)d->lv_n;
+                d->lv_blank += (raw_blank - d->lv_blank) / (float)d->lv_n;
+            } else {
+                const float m = 0.15f * d->lv_sync;
+                float es = line_sync_h - d->lv_sync, eb = raw_blank - d->lv_blank;
+                es = es > m ? m : es < -m ? -m : es;
+                eb = eb > m ? m : eb < -m ? -m : eb;
+                d->lv_sync  += (1.0f / 256.0f) * es;      /* fixed by the transmitter: slowly */
+                d->lv_blank += 0.125f * eb;               /* the camera is AC coupled: as fast as blank_ref */
+            }
+        }
+        if (d->lv_n > 0) { blank_avg = d->lv_blank; sync_h_use = d->lv_sync; }
+    }
+    float video_span = (sync_h_use > 0.0f) ? SPAN_PER_SYNC[si] * sync_h_use
+                                           : glob_span * 0.7143f;
     if (video_span < 0.04f) video_span = 0.04f;
     const float inv_video_span = 1.0f / video_span;
+    {   /* the picture's noise, measured where the video is flat: means of 4 samples on the sync tip (field_calm) */
+        const int nb = (d->st_s1 - d->st_s0) / 4;
+        int64_t s4 = 0, q4 = 0;
+        for (int j = 0; j < nb; j++) { const int32_t a = lb[d->st_s0 + 4 * j] + lb[d->st_s0 + 4 * j + 1] + lb[d->st_s0 + 4 * j + 2] + lb[d->st_s0 + 4 * j + 3]; s4 += a; q4 += (int64_t)a * a; }
+        const float mb = nb ? (float)s4 / (float)nb : 0.0f, vb = nb ? (float)q4 / (float)nb - mb * mb : 0.0f;
+        const float sd = __builtin_sqrtf(vb > 0.0f ? vb : 0.0f) * 0.25f / Q13_F * 219.0f * inv_video_span;
+        d->tip_noise[y] = (uint8_t)(sd * 4.0f > 255.0f ? 255.0f : sd * 4.0f);
+        if (y == 0) weak_field(d);
+        if (y >= 10 && y + 10 < active_h) { d->wk_hist[d->tip_noise[y] >> 2 > 63 ? 63 : d->tip_noise[y] >> 2]++; d->wk_n++; }
+    }
 
     /* ---- Color burst: phase reference, PAL V switch, color killer, ACC ---- */
     int   use_chroma = 0;
@@ -1717,7 +1913,45 @@ static void decode_scanline(fm_cvbs_demod_t *d, const int16_t *line, int avail, 
             d->burst_vote = (plausible && coh >= BURST_COHERENT) ? (v < BURST_VOTE_MAX ? v + 1 : v)
                                                                   : (v > 2 ? v - 2 : 0);
         }
-        const int accept = plausible && d->burst_vote >= BURST_VOTES;
+        int accept = plausible && d->burst_vote >= BURST_VOTES;
+        if (!is_pal) {
+            /* NTSC colour on/off from the burst smoothed over lines (1/8 a line), turned on by the mean line-to-line
+             * turn across the field blanking: at a weak signal the per-line vote leaves grey bands (colour on 43 % of
+             * the lines at CNR 2). The phase stays this line's: the real burst drifts faster than such a mean
+             * follows (doubled the hue noise on a capture). The vote still turns colour on at once after a gap. Not yet
+             * for PAL. */
+            const float a = __builtin_sqrtf(amp2);
+            if (have_prev) {
+                const float cr = ar * d->kb_pr + ai * d->kb_pi, ci = ai * d->kb_pr - ar * d->kb_pi;
+                d->kb_wr += (1.0f / 256.0f) * (cr - d->kb_wr);
+                d->kb_wi += (1.0f / 256.0f) * (ci - d->kb_wi);
+            }
+            d->kb_pr = ar;
+            d->kb_pi = ai;
+            const float w2 = d->kb_wr * d->kb_wr + d->kb_wi * d->kb_wi;
+            if (w2 > 0.0f) {
+                const float iw = 1.0f / __builtin_sqrtf(w2), wr = d->kb_wr * iw, wi = d->kb_wi * iw;
+                unsigned gap = d->line_ctr - d->kb_line;
+                if (gap > 64u) { gap = 1; d->kb_amp = 0.0f; }
+                for (unsigned g = 0; g < gap; g++) {
+                    const float r = d->kb_r * wr - d->kb_i * wi;
+                    d->kb_i = d->kb_r * wi + d->kb_i * wr;
+                    d->kb_r = r;
+                }
+            }
+            d->kb_line = d->line_ctr;
+            if (d->kb_amp <= 0.0f) { d->kb_r = ar; d->kb_i = ai; d->kb_amp = a; }
+            else if (rel2 < 4.0f * nom * nom) {
+                d->kb_r += 0.125f * (ar - d->kb_r);
+                d->kb_i += 0.125f * (ai - d->kb_i);
+                d->kb_amp += 0.125f * (a - d->kb_amp);
+            }
+            const float s2 = d->kb_r * d->kb_r + d->kb_i * d->kb_i, coh_s = __builtin_sqrtf(s2) / (d->kb_amp + 1e-12f);
+            const float rel_s = s2 * inv_video_span * inv_video_span;
+            if (!(rel_s > BURST_MIN_REL * BURST_MIN_REL * nom * nom && rel_s < 4.0f * nom * nom) || coh_s < 0.4f) d->kb_on = 0;
+            else if (coh_s > 0.6f) d->kb_on = 1;
+            if (d->wk) accept = accept || d->kb_on;
+        }
         if (accept) {
             if (is_pal) {
                 const float par = (d->line_ctr & 1u) ? -1.0f : 1.0f;
@@ -1770,6 +2004,7 @@ static void decode_scanline(fm_cvbs_demod_t *d, const int16_t *line, int avail, 
     const int q8 = (int)((frac + d->geo_f0[si]) * (float)CVBS_PX_PHASES + 0.5f);
     const int shift = q8 / CVBS_PX_PHASES, ph = q8 % CVBS_PX_PHASES;
     const int16_t *act = lb + d->geo_i0[si] + shift;
+    mark_clicks(d, y, si, act, (avail > need ? avail : need) - (d->geo_i0[si] + shift), ph);
 
     /* ---- Luma ---- */
     int16_t yb[CVBS_LINE_MAX];
@@ -1780,6 +2015,7 @@ static void decode_scanline(fm_cvbs_demod_t *d, const int16_t *line, int avail, 
     else
         luma_fir(act, yn, d->fir_c[si], d->fir_k[si], yb);
     for (int i = yn; i < yn + 16; i++) yb[i] = 0;
+    if (d->wk) d->tip_noise[y] = (uint8_t)(d->tip_noise[y] * d->wk_tip / 256);   /* grey lines' notch filter is as narrow */
 
     px_cfg_t pc;
     pc.base  = d->px_base[si][ph];
@@ -1789,10 +2025,11 @@ static void decode_scanline(fm_cvbs_demod_t *d, const int16_t *line, int avail, 
     pc.cidx  = d->pc_idx[si];
     pc.simd  = d->px_simd[si];
     {
-        const float b = (blank_avg + SETUP[si] * video_span) * Q13_F;
+        /* Black is the blanking level in NTSC too: FPV cameras send no 7.5 IRE setup, and taking it off cut their shadows */
+        const float b = blank_avg * Q13_F;
         pc.blank = (int16_t)sat16((int32_t)(b < 0.0f ? b - 0.5f : b + 0.5f));
         /* Q13 radians -> Q6 pixel units: 255 * 64 / (span * 8192), as mantissa * 2^sy */
-        float gy = (255.0f * 64.0f / Q13_F) * inv_video_span / (1.0f - SETUP[si]);
+        float gy = (255.0f * 64.0f / Q13_F) * inv_video_span;
         int sy = 0;
         while (gy >= 1.0f && sy < 12) { gy *= 0.5f; sy++; }
         const int32_t q = (int32_t)(gy * 32768.0f + 0.5f);
@@ -1818,7 +2055,7 @@ static void decode_scanline(fm_cvbs_demod_t *d, const int16_t *line, int avail, 
      * matrix also carries the rotation by e^{-j w shift}. */
     chroma_cfg_t cc;
     {
-        const float ku = 255.0f * chroma_scale / (1.0f - SETUP[si]);
+        const float ku = 255.0f * chroma_scale;
         const float uu =  ku * e_c, uv = -ku * e_s;                     /* U = uu*u + uv*v */
         const float vu = -ku * e_s * v_sign, vv = -ku * e_c * v_sign;   /* V = vu*u + vv*v */
         const float cs = d->lo_cos[si][shift], ss = d->lo_sin[si][shift];
@@ -1861,7 +2098,9 @@ static void decode_scanline(fm_cvbs_demod_t *d, const int16_t *line, int avail, 
 
     int16_t dr[CVBS_CHROMA_MAX], dg[CVBS_CHROMA_MAX], db[CVBS_CHROMA_MAX];
     chroma_line(act - d->c_dec, &cc, dr, dg, db);
-    if (d->chroma_lp) {
+    /* weak_chroma's smoothing is at least as wide as picture_calm's [1 2 1]: one of them */
+    if (d->wk) weak_chroma(d, cn, dr, dg, db);
+    else if (d->chroma_lp) {
         chroma_lowpass(dr, cn);
         chroma_lowpass(dg, cn);
         chroma_lowpass(db, cn);
@@ -2760,6 +2999,7 @@ int fm_cvbs_skip(fm_cvbs_demod_t *d, uint32_t count)
     d->lo_rot_s = 0.0f;
     d->burst_prev_valid = 0;
     d->pal_prev_valid = 0;
+    d->kb_amp = 0.0f;
     update_fly(d);
     return fields;
 }

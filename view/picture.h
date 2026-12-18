@@ -19,6 +19,8 @@ typedef struct {
     int lower;                  /* its lines lie between (below) those of the other field */
     uint64_t t_us;              /* when its last samples arrived */
     uint8_t noise[FIELD_H];     /* per line, the decoder's line_noise */
+    uint8_t tip[FIELD_H];       /* per line, the decoder's tip_noise: the picture's noise in luma codes, x4 */
+    uint8_t click[FIELD_H][FIELD_W / 8];    /* per line, the decoder's click marks, a bit a pixel */
     uint8_t y[FIELD_H][FIELD_W];
     uint8_t c[2][FIELD_H][FIELD_W / 2];     /* Cb, Cr */
 } field_t;
@@ -54,13 +56,18 @@ typedef struct {
     uint8_t text[FIELD_H][FIELD_W / 8]; /* edges: OSD text blocks of each line (255) */
     uint8_t text_any[FIELD_H];          /*   ... and whether the line has any */
     int burst, torn;                    /* the line before was torn; leaky count of them, in 1/256 */
+    int seen[2];                        /* fields of each parity mixed so far, to 2 */
+    unsigned hist[64], hist_n;          /* this field's tip noise, in codes, of the lines away from the edges */
+    int est, run;                       /* the last field's median and this line's running noise, x4 */
+    uint8_t above[FIELD_W];             /* the line before as the decoder drew it, before any repair */
+    uint8_t click[2][FIELD_H][FIELD_W / 8];         /* the last field's click marks, by field->lower */
     uint8_t held[2][FIELD_H];           /* times in a row; HOLD_MAX also while there is nothing to hold */
     uint8_t y[2][FIELD_H][FIELD_W], c[2][2][FIELD_H][FIELD_W / 2];      /* by field->lower */
 } calm_t;
 /* With g_picture_calm, also less colour noise (chroma mixed where luma stands still, colour faded in the dark) and,
  * with edges, the camera's single-line overshoot taken off horizontal edges: a line is final once the two below it
  * are in. Returns the lines from the field's top that are final, the scaler's limit: line1 but with edges. */
-int field_calm(calm_t *m, field_t *f, int line0, int line1);
+int field_calm(calm_t *m, field_t *f, int line0, int line1);     /* lines in order; line0 == 0 begins a field */
 extern int g_calm;                      /* 0: no mixing with the frame before (the setting temporal_filter) */
 enum { PICTURE_CALM_OFF, PICTURE_CALM_COLOUR, PICTURE_CALM_EDGES };
 extern int g_picture_calm;              /* the setting picture_calm; taken at each field's start */

@@ -79,15 +79,16 @@ bit for bit, whatever they hold; they keep their values for the next time it is 
 | `picture_shape` | 4:3 | `16:9` fills the whole panel (1920x1080), for a camera that sends 16:9: in an analog signal it looks squeezed in 4:3 (1440x1080). `Native 2x` centres 1280x960 with doubled pixels across and exact 2x NTSC height (4:3 on PAL), keeping the OSD crisp. The signal does not say which it is. The picture starts again a second or two after it changes. |
 | `click_filter` | Phase impulses | White and black dots of a weak signal. `Single samples`: a sample of frequency far outside both neighbours is replaced by their mean. `Phase impulses`: a sample of phase thrown off and back goes midway (about 2.5 dB better on recordings, see [FM-CLICKS.md](FM-CLICKS.md)). `Off`. A `1` or `0` saved before these choices counts as the default. Applies at once. |
 | `channel_filter` | on | All four antennas: a 6 MHz low-pass on the combined signal before its phase is taken. Applies at once. |
-| `steady_black` | on | Each line takes the smoothed black level instead of its own back porch's: fewer bright and dark stripes on a weak link. Applies at once. |
+| `steady_black` | on | Each line takes the black level and the sync height learnt from clean lines instead of its own back porch's: fewer bright and dark stripes on a weak link and no dark band after a Wi-Fi burst. Applies at once. |
+| `weak_picture` | on | On a weak link the decoder narrows its bandwidth as the noise grows (below): much less grain and colour confetti, softer detail and paler colour on small things. A strong picture is decoded exactly as with it off. Applies at once. |
 | `sync_flywheel` | on | Line and field syncs are taken only near where the camera's timing puts them, and missed ones are replaced by that prediction: at the edge of range the picture stays noisy but tears and jumps by rows or fields far less often (none in the bench test at -86 dB). Another timing (a camera or transmitter restarted) is taken after a few pulses agree on it. Off: any sync pulse is taken, as before. Measurements in [SYNC.md](SYNC.md). Applies at once. |
 | `hold_lost_lines` | on | Lines with nothing of the picture left (the signal gone for a moment) show the frame before's, up to two frames in a row; a weak picture is still shown as it is. Applies at once. |
-| `temporal_filter` | on | Mixes still parts of the picture with the frame before, for less grain. Applies at once. |
+| `temporal_filter` | on | Mixes still parts of the picture with the frame before, for less grain; how much follows the noise the decoder measures on the sync pulses, and on a weak link it also mends the dots that clicks leave. Applies at once. |
 | `picture_calm` | Off | Experimental. `Colour`: a narrower colour filter, colour mixed with the frame before where luma stands still, and colour faded below Y 64. On recordings of a clean link, colour noise drops by about half, and in dark areas by about 60%. `Colour + edges` also takes off the bright and dark line that a camera's sharpening puts on either side of a horizontal edge, which the scaler stretches into bands. Thin lines and OSD text stay. `Off` is the picture as before, bit for bit. Applies from the next field. |
 | `search_on_open` | off | Off by default: opening the channel picker goes straight to the matrix on your last channel without scanning. When on, opening in analog mode searches automatically if the last search is older than 10 minutes or found no video (never while a picture is on air or an O4 aircraft is armed). |
 | `cp_offload` | on | All four antennas: the radio's idle second core (CP, `hook/cp_hook.c`) combines them instead of the goggles, and sends the combined I/Q (31 MB/s instead of 123 MB/s). The goggles still run `channel_filter` and take the phase. Without that core the goggles combine as before. The picture starts again within a second when it changes. |
 
-Every picture also writes `radio.log` beside `analog.status`: every 10 s the fields, sync, noise, signal, gain and
+Every picture also writes `radio.log` beside `analog.status`: every 10 s the fields, sync, noise, the weak-picture level (`weak`, 0 off), signal, gain and
 the samples lost to the ring and to pauses, and each break of the stream with how long it was silent.
 
 ### Gain
@@ -223,6 +224,16 @@ flight. The preload keeps the first answer while analog runs ([clip_poll.c](clip
 clips stored: the four cores' idle 15.5 % -> 23 %.
 
 A weak burst can still carry reliable colour: the decoder checks whether its phase agrees across lines (PAL: every second line).
+
+**A weak picture gets less bandwidth.** FM noise grows with frequency, so at full bandwidth a weak picture is mostly grain
+and colour confetti. The decoder measures the noise on every sync pulse; once a field's median passes about CNR 16 the
+detail lift after the line comb turns into a gentle low-pass, colour is smoothed across and down the lines and faint
+colour (noise on grey) is taken out, more as the noise grows. NTSC colour then switches on and off from the burst averaged
+over lines instead of line by line, which removes grey bands. A strong picture is decoded bit for bit as before. The cost
+is softer detail, paler and slightly spread colour on small things, and a few lines of colour shift downwards, all only on
+a weak link. Measured offline on flight footage through a simulated link and on captures at the edge of range: luma error
+-2 to -5 dB, colour noise -5 to -12 dB from CNR 12 down to 2; not yet in flight, not with a PAL camera, not at the
+10 MHz bandwidth. `weak_picture` off keeps the full bandwidth at any noise.
 
 ## Files
 

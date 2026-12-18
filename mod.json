@@ -304,7 +304,14 @@
       "label": "Steady black level",
       "default": true,
       "live": true,
-      "help": "Each line takes the smoothed black level instead of its own: fewer bright and dark stripes on a weak link. Applies at once."
+      "help": "Each line takes the black level learnt from clean lines instead of its own: fewer bright and dark stripes on a weak link, no dark band after a Wi-Fi burst. Applies at once."
+    },
+    "weak_picture": {
+      "type": "bool",
+      "label": "Calm weak picture",
+      "default": true,
+      "live": true,
+      "help": "On a weak link the decoder narrows its bandwidth as the noise grows: much less grain and colour confetti, softer detail and paler colour on small things. A strong picture is unchanged. Applies at once."
     },
     "sync_flywheel": {
       "type": "bool",
@@ -325,7 +332,7 @@
       "label": "Temporal filter",
       "default": true,
       "live": true,
-      "help": "Mixes still parts of the picture with the frame before: less grain. Applies at once."
+      "help": "Mixes still parts of the picture with the frame before: less grain, by the noise the decoder measures. Also mends the dots left by clicks of a weak signal. Applies at once."
     },
     "search_on_open": {
       "type": "bool",

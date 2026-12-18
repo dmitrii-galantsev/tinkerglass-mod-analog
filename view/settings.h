@@ -20,6 +20,7 @@ typedef struct {
     int click_filter;   /* fm_cvbs_demod's CVBS_CLICK_*: off, single samples (despike), phase impulses */
     int channel_filter; /* four antennas: a low-pass on the combined I/Q before its phase (iqlp.h) */
     int steady_black;   /* each line takes the smoothed blanking level (fm_cvbs_demod's steady_black) */
+    int weak_picture;   /* the decoder's bandwidth follows the noise (fm_cvbs_demod's weak_field; no_weak when off) */
     int temporal;       /* mix still parts of the picture with the frame before (field_calm) */
     int picture_calm;   /* PICTURE_CALM_*: less colour noise, and with edges the camera's overshoot off horizontal edges */
     int flywheel;       /* line and field flywheel (fm_cvbs_demod's flywheel) */

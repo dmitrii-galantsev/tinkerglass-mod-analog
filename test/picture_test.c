@@ -4,6 +4,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <time.h>
+#define CALM_SUM 0x6b3cec33u
 
 static int fails;
 #define CHECK(c, ...) do { if (!(c)) { fails++; printf("FAIL %s: ", #c); printf(__VA_ARGS__); puts(""); } } while (0)
@@ -179,6 +180,76 @@ static void pictures(int w, int h_out, uint32_t want_sum) {
     fprintf(stderr, "%dx%d: %.2f ms per field\n", width, height, ((b.tv_sec - a.tv_sec) * 1e3 + (b.tv_nsec - a.tv_nsec) / 1e6) / 50);
 }
 
+/* ---- grain and sparks ---- */
+static uint32_t rs = 12345u;
+static int rnd(void) { rs = rs * 1103515245u + 12345u; return (int)(rs >> 16 & 0x7fff); }
+static double gauss(void) { double a = (rnd() + 1) / 32769.0, b = rnd() / 32768.0; return sqrt(-2 * log(a)) * cos(6.283185307 * b); }
+static int clampi(int v) { return v < 0 ? 0 : v > 255 ? 255 : v; }
+/* a field of a picture (pic(l, x)) with noise of sd codes, the decoder's tip noise saying so */
+static void noisy_field(int lower, double sd, int (*pic)(int, int, int), int t) {
+    f.h = 240; f.lower = lower;
+    memset(f.noise, 0, sizeof f.noise); memset(f.click, 0, sizeof f.click);
+    for (int l = 0; l < 240; l++) { f.tip[l] = (uint8_t)(sd / 1.9 * 4 > 255 ? 255 : sd / 1.9 * 4);   /* the tip's noise is the picture's / 1.9 */
+        for (int x = 0; x < FIELD_W; x++) f.y[l][x] = (uint8_t)clampi(pic(l, x, t) + (int)lrint(sd * gauss()));
+        for (int x = 0; x < FIELD_W / 2; x++) f.c[0][l][x] = f.c[1][l][x] = (uint8_t)clampi(128 + (int)lrint(sd * gauss())); }
+}
+static void calm_all(calm_t *m) { for (int l = 0; l < 240; l += 8) field_calm(m, &f, l, l + 8); }
+static int flat_pic(int l, int x, int t) { (void)l; (void)x; (void)t; return 120; }
+/* a 20-code step moving 4 pixels a field to the right */
+static int step_pic(int l, int x, int t) { (void)l; return x < 200 + 4 * t ? 140 : 120; }
+static double rms_vs(int (*pic)(int, int, int), int t) { double e = 0; long n = 0; for (int l = 20; l < 220; l++) for (int x = 40; x < 600; x++) { const double d = f.y[l][x] - pic(l, x, t); e += d * d; n++; } return sqrt(e / n); }
+
+static void grain(void) {
+    /* checksum of the mixing over noisy fields at three noise levels: the same on the host and with NEON */
+    { static calm_t m; uint32_t sum = 2166136261u; rs = 7;
+      for (int i = 0; i < 24; i++) { noisy_field(i & 1, i < 8 ? 2 : i < 16 ? 9 : 30, step_pic, i); calm_all(&m);
+          for (int l = 0; l < 240; l++) for (int x = 0; x < FIELD_W; x++) sum = (sum ^ f.y[l][x]) * 16777619u;
+          for (int l = 0; l < 240; l++) for (int x = 0; x < FIELD_W / 2; x++) sum = (sum ^ f.c[0][l][x] ^ (uint32_t)f.c[1][l][x] << 8) * 16777619u; }
+      CHECK(sum == CALM_SUM, "mixing checksum %08x, not %08x", sum, CALM_SUM); }
+    /* a still picture: less grain, clean or noisy (the reach follows the noise) */
+    for (int k = 0; k < 2; k++) { static calm_t m; const double sd = k ? 25 : 4; memset(&m, 0, sizeof m); rs = 11;
+        for (int i = 0; i < 12; i++) { noisy_field(i & 1, sd, flat_pic, i); calm_all(&m); }
+        const double r = rms_vs(flat_pic, 0);
+        CHECK(r < sd * (k ? 0.92 : 0.65), "still, noise %.0f: %.2f left", sd, r); }
+    /* a moving 20-code step at a weak signal (noise 25): what is left of the last frame behind it is small against the
+     * noise (offline: recv/NOTES.md) */
+    { static calm_t m; rs = 13; double behind = 0; int nb = 0;
+      for (int i = 0; i < 16; i++) { noisy_field(i & 1, 25, step_pic, i); calm_all(&m);
+          if (i >= 8) for (int l = 20; l < 220; l++) for (int x = 200 + 4 * i - 2 * 4; x < 200 + 4 * i; x++) { behind += 140 - f.y[l][x]; nb++; } }
+      behind /= nb;
+      CHECK(behind < 2, "a 20-code step leaves %.1f codes of the last frame behind it", behind); }
+}
+
+/* a field with one dark dot (a click) at (l, x), marked or not; mark_only: the mark without the dot */
+static void dot_field(calm_t *m, int lower, int grey, int l0, int x0, int dot, int mark) {
+    f.h = 240; f.lower = lower;
+    memset(f.noise, 0, sizeof f.noise); memset(f.tip, 0, sizeof f.tip); memset(f.click, 0, sizeof f.click);
+    memset(f.y, grey, sizeof f.y); memset(f.c, 128, sizeof f.c);
+    if (dot) for (int x = x0; x < x0 + 3; x++) f.y[l0][x] = 20;
+    if (mark) for (int x = x0 - 2; x < x0 + 5; x++) f.click[l0][x >> 3] |= (uint8_t)(1u << (x & 7));
+    calm_all(m);
+}
+static void sparks(void) {
+    static calm_t m;
+    for (int i = 0; i < 4; i++) dot_field(&m, i & 1, 200, 0, 0, 0, 0);
+    dot_field(&m, 0, 200, 100, 300, 1, 1);
+    CHECK(f.y[100][301] > 150, "a marked click is mended: %d", f.y[100][301]);
+    dot_field(&m, 1, 200, 100, 300, 1, 0);
+    CHECK(f.y[100][301] < 100, "a dot without a mark stays: %d", f.y[100][301]);
+    /* a dark stroke the decoder marks in every field (a far-deviating VTX's text) is picture: kept from the second on */
+    dot_field(&m, 0, 200, 120, 400, 1, 1);
+    dot_field(&m, 1, 200, 0, 0, 0, 0);
+    dot_field(&m, 0, 200, 120, 400, 1, 1);
+    CHECK(f.y[120][401] < 100, "a mark at the same place as in the last field of this parity: not mended: %d", f.y[120][401]);
+    /* nothing mended is carried on: after strong -> marks everywhere -> strong, a thin white line is back at once */
+    static calm_t w;
+    for (int i = 0; i < 6; i++) { dot_field(&w, i & 1, 60, 0, 0, 0, 0); for (int x = 100; x < 110; x++) f.y[50][x] = 235; }
+    for (int i = 0; i < 6; i++) { f.h = 240; f.lower = i & 1; memset(f.noise, 0, sizeof f.noise); memset(f.tip, 0, sizeof f.tip);
+        memset(f.click, 0xff, sizeof f.click); memset(f.y, 60, sizeof f.y); memset(f.c, 128, sizeof f.c);
+        for (int x = 100; x < 110; x++) f.y[50][x] = 235;
+        calm_all(&w);
+        CHECK(f.y[50][105] > 200, "a line marked from end to end is left alone, field %d: %d", i, f.y[50][105]); }
+}
 
 /* picture_calm: Off is the stock path; the edge limiter takes a camera's paired overshoot off a horizontal edge and
  * leaves thin lines and the OSD's text alone; colour fades in the dark; chunks give the whole field's result; and a
@@ -249,6 +320,7 @@ static void picture_calm(void) {
         int bad = 0;
         for (int fr = 0; fr < 6; fr++) {
             fa.h = 240; fa.lower = fr & 1;
+            for (int l = 0; l < 240; l++) fa.tip[l] = (uint8_t)(l * 7 % 120);     /* the reach follows the noise */
             for (int l = 0; l < 240; l++) for (int x = 0; x < FIELD_W; x++) {
                 seed = seed * 1103515245u + 12345u;
                 const int base = (x / 40 + l / 12) % 3 * 60 + 30 + (l % 12 == 0 ? 30 : 0);
@@ -270,7 +342,7 @@ static void picture_calm(void) {
         CHECK(!bad, "mode %d: %d frames differ between whole fields and chunks", mode, bad);
     }
     CHECK(limits, "the limit field_calm returns, in chunks");
-    CHECK(sum == 0x137b4259u, "picture_calm checksum %08x", sum);
+    CHECK(sum == 0x1c41e6b5u, "picture_calm checksum %08x", sum);
     g_picture_calm = PICTURE_CALM_OFF;
 }
 
@@ -291,6 +363,8 @@ int main(void) {
     CHECK(!bad, "progressive: %d wrong", bad);
 
     bursts();
+    grain();
+    sparks();
     picture_calm();
 
     puts(fails ? "FAIL" : "ok");

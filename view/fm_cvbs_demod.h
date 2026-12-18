@@ -108,6 +108,8 @@ typedef struct {
 #endif
     int      out_h;            /* 240 for NTSC, 288 for PAL */
     uint8_t  line_noise[288];  /* per line drawn: its longest stretch of noise, in 64 samples (4.2 us) */
+    uint8_t  click[CVBS_OUT_H_MAX][CVBS_OUT_W / 8];  /* per line drawn: pixels within 2 of a step over a quarter turn, a bit each */
+    uint8_t  tip_noise[CVBS_OUT_H_MAX];  /* per line drawn: the sync tip's noise in luma codes, x4 (the picture's noise, for field_calm) */
 
     /* Telemetry / lock diagnostics */
     uint32_t hsync_count;
@@ -157,6 +159,9 @@ typedef struct {
     int      sync_h_n;
     float    blank_ref;        /* smoothed blanking level; 0 lines: not known */
     int      blank_n;
+    float    lv_sync, lv_blank;  /* steady_black: sync height and blanking learnt only from clean lines whose sync the flywheel found */
+    int      lv_n;               /* lines learnt from, to 16 (then slowly); 0: not known, the levels above are used */
+    int      lv_win, lv_pass;    /* lines of the current two fields, and how many of them could teach */
     float    lo_rot_c;         /* e^{-j w_sc T}: phase of the free-running LO at the start of this line */
     float    lo_rot_s;
     uint32_t line_ctr;         /* free-running line counter (never reset, keeps PAL parity across fields) */
@@ -174,6 +179,20 @@ typedef struct {
     uint32_t pal_prev_line;
     int16_t  comb_lo[2][2][CVBS_LINE_MAX];      /* line comb, per standard: lo_cos, lo_sin in Q15 */
     int16_t  comb_fir[CVBS_COMB_K + 1];         /* video low-pass after it, as fir_c */
+    int16_t  comb_eq[CVBS_COMB_K + 1];          /* ... as it is at a strong signal */
+    /* Weak signal: luma and colour bandwidth follow the noise (weak_field() in fm_cvbs_demod.c) */
+    uint16_t wk_hist[64];      /* this field's tip_noise, in steps of 4 */
+    uint16_t wk_n;
+    int      wk;               /* the last field's median tip_noise while narrowing, 0: the strong-signal path */
+    int      wk_across, wk_down, wk_core, wk_tip, wk_lv;
+    int      no_weak;          /* weak_picture off: the strong-signal path at any noise */
+    int16_t  wk_acc[2][CVBS_CHROMA_MAX];        /* colour mean down the lines: R and B offsets */
+    uint32_t wk_acc_line;
+    int      wk_acc_ok;
+    float    kb_r, kb_i, kb_amp;                /* NTSC burst smoothed over lines, in the LO frame */
+    float    kb_pr, kb_pi, kb_wr, kb_wi;        /* ... the last line's burst, and the mean turn from line to line */
+    uint32_t kb_line;
+    int      kb_on;
     int16_t  comb_prev[2][2][CVBS_LINE_MAX];    /* chroma of the last even and odd line, burst phase removed */
     uint32_t comb_line[2];
     int      comb_valid[2];

@@ -466,7 +466,7 @@ int main(void) {
     settings_read("/nonexistent/analog.conf", &s);
     CHECK(s.saturation == 100 && s.contrast == 100 && s.brightness == 0 && s.gamma == 100);
     CHECK(s.wide == 1 && s.combine == 2 && s.click_filter == CVBS_CLICK_IMPULSES && s.temporal == 1 && s.shape == PIC_SHAPE_43);
-    CHECK(s.channel_filter == 1 && s.steady_black == 1 && s.flywheel == 1 && s.hold_lost == 1);
+    CHECK(s.channel_filter == 1 && s.steady_black == 1 && s.flywheel == 1 && s.hold_lost == 1 && s.weak_picture == 1);
     CHECK(s.hud_side == 3 && s.hud_vpos == 2 && s.hud_size == 1);
     CHECK(s.cp_offload == 1);
     CHECK(s.picture_calm == 0);
@@ -535,8 +535,8 @@ int main(void) {
 
     /* click_filter's third choice and the switches (on unless set off) */
     CHECK(s.channel_filter == 1 && s.steady_black == 1);
-    s = from("channel_filter=0\nsteady_black=0\nsync_flywheel=0\nhold_lost_lines=0\n");
-    CHECK(s.channel_filter == 0 && s.steady_black == 0 && s.flywheel == 0 && s.hold_lost == 0);
+    s = from("channel_filter=0\nsteady_black=0\nsync_flywheel=0\nhold_lost_lines=0\nweak_picture=0\n");
+    CHECK(s.channel_filter == 0 && s.steady_black == 0 && s.flywheel == 0 && s.hold_lost == 0 && s.weak_picture == 0);
     s = from("click_filter=Phase impulses\nchannel_filter=1\nsteady_black=1\n");
     CHECK(s.click_filter == CVBS_CLICK_IMPULSES && s.channel_filter == 1 && s.steady_black == 1);
     s = from("click_filter=Off\n");

@@ -49,6 +49,7 @@ void settings_read(const char *path, analog_settings_t *s) {
     s->picture_calm = 0;
     s->channel_filter = 1;
     s->steady_black = 1;
+    s->weak_picture = 1;
     s->flywheel = 1;
     s->hold_lost = 1;
     s->cp_offload = 1;
@@ -75,6 +76,7 @@ void settings_read(const char *path, analog_settings_t *s) {
         if (!strcmp(line, "click_filter")) s->click_filter = click_choice(v, 2);
         if (!strcmp(line, "channel_filter")) s->channel_filter = on(v, 1);
         if (!strcmp(line, "steady_black")) s->steady_black = on(v, 1);
+        if (!strcmp(line, "weak_picture")) s->weak_picture = on(v, 1);
         if (!strcmp(line, "sync_flywheel")) s->flywheel = on(v, 1);
         if (!strcmp(line, "hold_lost_lines")) s->hold_lost = on(v, 1);
         if (!strcmp(line, "temporal_filter")) s->temporal = on(v, 1);

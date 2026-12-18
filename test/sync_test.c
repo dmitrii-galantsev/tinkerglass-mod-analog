@@ -246,6 +246,35 @@ static void fields_known(void) {
     CHECK(!fm_cvbs_field(&d, &ago, &period), "fields known without the flywheel");
 }
 
+/* steady_black: the levels come back with the picture after a second of snow; noise lines that passed the height test
+ * by chance used to keep them from being learnt again, and the picture came back late and dark (review R1) */
+static double picture_mean(void) {
+    double s = 0; long n = 0;
+    for (int l = 40; l < 200; l++) for (int x = 100; x < 540; x++) {
+#ifdef CVBS_OUT_YUV
+        s += d.out_y[l][x];
+#else
+        s += (d.fb[l * CVBS_OUT_W + x] >> 8) & 0xff;     /* green */
+#endif
+        n++; }
+    return s / n;
+}
+static void levels_after_snow(void) {
+    memset(&d, 0, sizeof d);
+    fm_cvbs_init(&d, (uint32_t)FS, 1);
+    d.steady_black = 1;
+    fed = 0; phase = 0; rs = 7654321ull; n0 = 400.3;
+    run((long)(0.4 * FS), 0);
+    const double before = picture_mean();
+    CHECK(d.lv_n > 0, "levels learnt from the clean picture");
+    run((long)(1.2 * FS), 1);
+    CHECK(d.lv_n == 0, "forgotten in snow: %d lines", d.lv_n);
+    n0 = (double)fed + 333.3;
+    run((long)(0.1 * FS), 0);           /* six fields */
+    const double after = picture_mean();
+    CHECK(fabs(after - before) < 4, "the picture after the snow at its level: %.1f, before %.1f", after, before);
+}
+
 int main(void) {
     scenario(1);
     false_field_syncs();
@@ -253,6 +282,7 @@ int main(void) {
     fields_known();
     starts_in_noise();
     field_edge_gaps();
+    levels_after_snow();
     scenario(0);                        /* the old decoder: runs through, its errors are not judged */
     if (fails) return 1;
     puts("sync: ok");
