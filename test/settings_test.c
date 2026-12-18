@@ -470,15 +470,15 @@ int main(void) {
     CHECK(s.hud_side == 3 && s.hud_vpos == 2 && s.hud_size == 1);
     CHECK(s.cp_offload == 1);
     CHECK(s.picture_calm == 0);
-    s = from("picture_calm=Colour\n");
+    s = from("picture_tuning=On\npicture_calm=Colour\n");
     CHECK(s.picture_calm == PICTURE_CALM_COLOUR);
-    s = from("picture_calm=Colour + edges\n");
+    s = from("picture_tuning=On\npicture_calm=Colour + edges\n");
     CHECK(s.picture_calm == PICTURE_CALM_EDGES);
     {
         int despike, steady, calm, lowpass, fly, hold;
         settings_apply(&s, &despike, &steady, &calm, &lowpass, &fly, &hold, &picture, &chroma_lp);
         CHECK(picture == PICTURE_CALM_EDGES && chroma_lp == 1);
-        s = from("picture_calm=something else\n");
+        s = from("picture_tuning=On\npicture_calm=something else\n");
         CHECK(s.picture_calm == 0);
         settings_apply(&s, &despike, &steady, &calm, &lowpass, &fly, &hold, &picture, &chroma_lp);
         CHECK(picture == PICTURE_CALM_OFF && chroma_lp == 0);
@@ -496,12 +496,26 @@ int main(void) {
     CHECK(s.shape == PIC_SHAPE_43);
     s = from("picture_shape=2:1\n");
     CHECK(s.shape == PIC_SHAPE_43);
-    s = from("saturation=55\ncontrast=145\nbrightness=-35\ngamma=175\n");
+    s = from("picture_tuning=On\nsaturation=55\ncontrast=145\nbrightness=-35\ngamma=175\n");
     CHECK(s.saturation == 55 && s.contrast == 145 && s.brightness == -35 && s.gamma == 175);
-    s = from("saturation=999\ncontrast=-1\nbrightness=999\ngamma=1\n");
+    s = from("picture_tuning=On\nsaturation=999\ncontrast=-1\nbrightness=999\ngamma=1\n");
     CHECK(s.saturation == 200 && s.contrast == 0 && s.brightness == 100 && s.gamma == 50);
-    s = from("saturation=x\ncontrast=\nbrightness=1.5\ngamma=\n");
+    s = from("picture_tuning=On\nsaturation=x\ncontrast=\nbrightness=1.5\ngamma=\n");
     CHECK(s.saturation == 100 && s.contrast == 100 && s.brightness == 0 && s.gamma == 100);
+    /* picture tuning off (the default, or anything but On): the stock picture whatever the five hold, which keep their values in the file */
+    CHECK(s.tuning == 1);
+    for (int i = 0; i < 3; i++) {
+        static const char *const off[] = { "", "picture_tuning=Off\n", "picture_tuning=maybe\n" };
+        char conf[256];
+        snprintf(conf, sizeof conf, "%ssaturation=55\ncontrast=145\nbrightness=-35\ngamma=175\npicture_calm=Colour + edges\n", off[i]);
+        s = from(conf);
+        CHECK(s.tuning == 0 && s.saturation == 100 && s.contrast == 100 && s.brightness == 0 && s.gamma == 100 && s.picture_calm == 0);
+        int despike, steady, calm, lowpass, fly, hold;
+        settings_apply(&s, &despike, &steady, &calm, &lowpass, &fly, &hold, &picture, &chroma_lp);
+        CHECK(picture == PICTURE_CALM_OFF && chroma_lp == 0);
+    }
+    s = from("picture_calm=Colour + edges\npicture_tuning=On\n");     /* the order in the file does not matter */
+    CHECK(s.tuning == 1 && s.picture_calm == PICTURE_CALM_EDGES);
     s = from("bandwidth=20 MHz\nantennas=Two combined\n");
     CHECK(s.wide == 1 && s.combine == 1);
     s = from("antennas=All four\n");

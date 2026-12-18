@@ -29,6 +29,7 @@ static int choice(const char *v, const char *const *labels, int dflt) {
     for (int i = 0; labels[i]; i++) if (!strcmp(v, labels[i])) return i;
     return dflt;
 }
+static const char *const OFF_ON[] = { "Off", "On", NULL };
 static const char *const PICTURE_CALM[] = { "Off", "Colour", "Colour + edges", NULL };   /* picture.h's PICTURE_CALM_* */
 static const char *const HUD_SIDE[] = { "Off", "Left", "Right", "Center", NULL };
 static const char *const HUD_VPOS[] = { "Bottom", "Middle", "Top", NULL };
@@ -38,6 +39,7 @@ void settings_read(const char *path, analog_settings_t *s) {
     s->wide = 1;
     s->combine = 2;
     s->shape = PIC_SHAPE_43;
+    s->tuning = 0;
     s->saturation = 100;
     s->contrast = 100;
     s->brightness = 0;
@@ -66,6 +68,7 @@ void settings_read(const char *path, analog_settings_t *s) {
         if (!strcmp(line, "antennas"))
             s->combine = !strncmp(v, "All", 3) ? 2 : !strncmp(v, "Two", 3) ? 1 : !strncmp(v, "Best", 4) ? 0 : s->combine;
         if (!strcmp(line, "picture_shape")) s->shape = !strcmp(v, "16:9") ? PIC_SHAPE_169 : !strcmp(v, "Native 2x") ? PIC_SHAPE_2X : !strcmp(v, "4:3") ? PIC_SHAPE_43 : s->shape;
+        if (!strcmp(line, "picture_tuning")) s->tuning = choice(v, OFF_ON, 0);
         if (!strcmp(line, "saturation")) s->saturation = setting_int(v, 100, 0, 200);
         if (!strcmp(line, "contrast")) s->contrast = setting_int(v, 100, 0, 200);
         if (!strcmp(line, "brightness")) s->brightness = setting_int(v, 0, -100, 100);
@@ -84,6 +87,13 @@ void settings_read(const char *path, analog_settings_t *s) {
         if (!strcmp(line, "hud_size")) s->hud_size = choice(v, HUD_SIZE, 1);
     }
     fclose(f);
+    if (!s->tuning) {
+        s->saturation = 100;
+        s->contrast = 100;
+        s->brightness = 0;
+        s->gamma = 100;
+        s->picture_calm = 0;
+    }
 }
 
 void settings_apply(const analog_settings_t *s, int *despike, int *steady, int *calm, int *lowpass, int *flywheel, int *hold,
