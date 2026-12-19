@@ -1082,6 +1082,7 @@ static void flight_report(int mhz, uint64_t t, uint64_t start) {
 int audience_run(const char *dir, const char *run, const volatile int *stop) __attribute__((weak));
 
 int main(int argc, char **argv) {
+    logstamp_lines();
     int mhz = 0, secs = 0, antennas = RADIO_ALL;
     uint32_t flags = RADIO_FLAGS;
     int fixed_flags = 0;
