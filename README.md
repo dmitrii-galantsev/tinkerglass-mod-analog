@@ -8,8 +8,10 @@ VTX ))) the goggles' O4 radio ─ receive hook ─USB─► analog_view ─ FM, 
 ```
 
 Status: **experimental picture controls**, the clean picture for Screen Cast (30 or 60 fps), recording by Back
-twice or at sync lock, and the Audience grid, on upstream Analog 0.6.0, as 0.6.0+tg.12. Recording by itself has not yet made a real
-recording on hardware, and the Audience tiles were seen only with noise. Keep the controls neutral outside bench tests. Goggles 3 with firmware 01.00.1600 (build 38460) only. On anything else the mod changes
+twice or at sync lock, and the Audience (with a scan of every channel that puts the live ones on tiles), on upstream Analog 0.6.0, as
+0.6.0+tg.13. Recording by itself has not yet made a real recording on hardware. The Audience tiles with a real
+picture were seen by the owner on 2026-12-19; the scan's own numbers are from host simulation, not yet measured on
+hardware. Keep the controls neutral outside bench tests. Goggles 3 with firmware 01.00.1600 (build 38460) only. On anything else the mod changes
 nothing. For upstream validation without these controls, see
 [docs/safety.md](https://github.com/tinkerglass-org/tinkerglass/blob/main/docs/safety.md).
 
