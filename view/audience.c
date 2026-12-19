@@ -61,17 +61,19 @@ _Static_assert(AUD_W == TG_AUDIENCE_WIDTH && AUD_H == TG_AUDIENCE_HEIGHT, "audti
 #define CAP_MS        600               /* wall time a visit may take after its start, whatever the samples say */
 #define STATUS_MAX_MS 3000              /* the status file is written once a round, and at least this often */
 #define LOG_MS        10000
+#define ALIVE_MS      1000              /* service.c ends a child whose analog.status is older than 6 s */
 
 static struct {
     aud_tile_t tile[AUD_TILES_MAX];
     int tiles;
     uint8_t *map;
     int fd, listen_fd;
-    char sock[300], status[300], cmd[300], conf[300];
+    char sock[300], status[300], cmd[300], conf[300], alive[300];
     pthread_t th;
     _Atomic int quit;                   /* the service thread ends */
     _Atomic int end;                    /* a pick or a stop: the hop loop ends */
     _Atomic int round_hop_ms;
+    _Atomic unsigned visits;            /* the hop loop's progress: the service's watchdog is told only while it moves */
 } A;
 
 static int64_t mono_ms(void) {
@@ -210,8 +212,8 @@ static void *service_thread(void *unused) {
     (void)unused;
     int cl[AUD_CLIENTS_MAX], len[AUD_CLIENTS_MAX], n = 0;
     char buf[AUD_CLIENTS_MAX][80];
-    int64_t next_mosaic = 0, status_at = 0;
-    unsigned status_cycle = ~0u;
+    int64_t next_mosaic = 0, status_at = 0, alive_at = 0;
+    unsigned status_cycle = ~0u, visits = 0;
     while (!atomic_load(&A.quit)) {
         struct pollfd pf[1 + AUD_CLIENTS_MAX];
         pf[0] = (struct pollfd){ .fd = A.listen_fd, .events = POLLIN };
@@ -251,6 +253,13 @@ static void *service_thread(void *unused) {
         if (cast_wanted() && now >= next_mosaic) {
             next_mosaic = now + 1000 / TG_AUDIENCE_MOSAIC_FPS;
             mosaic();
+        }
+        /* from this thread, which may wait for flash: a hop loop that hangs stops the touches, and the service kills us */
+        const unsigned seen = atomic_load_explicit(&A.visits, memory_order_relaxed);
+        if (seen != visits && now - alive_at >= ALIVE_MS) {
+            visits = seen;
+            alive_at = now;
+            utimensat(AT_FDCWD, A.alive, NULL, 0);
         }
         const unsigned cycle = atomic_load_explicit(&aud_hdr(A.map)->cycle, memory_order_relaxed);
         if (cycle != status_cycle || now - status_at >= STATUS_MAX_MS) {
@@ -413,6 +422,7 @@ int audience_run(const char *dir, const char *run, const volatile int *stop) {
     snprintf(A.status, sizeof A.status, "%s/%s", run, TG_AUDIENCE_STATUS);
     snprintf(A.cmd, sizeof A.cmd, "%s/analog.cmd", dir);
     snprintf(A.conf, sizeof A.conf, "%s/analog.conf", dir);
+    snprintf(A.alive, sizeof A.alive, "%s/analog.status", dir);
     char path[300];
     char *conf_text = slurp(A.conf);
     snprintf(path, sizeof path, "%s/scan-results.txt", dir);
@@ -472,6 +482,7 @@ int audience_run(const char *dir, const char *run, const volatile int *stop) {
     while (!*stop && !atomic_load(&A.end)) {
         const visit_t v = visit(&A.tile[slot], gain[slot], want, dwell, stop);
         if (*stop || atomic_load(&A.end)) break;
+        atomic_fetch_add_explicit(&A.visits, 1, memory_order_relaxed);
         S.hops++;
         S.visit_sum += (uint64_t)v.visit_ms;
         S.restarts += v.restarts;

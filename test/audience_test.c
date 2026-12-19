@@ -20,7 +20,7 @@ static int fails;
 #define FS 15360000.0
 static const double PL = FS / 15734.2657;
 static const double US = FS / 1e6;
-static _Atomic int g_mhz, g_streaming, g_mute, g_tunes, g_starts;
+static _Atomic int g_mhz, g_streaming, g_mute, g_tunes, g_starts, g_stuck;   /* stuck: radio_tune does not return */
 static double g_n0, g_phase;
 static long g_fed;
 static uint64_t g_rs = 88172645463325252ull;
@@ -46,7 +46,7 @@ int radio_open(void) { return 0; }
 void radio_close(void) { g_streaming = 0; }
 void radio_gain(int db) { (void)db; }
 void radio_gain_again(int db) { (void)db; }
-int radio_tune(int mhz) { usleep(5000); g_mhz = mhz; g_tunes++; return 0; }
+int radio_tune(int mhz) { usleep(5000); while (g_stuck) usleep(1000); g_mhz = mhz; g_tunes++; return 0; }
 int radio_start(int antennas, uint32_t flags) {
     (void)antennas; (void)flags;
     g_streaming = !g_mute;
@@ -590,6 +590,49 @@ static void end_to_end(void) {
     rm_rf(g_dir);
 }
 
+/* what service.c watches: analog.status is touched while the hop loop goes round, and not once it hangs */
+static int64_t mtime_ms(const char *path) {
+    struct stat st;
+    return stat(path, &st) == 0 ? (int64_t)st.st_mtim.tv_sec * 1000 + st.st_mtim.tv_nsec / 1000000 : -1;
+}
+static void watchdog(void) {
+    snprintf(g_dir, sizeof g_dir, "/tmp/tg-aud-XXXXXX");
+    assert(mkdtemp(g_dir));
+    snprintf(g_run, sizeof g_run, "%s/run", g_dir);
+    assert(mkdir(g_run, 0755) == 0);
+    char p[300], st[300];
+    snprintf(p, sizeof p, "%s/analog.conf", g_dir);
+    put(p, "mode=1\naudience_channels=Raceband\n");
+    snprintf(st, sizeof st, "%s/analog.status", g_dir);
+    put(st, "state=audience\nlink=0\n");
+    const struct timespec old[2] = { { 1000, 0 }, { 1000, 0 } };
+    utimensat(AT_FDCWD, st, old, 0);                                /* as stale as the service would call it */
+    g_bright[5658 - 5000] = 50;
+    g_mute = g_stuck = 0;
+    pthread_t th;
+    start_child(&th);
+    int64_t t = mtime_ms(st);
+    for (int i = 0; i < 400 && t < 2000000; i++, usleep(10000)) t = mtime_ms(st);
+    CHECK(t >= 2000000);                                            /* touched while hopping */
+    char b[64];
+    CHECK(get(st, b, sizeof b) > 0 && !strncmp(b, "state=audience", 14));   /* only touched: the service's text stays */
+
+    g_stuck = 1;                                                    /* the hop loop hangs in a tune */
+    usleep(1500000);                                                /* what is in flight is done: a touch is at most ALIVE_MS old */
+    const int64_t frozen = mtime_ms(st);
+    usleep(2500000);
+    CHECK(mtime_ms(st) == frozen);                                  /* the service thread goes on, but tells nobody */
+    g_stuck = 0;
+    for (int i = 0; i < 400 && mtime_ms(st) == frozen; i++) usleep(10000);
+    CHECK(mtime_ms(st) != frozen);                                  /* and starts again when the loop moves */
+    g_stop = 1;
+    for (int i = 0; i < 500 && !g_done; i++) usleep(10000);
+    CHECK(g_done);
+    pthread_join(th, NULL);
+    g_stop = 0;
+    rm_rf(g_dir);
+}
+
 int main(void) {
     tile_set();
     scale();
@@ -598,6 +641,7 @@ int main(void) {
     controls();
     ring();
     end_to_end();
+    watchdog();
     if (fails) { printf("%d checks failed\n", fails); return 1; }
     puts("ok");
     return 0;

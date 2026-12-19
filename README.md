@@ -242,7 +242,8 @@ shown instead.
 
 **The service.** `analog_view serve` owns the radio from the moment it leaves O4 until it is back there. It runs the
 picture, a search or the audience as a child process (`analog_view audience <analog_dir> <run_dir>`, `state=audience`);
-one that dies or hangs is started again, the second time with a freshly loaded radio. A child that ends the audience (exit
+one that dies or hangs is started again, the second time with a freshly loaded radio (the picture and the audience
+touch `analog.status` while they run; the audience only while its hop loop goes round). A child that ends the audience (exit
 0) or `audience stop` returns to the picture last shown, else to the channel in `analog.conf`; a new `set-mode analog`
 ends the audience and tunes. After four failures, and on every way out, the radio is restarted with the stock firmware.
 

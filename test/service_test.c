@@ -86,7 +86,9 @@ static int child(int argc, char **argv) {
             return cmd_append(p, "set-mode analog band R ch 6 freq 5843") == 0 ? 0 : 1;
         }
         signal(SIGTERM, on_term);
-        while (!c_term) usleep(10000);
+        snprintf(p, sizeof p, "%s/analog.status", argv[2]);
+        /* a live audience keeps analog.status fresh as its hop loop goes round; a hung one does not */
+        while (!c_term) { if (strcmp(how, "aud-hang")) utimensat(AT_FDCWD, p, NULL, 0); usleep(10000); }
         return 0;
     }
     if (!strcmp(argv[1], "scan")) {
@@ -651,6 +653,25 @@ static void audience_that_dies_is_a_failure(void) {
     CHECK(has("analog.status", "state=failed") && has("analog.conf", "mode=0") && !has("analog.conf", "mode=1"));
 }
 
+static void audience_that_hangs_is_restarted(void) {
+    start(R5, "aud-hang");
+    CHECK(until("analog.status", "name=R5"));
+    file("analog.cmd", "audience start\n");
+    CHECK(spawned(1));
+    CHECK(spawned(2) && g_backs == 0);                      /* no touch for STALE_MS: killed, started again */
+    end();
+    CHECK(g_rc == 0 && g_stocks == 1);
+}
+static void audience_that_keeps_alive_is_left_alone(void) {
+    start(R5, "good");
+    CHECK(until("analog.status", "name=R5"));
+    file("analog.cmd", "audience start\n");
+    CHECK(spawned(1));
+    usleep(3 * (STALE_MS) * 1000);                          /* three times what a hung one is given */
+    CHECK(spawns() == 1 && has("analog.status", "state=audience"));
+    end();
+}
+
 int main(int argc, char **argv) {
     if (argc > 1) return child(argc, argv);
     signal(SIGUSR1, on_quit);
@@ -668,6 +689,7 @@ int main(int argc, char **argv) {
     audience_runs_on_the_radio(); audience_is_refused_without_analog_or_while_flying(); audience_that_ends_returns_to_the_picture();
     audience_picks_a_channel(); a_new_channel_ends_the_audience(); audience_returns_to_the_remembered_channel();
     audience_without_samples_gets_a_fresh_radio(); audience_that_dies_is_a_failure();
+    audience_that_hangs_is_restarted(); audience_that_keeps_alive_is_left_alone();
     char c[100];
     snprintf(c, sizeof c, "rm -rf %s", g_dir);
     if (system(c) != 0) fails++;

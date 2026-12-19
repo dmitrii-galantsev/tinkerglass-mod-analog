@@ -36,7 +36,7 @@
 #endif
 #define POLL_MS     SERVICE_MS(100)
 #define QUIT_MS     SERVICE_MS(900)     /* for a child to stop by itself; tgd gives us 3 s in all */
-#define STALE_MS    SERVICE_MS(6000)    /* the picture writes its status every 3 s at least */
+#define STALE_MS    SERVICE_MS(6000)    /* the picture writes its status every 3 s at least; the audience touches it each second its hop loop moves */
 #define STEADY_MS   SERVICE_MS(30000)   /* ran this long: earlier failures don't count */
 #define MAX_FAILS   4
 
@@ -378,8 +378,8 @@ int service(const char *dir, const char *self, const char *hook, volatile int *s
             } else {
                 live_lost = 0;
             }
-        } else if (child && now.what == W_VIEW && status_age(since) > STALE_MS) {
-            say("the picture hangs");
+        } else if (child && (now.what == W_VIEW || now.what == W_AUDIENCE) && status_age(since) > STALE_MS) {
+            say(now.what == W_VIEW ? "the picture hangs" : "the audience hangs");
             kill(child, SIGKILL);       /* seen as died in the next round */
         }
         usleep(POLL_MS * 1000);
