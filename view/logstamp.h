@@ -1,0 +1,8 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+/* logstamp.c: every line the service and its children print to service.log starts with the monotonic clock,
+ * `[12345.678] `: seconds and milliseconds of CLOCK_MONOTONIC, the clock radio.log and the picture's stamps use. */
+#ifndef ANALOG_LOGSTAMP_H
+#define ANALOG_LOGSTAMP_H
+int  logstamp_start(void);      /* takes over stdout and stderr (children inherit them); -1: left as they were */
+void logstamp_stop(void);       /* what was printed is in the file */
+#endif
