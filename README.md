@@ -245,7 +245,9 @@ picture, a search or the audience as a child process (`analog_view audience <ana
 one that dies or hangs is started again, the second time with a freshly loaded radio (the picture and the audience
 touch `analog.status` while they run; the audience only while its hop loop goes round). A child that ends the audience (exit
 0) or `audience stop` returns to the picture last shown, else to the channel in `analog.conf`; a new `set-mode analog`
-ends the audience and tunes. After four failures, and on every way out, the radio is restarted with the stock firmware.
+ends the audience and tunes. The grid app sends `audience stop` on every exit that is not a pick, and the audience ends
+itself (exit 0) after 5 s with no grid client and no Screen Cast viewer. After four failures the audience falls back to
+the picture; four failures of anything else, and every way out, restart the radio with the stock firmware.
 
 **The stock UI.** The preload adds the ANALOG row (below), hides what belongs to O4, and passes the Record button to
 DJI's recorder.

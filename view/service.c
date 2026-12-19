@@ -366,7 +366,12 @@ int service(const char *dir, const char *self, const char *hook, volatile int *s
                 const char *kind = now.what == W_VIEW ? "picture" : now.what == W_AUDIENCE ? "audience" : "search";
                 if (WIFSIGNALED(st)) say("the %s died of signal %d (%d)", kind, WTERMSIG(st), fails);
                 else say("the %s ended with %d (%d)", kind, WEXITSTATUS(st), fails);
-                if (fails >= MAX_FAILS) { rc = 1; break; }
+                if (fails >= MAX_FAILS) {
+                    if (now.what != W_AUDIENCE) { rc = 1; break; }
+                    say("the audience keeps failing: back to the picture");     /* a spectator's view is not worth analog */
+                    want = resume(&seen);
+                    fails = 0;
+                }
                 now.what = W_NOTHING;
             }
         } else if (child && now.what == W_SCAN && now.live && (now.req_id != 0 || live_had_list)) {

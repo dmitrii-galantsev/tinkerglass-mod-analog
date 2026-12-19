@@ -668,9 +668,12 @@ static void audience_that_dies_is_a_failure(void) {
     start(R5, "aud-crash");
     CHECK(until("analog.status", "name=R5"));
     file("analog.cmd", "audience start\n");
-    pthread_join(T, NULL);
-    CHECK(spawns() == MAX_FAILS && g_rc == 1 && g_stocks == 1);    /* as often as a search is tried */
-    CHECK(has("analog.status", "state=failed") && has("analog.conf", "mode=0") && !has("analog.conf", "mode=1"));
+    CHECK(spawned(MAX_FAILS));                              /* as often as a search is tried */
+    CHECK(until("analog.status", "state=viewing") && has("analog.status", "name=R5"));    /* then the picture it left, analog stays on */
+    usleep(80000);
+    CHECK(spawns() == MAX_FAILS && g_stocks == 0 && has("analog.conf", "mode=1"));
+    end();
+    CHECK(g_rc == 0 && g_stocks == 1);
 }
 
 static void audience_that_hangs_is_restarted(void) {

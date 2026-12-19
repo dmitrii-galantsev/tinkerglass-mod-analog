@@ -1,0 +1,73 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+/* radio_tune's skip of a tune to the channel the radio already holds (view/radio.c), against a fake of the hook's
+ * bulk endpoints: when it may skip, and that a failed tune leaves no stale word behind. */
+#define _GNU_SOURCE
+#include <stdarg.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <string.h>
+#include <sys/ioctl.h>
+#include <linux/usbdevice_fs.h>
+
+static int g_tunes, g_fail_tune;
+static uint32_t g_pending_cmd, g_pending_status;
+static int fake_ioctl(int fd, unsigned long req, ...);
+#define ioctl fake_ioctl
+#include "../view/radio.c"
+#undef ioctl
+
+/* the hook: a tune answers status 0, a write answers with its word count, both without a body */
+static int fake_ioctl(int fd, unsigned long req, ...) {
+    (void)fd;
+    va_list ap;
+    va_start(ap, req);
+    struct usbdevfs_bulktransfer *b = va_arg(ap, struct usbdevfs_bulktransfer *);
+    va_end(ap);
+    if (req != USBDEVFS_BULK) return -1;
+    if (b->ep == 1) {
+        req_t q;
+        memcpy(&q, b->data, sizeof q);
+        if (q.cmd == CMD_TUNE) {
+            g_tunes++;
+            if (g_fail_tune) return -1;
+        }
+        g_pending_cmd = q.cmd;
+        g_pending_status = q.cmd == CMD_WRITE ? q.a[0] : 0;
+        return (int)b->len;
+    }
+    const rsp_t r = { MAGIC, g_pending_cmd, g_pending_status, 0 };
+    memcpy(b->data, &r, sizeof r);
+    return (int)sizeof r;
+}
+
+static int fails;
+#define CHECK(c) do { if (!(c)) { printf("FAIL %s:%d %s\n", __func__, __LINE__, #c); fails++; } } while (0)
+
+static void reset(int gain_ok, int tuned) {
+    R.fd = 3; R.ep_out = 1; R.ep_in = 0x81;
+    R.gain_ok = gain_ok;
+    R.tuned = tuned;
+    g_tunes = g_fail_tune = 0;
+}
+
+int main(void) {
+    const int nf = 2284 + 5880 - 5470;
+
+    reset(1, nf);                       /* known firmware, the word is ours to trust: no tune */
+    CHECK(radio_tune(5880) == 0 && g_tunes == 0);
+
+    reset(0, nf);                       /* another firmware: the word at TUNED is anybody's */
+    CHECK(radio_tune(5880) == 0 && g_tunes == 1);
+
+    reset(1, nf);                       /* a failed tune to another channel: the radio may have moved */
+    g_fail_tune = 1;
+    CHECK(radio_tune(5806) < 0 && R.tuned == 0);
+    g_fail_tune = 0;
+    g_tunes = 0;
+    CHECK(radio_tune(5880) == 0 && g_tunes == 1);       /* the old channel is tuned, not skipped */
+    CHECK(R.tuned == nf);
+
+    if (fails) { printf("%d checks failed\n", fails); return 1; }
+    puts("ok");
+    return 0;
+}

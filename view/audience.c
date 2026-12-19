@@ -54,6 +54,9 @@ _Static_assert(AUD_W == TG_AUDIENCE_WIDTH && AUD_H == TG_AUDIENCE_HEIGHT, "audti
 #ifndef AUD_MIN_HOP_MS                  /* the host test's pretended radio is a few ms away */
 #define AUD_MIN_HOP_MS TG_AUDIENCE_MIN_HOP_MS
 #endif
+#ifndef AUD_IDLE_MS                     /* no grid app and no Screen Cast viewer for this long ends the audience */
+#define AUD_IDLE_MS 5000
+#endif
 #ifndef AUD_SETTINGS                    /* the host test points this at its own settings file */
 #define AUD_SETTINGS TG_PATH_CONFIG "/" SETTINGS_FILE
 #endif
@@ -160,6 +163,10 @@ static void control(const char *line) {
         atomic_store(&A.sel_want, slot);
         break;
     case AUD_CTL_PICK: {
+        /* First what the picture child's warm start hangs on: the service takes the command up within 20 ms and may
+         * end us before the flash writes below are done. Not undone but on a command that was not written. */
+        atomic_store(&A.pick_want, slot + 1);
+        atomic_store(&A.leave_tuned, 1);
         /* the tile as the grid last showed it, for the picture child to put on the panel until it locks */
         if (A.pick[0]) {
             static uint8_t hand[AUD_TILE_BYTES], file[sizeof(aud_pick_t)];
@@ -173,10 +180,12 @@ static void control(const char *line) {
         if (cmd_append(A.cmd, cmd) == 0) {
             fprintf(stderr, "audience: t=%lld picked %c%d %d MHz\n", (long long)mono_ms(), A.tile[slot].band, A.tile[slot].ch, A.tile[slot].mhz);
             if (remember(&A.tile[slot]) != 0) fprintf(stderr, "audience: %c%d was not saved\n", A.tile[slot].band, A.tile[slot].ch);
-            atomic_store(&A.pick_want, slot + 1);
-            atomic_store(&A.leave_tuned, 1);
             atomic_store(&A.end, 1);
-        } else fprintf(stderr, "audience: pick: %s was not written\n", A.cmd);
+        } else {
+            atomic_store(&A.pick_want, 0);
+            atomic_store(&A.leave_tuned, 0);
+            fprintf(stderr, "audience: pick: %s was not written\n", A.cmd);
+        }
         break;
     }
     case AUD_CTL_STOP:
@@ -238,7 +247,7 @@ static void *service_thread(void *unused) {
     (void)unused;
     int cl[AUD_CLIENTS_MAX], len[AUD_CLIENTS_MAX], n = 0;
     char buf[AUD_CLIENTS_MAX][80];
-    int64_t next_mosaic = 0, status_at = 0, alive_at = 0;
+    int64_t next_mosaic = 0, status_at = 0, alive_at = 0, seen_at = mono_ms();
     unsigned status_cycle = ~0u, visits = 0;
     while (!atomic_load(&A.quit)) {
         struct pollfd pf[2 + AUD_CLIENTS_MAX];
@@ -278,6 +287,15 @@ static void *service_thread(void *unused) {
             }
         }
         const int64_t now = mono_ms();
+        /* Nobody to look at the tiles: the app left without a stop (killed, or the service restarted a dead child
+         * after it closed), and the radio would hop under a black plane for ever. A cast viewer counts as someone,
+         * as it can pick. The start counts too, for the app to connect. */
+        if (n > 0 || cast_wanted()) seen_at = now;
+        else if (now - seen_at >= AUD_IDLE_MS && !atomic_load(&A.end)) {
+            fprintf(stderr, "audience: t=%lld nobody is looking: back to the picture\n", (long long)now);
+            atomic_store(&A.leave_tuned, 1);
+            atomic_store(&A.end, 1);
+        }
         if (cast_wanted() && now >= next_mosaic) {
             next_mosaic = now + 1000 / TG_AUDIENCE_MOSAIC_FPS;
             mosaic();

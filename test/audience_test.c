@@ -7,14 +7,26 @@
  * gives nothing ends it with SCAN_DEAF. */
 #define _GNU_SOURCE
 #define AUD_MIN_HOP_MS 20               /* the host's radio is a few ms away, not a hundred */
+#include "../files_lock.h"
+static int spy_cmd_append(const char *path, const char *line);
+#define cmd_append spy_cmd_append       /* sees what the pick has set by the time its command goes out */
 static char g_settings[240];            /* the mod's settings file (TG_PATH_CONFIG/analog.conf), empty: none */
 #define AUD_SETTINGS g_settings
+static int g_idle_ms = 60000;           /* no client for this long ends the child: far off, but for the test of it */
+#define AUD_IDLE_MS g_idle_ms
 #include "../view/audience.c"
 #include <assert.h>
 #include <ftw.h>
 #include <math.h>
 #include <sys/wait.h>
 #include <time.h>
+
+static int g_flags_at_append = -1;      /* the last pick line's pick_want * 10 + leave_tuned, then */
+#undef cmd_append
+static int spy_cmd_append(const char *path, const char *line) {
+    if (!strncmp(line, "set-mode", 8)) g_flags_at_append = atomic_load(&A.pick_want) * 10 + atomic_load(&A.leave_tuned);
+    return cmd_append(path, line);
+}
 
 static int fails;
 #define CHECK(c) do { if (!(c)) { printf("FAIL %s:%d %s\n", __func__, __LINE__, #c); fails++; } } while (0)
@@ -322,6 +334,8 @@ static void controls(void) {
     control("pick 3");
     get(cmd, b, sizeof b);
     CHECK(!strcmp(b, "set-mode analog band R ch 4 freq 5769\n") && atomic_load(&A.end));
+    CHECK(g_flags_at_append == 41);     /* the service may end us the moment the line is out: the handoff is already asked for */
+    CHECK(atomic_load(&A.pick_want) == 4 && atomic_load(&A.leave_tuned));
     char conf[200];
     get(A.conf, conf, sizeof conf);
     CHECK(!strcmp(conf, "mode=1\nband=R\nchannel=3\naudience_dwell=Smooth\nfreq_mhz=5769\nlocked=1\n"));
@@ -332,6 +346,19 @@ static void controls(void) {
     CHECK(!strcmp(b, "audience stop\n") && atomic_load(&A.end));
     get(A.conf, conf, sizeof conf);
     CHECK(strstr(conf, "channel=3\n") && strstr(conf, "freq_mhz=5769\n"));
+
+    /* a command that cannot be written: no pick, and no handoff for a pick that did not happen */
+    {
+        char keep[sizeof A.cmd];
+        memcpy(keep, A.cmd, sizeof keep);
+        snprintf(A.cmd, sizeof A.cmd, "%s/no/such/dir/analog.cmd", dir);
+        atomic_store(&A.end, 0);
+        atomic_store(&A.pick_want, 0);
+        atomic_store(&A.leave_tuned, 0);
+        control("pick 1");
+        CHECK(!atomic_load(&A.end) && atomic_load(&A.pick_want) == 0 && !atomic_load(&A.leave_tuned));
+        memcpy(A.cmd, keep, sizeof keep);
+    }
 
     /* a conf that cannot be written does not keep the pick from going */
     unlink(cmd);
@@ -703,6 +730,54 @@ static void end_to_end(void) {
     rm_rf(g_dir);
 }
 
+/* nobody there (the app was killed, or a restarted child finds none): the child ends itself, 0, radio left tuned for
+ * the picture; a grid client or a Screen Cast viewer keeps it */
+static void idle(void) {
+    snprintf(g_dir, sizeof g_dir, "/tmp/tg-aud-XXXXXX");
+    assert(mkdtemp(g_dir));
+    snprintf(g_run, sizeof g_run, "%s/run", g_dir);
+    assert(mkdir(g_run, 0755) == 0);
+    char p[300];
+    snprintf(p, sizeof p, "%s/analog.conf", g_dir);
+    put(p, "mode=1\naudience_channels=Raceband\n");
+    memset((void *)g_bright, 0, sizeof g_bright);
+    g_bright[5658 - 5000] = 75;
+    g_mute = g_stuck = 0;
+    g_idle_ms = 1000;
+    const int tuned0 = atomic_load(&g_tuned_closes);
+    pthread_t th;
+
+    start_child(&th);                                   /* no client at all */
+    end_child(th);
+    CHECK(g_rc == 0 && atomic_load(&g_tuned_closes) == tuned0 + 1);
+    snprintf(p, sizeof p, "%s/analog.cmd", g_dir);
+    CHECK(access(p, F_OK) != 0);                        /* the service takes a 0 exit as the way back to the picture */
+
+    snprintf(p, sizeof p, "%s/audience.sock", g_run);
+    start_child(&th);
+    int ring;
+    int s = connect_to(p, &ring);
+    usleep(2500000);
+    CHECK(!g_done);                                     /* a client, however quiet, is somebody */
+    close(s);
+    close(ring);
+    end_child(th);                                      /* gone: a second's grace, then it ends */
+    CHECK(g_rc == 0);
+
+    start_child(&th);
+    snprintf(p, sizeof p, "%s/%s", g_run, TG_CAST_SOCKET);
+    int cring;
+    s = connect_to(p, &cring);
+    usleep(2500000);
+    CHECK(!g_done);                                     /* a viewer of Screen Cast can pick */
+    close(s);
+    close(cring);
+    end_child(th);
+    CHECK(g_rc == 0);
+    g_idle_ms = 60000;
+    rm_rf(g_dir);
+}
+
 /* an empty channel is cut short after EARLY_MS of samples, a live one still decodes a whole field */
 static void early(void) {
     snprintf(g_dir, sizeof g_dir, "/tmp/tg-aud-XXXXXX");
@@ -889,6 +964,7 @@ int main(void) {
     ring();
     pick_tile();
     end_to_end();
+    idle();
     early();
     adapt();
     watchdog();
