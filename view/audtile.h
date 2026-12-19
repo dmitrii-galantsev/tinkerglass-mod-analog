@@ -254,6 +254,17 @@ static inline int64_t aud_hop_wait_ms(int64_t last_tune_ms, int64_t now_ms, int 
     return w > 0 ? w : 0;
 }
 
+/* No picture after early_samples: the decoder never locked its line flywheel and almost no line sync came on time.
+ * Host readings of fm_cvbs_demod on phase bytes: plain noise (5 seeds) and a bare carrier stay unlocked for 30 ms
+ * with 0 to 3 on-time syncs; NTSC from clean to 0.3 brightness in heavy noise locks by 5 ms with 39+ on-time syncs
+ * by 8 ms. A picture on air is never cut short; an empty channel is back to tuning in 8 ms instead of the dwell. */
+static inline int aud_no_signal(uint32_t samples, uint32_t early_samples, int locked, uint32_t hsync_count,
+                                uint32_t hsync_on_time)
+{
+    if (samples < early_samples) return 0;
+    return !locked && hsync_on_time <= 3 && hsync_count < 40;
+}
+
 /* scan.c's rules: a peak read at `gain` to its SCAN_GAIN scale, the gain that puts a channel's peak at 450, its dBm */
 static inline double aud_level_norm(double peak, int gain)
 {
