@@ -38,6 +38,7 @@
 #include "hud.h"
 #include "iqcap.h"
 #include "later.h"
+#include "logstamp.h"
 #include "pace.h"
 #include "picture.h"
 #include "cast.h"
@@ -1090,7 +1091,12 @@ int main(int argc, char **argv) {
     struct sigaction sa = { .sa_handler = on_signal };
     sigaction(SIGINT, &sa, NULL); sigaction(SIGTERM, &sa, NULL); sigaction(SIGHUP, &sa, NULL);
     signal(SIGPIPE, SIG_IGN);
-    if (argc == 3 && !strcmp(argv[1], "serve")) return service(TG_PATH_ANALOG_DIR, "/proc/self/exe", argv[2], &g_exit);
+    if (argc == 3 && !strcmp(argv[1], "serve")) {
+        logstamp_start();
+        const int r = service(TG_PATH_ANALOG_DIR, "/proc/self/exe", argv[2], &g_exit);
+        logstamp_stop();
+        return r;
+    }
     if (argc == 3 && !strcmp(argv[1], "load")) return radio_load(argv[2], &g_exit) < 0 ? (radio_stock(1), 1) : 0;
     if (argc == 2 && !strcmp(argv[1], "stock")) return gfsk_back(), radio_stock(1) < 0;
     if (argc >= 3 && !strcmp(argv[1], "scan")) {

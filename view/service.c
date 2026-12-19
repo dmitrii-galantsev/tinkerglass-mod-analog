@@ -174,8 +174,9 @@ static int take(want_t *w, want_t *seen) {
 }
 
 /* ---- the child ---- */
-/* What we and our children print goes to one file, opened by the UI; DJI's display library adds a line a second. All
- * share the file's offset. */
+/* What we and our children print goes to one file, opened by the UI; DJI's display library adds a line a second. In the
+ * running service it reaches the file through logstamp.c, which keeps the file small itself; here stderr is the file
+ * where the tests give it one. */
 static void log_cap(int fd, off_t max) {
     struct stat s;
     if (fstat(fd, &s) == 0 && S_ISREG(s.st_mode) && s.st_size > max && ftruncate(fd, 0) == 0) lseek(fd, 0, SEEK_SET);
