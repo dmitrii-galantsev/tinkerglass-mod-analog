@@ -399,20 +399,24 @@ static int link_ended(const link_t *l)
 
 /* ---- main ------------------------------------------------------------------------------- */
 
-static void say(tg_ui *ui, const char *title)
+static void say_more(tg_ui *ui, const char *title, const char *text)
 {
-    tgc_log('I', "audience", "%s", title);
-    tg_ui_message(ui, title, NULL);
+    tgc_log('I', "audience", "%s%s%s", title, text ? ": " : "", text ? text : "");
+    tg_ui_message(ui, title, text);
     tg_ui_present(ui);
 }
 
-/* Nothing starts: a popup says why over the picture, which keeps the plane. */
-static int refuse(const char *why)
+static void say(tg_ui *ui, const char *title) { say_more(ui, title, NULL); }
+
+/* Nothing starts: a popup says why over the picture, which keeps the plane. The console's own popup is gone by the
+ * time the app starts (it publishes the launch after closing), but a moment's retry costs nothing. */
+static int refuse(const char *why, const char *what_to_do)
 {
-    tg_ui *ui = tg_ui_open_popup("audience");
     tgc_log('I', "audience", "refused: %s", why);
+    tg_ui *ui = NULL;
+    for (int i = 0; i < 10 && !(ui = tg_ui_open_popup("audience")); i++) tgc_sleep_ms(100);
     if (!ui) return 1;
-    say(ui, why);
+    say_more(ui, why, what_to_do);
     tg_ui_key(ui, 3000);
     tg_ui_close(ui);
     return 0;
@@ -445,14 +449,14 @@ int main(void)
     tgc_join(sock_p, sizeof sock_p, TG_PATH_RUN "/analog", AUD_SOCKET);
     tgc_mkdirs(dir, 0755);
 
-    if (access(flying_p, F_OK) == 0) return refuse("Not while flying");
-    if (!kv_mode(conf_p)) return refuse("Analog is off");
+    if (access(flying_p, F_OK) == 0) return refuse("Not while flying", "An O4 aircraft is armed.");
+    if (!kv_mode(conf_p)) return refuse("Analog is off", "Select ANALOG in Select Aircraft first.");
 
     int wait_ms = AUD_WAIT_MS;
 #ifdef TG_HOST
     if (getenv("TG_AUDIENCE_WAIT_MS")) wait_ms = atoi(getenv("TG_AUDIENCE_WAIT_MS"));
 #endif
-    if (cmd_append(cmd_p, AUD_CMD_START) != 0) return refuse("Not sent");
+    if (cmd_append(cmd_p, AUD_CMD_START) != 0) return refuse("Not sent", NULL);
     const int64_t t0 = tgc_mono_ms();
 
     tg_ui *ui = NULL;

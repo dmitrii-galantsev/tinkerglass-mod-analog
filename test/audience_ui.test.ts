@@ -143,19 +143,41 @@ test("a child that writes no tile: No radio, and stop goes over the socket", asy
   } finally { a.p.kill(); f.kill(); }
 });
 
-test("nothing starts while an O4 aircraft is armed or analog is off", async () => {
-  const flying = root();
-  writeFileSync(join(flying, DATA, "flying"), "");
-  const a = app(flying);
-  a.key("BACK");
-  assert.equal(await a.exit, 0);
-  assert.equal(cmd(flying), "");
-  assert.match(log(flying), /refused: Not while flying/);
+/** The popup card the app publishes to core.display (device/sdk/tg_popup.h): a header of 10 words, then BGRA pixels. */
+async function popupCard(r: string): Promise<{ w: number; h: number; drawn: number } | undefined> {   // drawn: pixels that are not the card's own colour
+  const path = join(r, RUN, CONTRACT.files.popup as string);
+  for (let i = 0; i < 100; i++, await sleep(20)) {
+    if (!existsSync(path)) continue;
+    const b = readFileSync(path);
+    if (b.length < 40 || b.readUInt32LE(0) !== 0x32504754 || b.readUInt32LE(4) === 0 || b.readUInt32LE(4) % 2) continue;
+    const count = new Map<number, number>();
+    for (let o = 40; o + 3 < b.length; o += 4) count.set(b.readUInt32LE(o), (count.get(b.readUInt32LE(o)) ?? 0) + 1);
+    const pixels = (b.length - 40) / 4;
+    return { w: b.readInt32LE(16), h: b.readInt32LE(20), drawn: pixels - Math.max(...count.values()) };
+  }
+  return undefined;
+}
 
-  const off = root("mode=0\n");
-  const b = app(off);
-  b.key("BACK");
-  assert.equal(await b.exit, 0);
-  assert.equal(cmd(off), "");
-  assert.match(log(off), /refused: Analog is off/);
-});
+// Opened as the console's row opens it (core.menu, TG_LAUNCHED_BY=menu): the refusal is a card on the picture, not a
+// silent exit, and nothing reaches analog.cmd.
+for (const [name, setup, why, says] of [
+  ["an O4 aircraft is armed", (r: string) => writeFileSync(join(r, DATA, "flying"), ""), /refused: Not while flying/,
+    /audience\[\d+\] Not while flying: An O4 aircraft is armed\./],
+  ["analog is off", () => {}, /refused: Analog is off/, /audience\[\d+\] Analog is off: Select ANALOG in Select Aircraft first\./],
+] as const) {
+  test(`nothing starts while ${name}, and the card says so`, async () => {
+    const r = root(name === "analog is off" ? "mode=0\n" : "mode=1\n");
+    setup(r);
+    const a = app(r, { TG_LAUNCHED_BY: "menu" });
+    try {
+      const card = await popupCard(r);
+      assert.ok(card, "no card was published");
+      assert.ok(card.w > 0 && card.h > 0 && card.drawn > 500, `the card has no text on it (${card.drawn} px)`);
+      a.key("BACK");
+      assert.equal(await a.exit, 0);
+      assert.equal(cmd(r), "");
+      assert.match(log(r), why);
+      assert.match(log(r), says, "the card says what to do");
+    } finally { a.p.kill(); }
+  });
+}
