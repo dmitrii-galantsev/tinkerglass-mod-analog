@@ -339,7 +339,7 @@ typedef struct { aud_blend_t bl; int std; } tile_pic_t;
 static tile_pic_t g_pic[AUD_TILES_MAX + 1];  /* each tile's blend, and Live's for a sweep visit; 230 KB each */
 static int8_t G_gain[1000];              /* by MHz - 5000: the gain each channel was last looked at with */
 
-static struct { int last_mhz, last_gain, colour; int64_t last_tune_ms; } H = { .last_gain = RADIO_GAIN_NONE };
+static struct { int last_mhz, last_gain, colour, wide; int64_t last_tune_ms; } H = { .last_gain = RADIO_GAIN_NONE };
 
 typedef struct {
     int failed;                         /* radio_tune or radio_start refused */
@@ -375,7 +375,7 @@ static visit_t visit(const aud_tile_t *t, tile_pic_t *b, int gain, int want, uin
     const int64_t tuned = mono_ms();
     H.last_tune_ms = tuned;
     radio_gain(gain);
-    if (radio_tune(t->mhz) < 0 || radio_start_chunks(RADIO_ALL, RADIO_FLAGS, CHUNK_FRAMES) < 0) {
+    if (radio_tune(t->mhz) < 0 || radio_start_chunks(RADIO_ALL, H.wide ? RADIO_FLAGS_20 : RADIO_FLAGS, CHUNK_FRAMES) < 0) {
         v.failed = 1;
         v.visit_ms = (int)(mono_ms() - begin);
         return v;
@@ -781,7 +781,7 @@ int audience_run(const char *dir, const char *run, const volatile int *stop) {
     free(set_text);
     free(scan_text);
     if (A.tiles < 1) { fprintf(stderr, "audience: no channel to show\n"); return 1; }
-    H = (typeof(H)){ .last_gain = RADIO_GAIN_NONE, .colour = conf.colour };
+    H = (typeof(H)){ .last_gain = RADIO_GAIN_NONE, .colour = conf.colour, .wide = conf.wide };
     /* Every clear field in the dwell goes into the tile: the visit costs the same L1C step either way (hop120) */
     const int want = 1 << 20;
     memset(g_pic, 0, sizeof g_pic);

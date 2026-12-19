@@ -360,7 +360,7 @@ static inline int aud_sched_report(aud_sched_t *s, int c, int64_t now, int good,
 /* Two files share the name analog.conf: the mod's settings in TG_PATH_CONFIG (audience_channels, audience_dwell,
  * audience_colour; written by the console and `tg config analog`) and the state file in the mod's data directory
  * (mode, band, channel, locked: the remembered channel, as channels.c reads it). */
-typedef struct { aud_source_t src; int smooth, colour, rem_band, rem_ch0, tiles; } aud_conf_t;
+typedef struct { aud_source_t src; int smooth, colour, rem_band, rem_ch0, tiles, wide; } aud_conf_t;
 
 static inline const char *aud_kv(const char *text, const char *key)
 {
@@ -375,7 +375,7 @@ static inline const char *aud_kv(const char *text, const char *key)
 
 static inline void aud_conf_reset(aud_conf_t *c)
 {
-    *c = (aud_conf_t){ .src = AUD_SRC_LIVE, .smooth = 0, .colour = 1, .rem_band = -1, .rem_ch0 = 0, .tiles = 4 };
+    *c = (aud_conf_t){ .src = AUD_SRC_LIVE, .smooth = 0, .colour = 1, .rem_band = -1, .rem_ch0 = 0, .tiles = 4, .wide = 1 };
 }
 
 /* the settings file: keys not there keep what c holds */
@@ -392,6 +392,9 @@ static inline void aud_conf_parse_settings(const char *text, aud_conf_t *c)
         const int t = atoi(s);
         c->tiles = t == 1 || t == 2 || t == 8 ? t : 4;
     }
+    /* the picture's bandwidth (settings.c): the radio streams it at the audience too, so that a 20 MHz picture leaves
+     * the radio fit for the audience without a reload */
+    if ((s = AUD_VALUE("bandwidth"))) c->wide = !strncmp(s, "20", 2) ? 1 : !strncmp(s, "10", 2) ? 0 : c->wide;
     if ((s = AUD_VALUE("audience_colour"))) c->colour = s[0] == '1' ? 1 : s[0] == '0' ? 0 : 1;
 #undef AUD_VALUE
 }

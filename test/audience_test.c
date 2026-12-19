@@ -43,6 +43,7 @@ static uint64_t g_rs = 88172645463325252ull;
 static _Atomic int g_bright[1000];      /* per MHz - 5000: picture brightness in 1/100 of the range; 0: nothing there */
 static long g_last_fed[1000];           /* samples handed over in the last visit on that MHz */
 static _Atomic int g_visit_count[1000]; /* visits started on that MHz */
+static _Atomic uint32_t g_flags_seen;   /* the flags of the last stream asked for */
 static unsigned g_chunk_frames;         /* frames the last stream asked for in a request */
 static int g_noise_peak = 80;
 static double g_noise_amp = 0.08;       /* phase noise a sample */
@@ -76,7 +77,8 @@ int radio_tune(int mhz) {
     g_mhz = mhz; g_tunes++; return 0;
 }
 int radio_start_chunks(int antennas, uint32_t flags, unsigned frames) {
-    (void)antennas; (void)flags;
+    (void)antennas;
+    atomic_store(&g_flags_seen, flags);
     g_chunk_frames = frames;
     g_streaming = !g_mute;
     /* the same stream of a channel on every visit (so a tile's picture is the same each time it is made), a line phase of
@@ -221,6 +223,11 @@ static void tile_set(void) {
     aud_conf_parse_settings("audience_tiles=5\n", &c);
     CHECK(c.tiles == 4);
     CHECK(c.src == AUD_SRC_LIVE && !c.smooth && c.colour);
+    CHECK(c.wide == 1);                                 /* the picture's bandwidth: 20 MHz unless the setting says 10 */
+    aud_conf_parse_settings("bandwidth=10 MHz\n", &c);
+    CHECK(c.wide == 0);
+    aud_conf_parse_settings("bandwidth=20 MHz\n", &c);
+    CHECK(c.wide == 1);
 }
 
 /* ---- scale ---- */
@@ -1273,6 +1280,9 @@ static void live_tiles(void) {
     const unsigned def = live_count(NULL), one = live_count("audience_tiles=1\n"), eight = live_count("audience_tiles=8\n");
     printf("live tiles: default %u, Tiles 1: %u, Tiles 8: %u (5 on air)\n", def, one, eight);
     CHECK(def == 4 && one == 1 && eight == 5);
+    CHECK(atomic_load(&g_flags_seen) == RADIO_FLAGS_20);        /* the picture's 20 MHz: the radio needs no load for it */
+    live_count("bandwidth=10 MHz\n");
+    CHECK(atomic_load(&g_flags_seen) == RADIO_FLAGS);
 }
 
 int main(void) {

@@ -268,7 +268,7 @@ static int list_open(void) {
 int service(const char *dir, const char *self, const char *hook, volatile int *stop) {
     want_t want = { .what = W_NOTHING }, now = want, seen = want;
     pid_t child = 0;
-    int fails = 0, rc = 0, paused = 0, taken, unfit = 0;         /* unfit: the last load failed */
+    int fails = 0, rc = 0, paused = 0, taken, unfit = 0, deaf = 0;   /* unfit: the last load failed; deaf: an audience got no samples */
     int hushed = 0;                     /* DJI's 2.4 GHz module was asked to be quiet, once */
     int live_had_list = 0, live_lost = 0;
     /* spent: since its load the radio streamed 20 MHz, or gave a search nothing. A 10 MHz stream then gets no samples
@@ -319,15 +319,15 @@ int service(const char *dir, const char *self, const char *hook, volatile int *s
             taken = 1;
             analog_settings_t set;
             settings_read(SERVICE_SETTINGS, &set);
-            const int wide = want.what == W_VIEW && set.wide;   /* a search is always 10 MHz (radio.h) */
-            if (stock || unfit || fails >= 2 || !radio_hooked() || (spent && !wide)) {
+            const int wide = (want.what == W_VIEW || want.what == W_AUDIENCE) && set.wide;   /* a search is always 10 MHz (radio.h); the audience streams the picture's bandwidth */
+            if (stock || unfit || fails >= 2 || !radio_hooked() || (spent && !wide) || deaf) {
                 say(spent && !wide ? "loading the radio again for 10 MHz" : "loading the radio");
                 if ((unfit = radio_load(hook, stop) < 0)) {
                     if (*stop) break;
                     if (++fails >= MAX_FAILS) { rc = 1; break; }
                     continue;
                 }
-                spent = 0;
+                spent = deaf = 0;
             }
             if (want.what == W_SCAN) state("searching");
             else if (want.what == W_AUDIENCE) state("audience");
@@ -362,7 +362,7 @@ int service(const char *dir, const char *self, const char *hook, volatile int *s
             } else {
                 if (mono_ms() - since > STEADY_MS) fails = 0;
                 fails++;
-                if ((now.what == W_SCAN || now.what == W_AUDIENCE) && WIFEXITED(st) && WEXITSTATUS(st) == SCAN_DEAF) spent = 1;
+                if ((now.what == W_SCAN || now.what == W_AUDIENCE) && WIFEXITED(st) && WEXITSTATUS(st) == SCAN_DEAF) { spent = 1; deaf = now.what == W_AUDIENCE; }
                 const char *kind = now.what == W_VIEW ? "picture" : now.what == W_AUDIENCE ? "audience" : "search";
                 if (WIFSIGNALED(st)) say("the %s died of signal %d (%d)", kind, WTERMSIG(st), fails);
                 else say("the %s ended with %d (%d)", kind, WEXITSTATUS(st), fails);
