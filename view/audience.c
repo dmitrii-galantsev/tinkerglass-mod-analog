@@ -489,10 +489,19 @@ int audience_run(const char *dir, const char *run, const volatile int *stop) {
 
     struct { unsigned hops, fields, misses, restarts; uint64_t hop_sum, visit_sum; unsigned hop_max; } S = { 0 };
     int64_t log_at = mono_ms();
-    int round_hops = 0, round_sum = 0;
+    int round_hops = 0, round_sum = 0, visited = 0;     /* visited: this sweep had a tile due (cycle counts those) */
     while (!*stop && !atomic_load(&A.end)) {
         if (due[slot] > sweep) {                    /* skipped this sweep: no time passes here */
-            if (++slot == A.tiles) { slot = 0; sweep++; }
+            if (++slot == A.tiles) {
+                slot = 0;
+                sweep++;
+                if (visited) {
+                    if (round_hops) atomic_store(&A.round_hop_ms, round_sum / round_hops);
+                    round_hops = round_sum = 0;
+                    atomic_fetch_add_explicit(&aud_hdr(A.map)->cycle, 1, memory_order_release);
+                    visited = 0;
+                }
+            }
             continue;
         }
         const visit_t v = visit(&A.tile[slot], gain[slot], want, dwell, stop);
@@ -535,12 +544,14 @@ int audience_run(const char *dir, const char *run, const volatile int *stop) {
         if (v.good) streak[slot] = 0;
         else if (!v.failed && streak[slot] < 2) streak[slot]++;
         due[slot] = sweep + (1u << streak[slot]);
+        visited = 1;
         if (++slot == A.tiles) {
             slot = 0;
             sweep++;
             if (round_hops) atomic_store(&A.round_hop_ms, round_sum / round_hops);
             round_hops = round_sum = 0;
             atomic_fetch_add_explicit(&aud_hdr(A.map)->cycle, 1, memory_order_release);
+            visited = 0;
         }
         const int64_t now = mono_ms();
         if (now - log_at >= LOG_MS) {

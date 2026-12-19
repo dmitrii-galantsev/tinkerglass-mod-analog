@@ -646,12 +646,22 @@ static void adapt(void) {
     g_mute = g_stuck = 0;
     pthread_t th;
     start_child(&th);
+    snprintf(p, sizeof p, "%s/%s", g_run, TG_AUDIENCE_SOCKET);
+    int ring = -1;
+    const int s = connect_to(p, &ring);
+    uint8_t *map = mmap(NULL, AUD_MAP_SIZE, PROT_READ, MAP_SHARED, ring, 0);
+    assert(map != MAP_FAILED);
+    const aud_hdr_t *h = (const aud_hdr_t *)map;
     usleep(600000);
+    const unsigned cyc = atomic_load(&h->cycle);        /* sweeps with a visit count, even when R8 was skipped */
     g_stop = 1;
     for (int i = 0; i < 500 && !g_done; i++) usleep(10000);
     CHECK(g_done);
     pthread_join(th, NULL);
     g_stop = 0;
+    close(s);
+    munmap(map, AUD_MAP_SIZE);
+    close(ring);
     const int live = g_visit_count[5658 - 5000];
     int empties = 0, least = 1 << 30;
     for (int i = 1; i < 8; i++) {
@@ -659,10 +669,11 @@ static void adapt(void) {
         empties += c;
         if (c < least) least = c;
     }
-    printf("adapt: live R1 %d visits, empties %d total, least %d\n", live, empties, least);
+    printf("adapt: live R1 %d visits, empties %d total, least %d, cycle %u\n", live, empties, least, cyc);
     CHECK(live >= 4);
     CHECK(live > 2 * least);
     CHECK(live < 4 * 8 + 20);                           /* but it does not spin */
+    CHECK(cyc >= (unsigned)live / 2);                   /* every sweep that visited a tile bumps cycle, R8 skipped or not */
     rm_rf(g_dir);
 }
 
