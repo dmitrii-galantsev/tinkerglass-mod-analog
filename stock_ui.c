@@ -274,8 +274,10 @@ EXPORT void DuQuickBarRecordCaptureItem_OnSetActive(void *self, unsigned char ac
 EXPORT void DuQuickBarRecordCaptureItem_onTap(void *self, void *sender)
 {
     REAL(void, "DuQuickBarRecordCaptureItem_onTap", void *, void *);
+    record_input_begin();
     if (record_press(RECORD_BY_QUICK_BAR, 0)) DuQuickBarRecordCaptureItem_OnSetActive(self, 0);
     else if (real) real(self, sender);
+    record_input_end();
 }
 
 /* ---- the OSD (UI thread) -------------------------------------------------- */

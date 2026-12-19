@@ -225,7 +225,14 @@ picture or a search as a child process; one that dies or hangs is started again,
 radio. After four failures, and on every way out, the radio is restarted with the stock firmware.
 
 **The stock UI.** The preload adds the ANALOG row (below), hides what belongs to O4, and passes the Record button to
-DJI's recorder.
+DJI's recorder. After boot the recorder can still be listening to the wireless feed. In analog that leaves the
+timer at `00:00` and creates no file. The worker switches the idle recorder to the display's write-back and
+checks the source before accepting a start. If it changed the source, it restores the wireless feed once analog
+ends and the recorder is idle. During either switch, a press to start recording is ignored until the source
+is confirmed. Press Record again once the switch finishes. Stops still work. If automatic recording is set
+to start with the motors, a trigger during wireless restoration is also skipped. Check the timer and start
+manually if needed. If the worker cannot observe the recorder, DJI keeps control of the source. The saved
+OSD setting stays as it was.
 
 **A question of DJI's, asked once.** While O4's background recorder is idle, DJI's UI keeps asking the media service for
 the last background clip, and the service decodes part of every stored clip each time. In analog that went on for the whole
