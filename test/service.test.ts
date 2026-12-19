@@ -35,6 +35,9 @@ test("the Audience is declared: bin, menu entry after the ones C code counts, se
   assert.equal(entries[0].run, "channels");
   assert.equal(entries[1].run, "quickbar");               // "analog.<n>" in quickkey.c, quickbar.c, stock_ui.c
   assert.deepEqual(entries.filter((e) => e.run === "audience").map((e) => e.label), ["Audience"]);
+  // the mod's page lists entries by priority, lower first: the channel list stays the first row
+  const priority = (run: string) => (entries.find((e) => e.run === run) as { priority?: number }).priority ?? 500;
+  assert.ok(priority("audience") > priority("channels"), "the Audience is listed above the channel list");
   assert.equal(mod.sections.audience.label, "Audience");
   const c = mod.config;
   assert.deepEqual(c.audience_channels.options, ["Detected", "Raceband", "Fatshark", "Boscam A", "Boscam B", "Boscam E"]);
