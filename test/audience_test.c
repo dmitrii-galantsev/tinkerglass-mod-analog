@@ -6,7 +6,7 @@
  * has each tile in its rectangle, `pick` appends the channel's set-mode line and ends the child, and a radio that
  * gives nothing ends it with SCAN_DEAF. */
 #define _GNU_SOURCE
-#define TG_AUDIENCE_MIN_HOP_MS 20       /* the host's radio is a few ms away, not a hundred */
+#define AUD_MIN_HOP_MS 20               /* the host's radio is a few ms away, not a hundred */
 #include "../view/audience.c"
 #include <assert.h>
 #include <ftw.h>

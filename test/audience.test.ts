@@ -3,7 +3,7 @@
 // pick, stop, a radio that gives nothing) against a pretended radio. Run: pnpm test (or tsx --test mods/analog/test/audience.test.ts)
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { rmSync } from "node:fs";
+import { readFileSync, rmSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { linuxC } from "../../../host/testing.ts";
@@ -30,4 +30,14 @@ after(() => rmSync(BIN, { recursive: true, force: true }));
 test("tiles, scale, mosaic, status, ring, hops, stale tiles, cast mosaic, pick, stop, a deaf radio", () => {
   const r = spawnSync(join(BIN, "audience_test"), { encoding: "utf8", timeout: 120_000 });
   assert.equal(r.status, 0, `the C test failed:\n${r.stdout ?? ""}${r.stderr ?? ""}`);
+});
+
+test("audience.c takes the contract's values from the generated header, with no defaults of its own", () => {
+  const src = readFileSync(join(DIR, "../view/audience.c"), "utf8");
+  const gen = readFileSync(join(DIR, "../gen/tg_analog_contract.h"), "utf8");
+  assert.doesNotMatch(src, /#\s*(?:ifndef|define)\s+TG_AUDIENCE_/, "a default that can differ from contract.json");
+  const used = new Set(src.match(/\bTG_AUDIENCE_[A-Z_]+/g));
+  for (const name of ["SOCKET", "STATUS", "MIN_HOP_MS", "DWELL_MS", "DWELL_SMOOTH_MS", "MOSAIC_FPS"])
+    assert.ok(used.has(`TG_AUDIENCE_${name}`), `audience.c does not use TG_AUDIENCE_${name}`);
+  for (const name of used) assert.match(gen, new RegExp(`#define ${name} `), `${name} is not generated`);
 });

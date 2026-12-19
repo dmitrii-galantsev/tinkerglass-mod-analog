@@ -44,24 +44,13 @@
 #define MFD_CLOEXEC 0x0001u
 #endif
 
-/* contract.json "audience"; these defaults are its values until the generated header has them */
-#ifndef TG_AUDIENCE_SOCKET
-#define TG_AUDIENCE_SOCKET "audience.sock"
-#endif
-#ifndef TG_AUDIENCE_STATUS
-#define TG_AUDIENCE_STATUS "audience.status"
-#endif
-#ifndef TG_AUDIENCE_MIN_HOP_MS
-#define TG_AUDIENCE_MIN_HOP_MS 100
-#endif
-#ifndef TG_AUDIENCE_DWELL_MS
-#define TG_AUDIENCE_DWELL_MS 60
-#endif
-#ifndef TG_AUDIENCE_DWELL_SMOOTH_MS
-#define TG_AUDIENCE_DWELL_SMOOTH_MS 120
-#endif
-#ifndef TG_AUDIENCE_MOSAIC_FPS
-#define TG_AUDIENCE_MOSAIC_FPS 5
+/* The values are contract.json's "audience" (gen/tg_analog_contract.h); audtile.h's copies of the shared ones are checked here. */
+_Static_assert(AUD_MAGIC == TG_AUDIENCE_MAGIC && AUD_VERSION == TG_AUDIENCE_VERSION, "audtile.h: magic and version");
+_Static_assert(AUD_TILES_MAX == TG_AUDIENCE_TILES_MAX && AUD_CLIENTS_MAX == TG_AUDIENCE_CLIENTS_MAX, "audtile.h: tiles and clients");
+_Static_assert(AUD_W == TG_AUDIENCE_WIDTH && AUD_H == TG_AUDIENCE_HEIGHT, "audtile.h: tile size");
+
+#ifndef AUD_MIN_HOP_MS                  /* the host test's pretended radio is a few ms away */
+#define AUD_MIN_HOP_MS TG_AUDIENCE_MIN_HOP_MS
 #endif
 
 #define PRIO_WORK     36                /* view.c's decoder and scaler: under the radio's reader, over DJI's threads */
@@ -283,7 +272,7 @@ static visit_t visit(const aud_tile_t *t, int gain, int want, uint32_t dwell_ms,
     fm_cvbs_init(&D, RADIO_RATE, H.colour);
     D.no_weak = 1;
     const int need_reopen = H.last_mhz == t->mhz && H.last_gain != gain;
-    const int64_t wait = aud_hop_wait_ms(H.last_tune_ms, mono_ms(), TG_AUDIENCE_MIN_HOP_MS);
+    const int64_t wait = aud_hop_wait_ms(H.last_tune_ms, mono_ms(), AUD_MIN_HOP_MS);
     if (wait > 0) usleep((useconds_t)wait * 1000);
     const int64_t tuned = mono_ms();
     H.last_tune_ms = tuned;
