@@ -49,7 +49,7 @@ through core.display's lease, which keeps it from the UI only while the UI shows
 | Antennas | four of the goggles' six at a time, combined; the left and the right one each from the fold-out or the headband |
 | No signal | the noise stays visible, always: a pilot may still see something in it. DJI's message box names the channel |
 | Interference | lines torn by short bursts (Wi-Fi) are replaced by the previous field's, for two fields at most |
-| Recording | the Record button and the shortcut bar, with the goggles' own recorder: every field, 59.94 fps with NTSC and 50 with PAL (29.97 and 25 where DJI's capture is not the one we know), the goggles' UI is in it. The file lasts as long as the flight: the recorder's frame rate is set to the camera's for each recording and given back after, and the frame times of a finished recording are made even. Back pushed twice over the picture starts or stops one. With `auto_rec` (off by default) it starts at sync lock and stops after 5 s without it |
+| Recording | the Record button and the shortcut bar, with the goggles' own recorder: every field, 59.94 fps with NTSC and 50 with PAL (29.97 and 25 where DJI's capture is not the one we know), the goggles' UI is in it. The file lasts as long as the flight: the recorder's frame rate is set to the camera's for each recording and given back after, and the frame times of a finished recording are made even. Back pushed twice over the picture starts or stops one. With `auto_rec` (on by default) it starts at sync lock and stops after 5 s without it |
 | Album | the picture pauses while a video plays and comes back by itself |
 | Flying O4 | ANALOG, a search and a new channel are refused while a connected O4 aircraft is armed, and for 10 s after its link is lost |
 | Sleep | no screensaver and no sleep while analog is on, with a signal or without: switch the goggles off after flying |
@@ -68,7 +68,8 @@ row per group: **Picture tuning** (`picture_tuning` first, then the six controls
 icons), **Reception HUD** (`hud_side`, `hud_vpos`, `hud_size`, its row showing the side),
 **Signal filters** (`click_filter`, `channel_filter`, `steady_black`, `weak_picture`,
 `sync_flywheel`, `hold_lost_lines`, `temporal_filter`, `search_on_open`, `cp_offload`, its row
-showing how many are active), then `bandwidth`, `antennas` and `picture_shape`. Switched Off,
+showing how many are active); `auto_rec`, `bandwidth`, `antennas` and `picture_shape` stay on
+the mod's own page. Switched Off,
 the six picture controls are hidden (a muted hint says so) and the picture is the stock one,
 bit for bit, whatever they hold; they keep their values for the next time it is On. With `film`
 On, `contrast`, `brightness` and `gamma` are hidden too and keep their values for `film=Off`.
@@ -81,6 +82,7 @@ On, `contrast`, `brightness` and `gamma` are hidden too and keep their values fo
 | `brightness` | 0% | Shift levels by up to a quarter of the black-to-white range (−100% to +100%). |
 | `gamma` | 100% | Darken midtones below 100% or lift them above it (50–200%). |
 | `film` | Off | `Soft` or `Strong` applies a film-like S curve and hue-preserving chroma roll-off. It replaces `contrast`, `brightness` and `gamma`, whose rows are hidden while it is On and whose values return at `Off`. `saturation` and `picture_calm` still apply. `Off` is the picture as before, bit for bit. Applies at once. |
+| `auto_rec` | on | `On`: starts a recording when the picture locks (`link` and `video`) and stops it after 5 s without lock, or when analog ends. A recording started by hand is never stopped by itself; stopped by hand (Back twice or a press), it stays stopped until the signal has been gone. `Off`: only by hand. Back pushed twice over the picture starts or stops a recording; another mod may ask through `rec-toggle` in the mod's data directory (`on`, `off`, or empty to toggle). |
 | `bandwidth` | 20 MHz | 20 MHz has less grain and stronger colour on a weak link; 10 MHz leaves the radio more spare time. The picture starts again within a second when it changes. |
 | `antennas` | All four | All four antennas combined on the goggles, the best two, or the best one alone. The picture starts again within a second when it changes. |
 | `picture_shape` | 4:3 | `16:9` fills the whole panel (1920x1080), for a camera that sends 16:9: in an analog signal it looks squeezed in 4:3 (1440x1080). `Native 2x` centres 1280x960 with doubled pixels across and exact 2x NTSC height (4:3 on PAL), keeping the OSD crisp. The signal does not say which it is. The picture starts again a second or two after it changes. |

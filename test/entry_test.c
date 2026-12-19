@@ -390,6 +390,12 @@ int main(void)
     auto_step(1, locked, 0, REC_ASK_STOP); run_queued();
     CHECK(rec.state == IDLE, "asked again: stays stopped");
     auto_step(0, NULL, 1, 0);
+    rec.state = IDLE;
+    auto_step(1, locked, 1, REC_ASK_OTHER); run_queued();
+    CHECK(rec.state == RECORDING, "toggle: starts when idle");
+    auto_step(1, locked, 1, REC_ASK_OTHER); run_queued();
+    CHECK(rec.state == IDLE, "toggle: stops when recording");
+    auto_step(0, NULL, 1, 0);
     auto_step(1, locked, 1, REC_ASK_STOP); run_queued();
     posted = -1; auto_step(1, locked, 1, 0);
     CHECK(posted == -1 && rec.state == IDLE, "asked to stop with auto_rec on: nothing starts by itself on this signal");
@@ -421,6 +427,31 @@ int main(void)
     R.get = NULL; R.instance = NULL;
     H = was_host;
 
+    /* ---- the request file in the mod's data directory ---- */
+    {
+        char root[] = "/tmp/tg-req-XXXXXX", req[192], taken[200];
+        CHECK(mkdtemp(root) != NULL, "a data directory");
+        snprintf(req, sizeof req, "%s/rec-toggle", root);
+        snprintf(taken, sizeof taken, "%s.taken", req);
+        snprintf(g_rec_toggle, sizeof g_rec_toggle, "%s", req);
+        CHECK(rec_request() == REC_ASK_NONE, "no request file: nothing");
+        FILE *rq = fopen(req, "w"); if (rq) { fputs("on", rq); fclose(rq); }
+        CHECK(rec_request() == REC_ASK_START, "on: start");
+        CHECK(access(req, F_OK) != 0 && access(taken, F_OK) != 0, "and taken once");
+        rq = fopen(req, "w"); if (rq) { fputs("off", rq); fclose(rq); }
+        CHECK(rec_request() == REC_ASK_STOP, "off: stop");
+        rq = fopen(req, "w"); if (rq) fclose(rq);
+        CHECK(rec_request() == REC_ASK_OTHER, "an empty file, as Back twice writes: toggle");
+        rq = fopen(req, "w"); if (rq) { fputs("maybe", rq); fclose(rq); }
+        CHECK(rec_request() == REC_ASK_OTHER, "anything else: toggle");
+        rq = fopen(taken, "w"); if (rq) { fputs("on", rq); fclose(rq); }     /* left by a crash before it was read */
+        rq = fopen(req, "w"); if (rq) { fputs("off", rq); fclose(rq); }
+        CHECK(rec_request() == REC_ASK_STOP, "a stale taken file does not answer the next request");
+        CHECK(access(taken, F_OK) != 0, "and is removed");
+        char cmd[220]; snprintf(cmd, sizeof cmd, "rm -rf %s", root);
+        CHECK(system(cmd) == 0, "cleaned up");
+    }
+
     /* ---- the record button ---- */
     CHECK(record_wanted(BY_QUICK_BAR, 0, 0) == 1 && record_wanted(BY_QUICK_BAR, 0, 1) == 0, "a press starts, the next one stops");
     CHECK(record_wanted(BY_RC, 0, 0) == 1, "the remote's button too");
@@ -433,31 +464,31 @@ int main(void)
         H = &(tg_host){ .log = count_log };
         R.instance = &rm; R.state = fake_rec_state; R.get = fake_rec_get; R.start = fake_rec_start; R.stop = fake_rec_stop;
         M.get = fake_stream_get; M.set = fake_stream_set; source_start(&ms);
-        record_step(1, NULL);
+        record_step(1, NULL, 0, 0);
         CHECK(record_press(BY_QUICK_BAR, 0) && !rec_starts, "an early press cannot start on wireless");
         ms = &stream;
-        record_step(0, NULL);
+        record_step(0, NULL, 0, 0);
         CHECK(!stream.reads && !stream.writes, "no media service yet, then digital: leave it alone");
         fake_analog = 0;
         record_input_begin();
         CHECK(!record_press(BY_RC, 0), "a digital press goes to DJI");
         fake_analog = 1;
-        record_step(1, NULL);
+        record_step(1, NULL, 0, 0);
         CHECK(!stream.writes, "hold wireless while the digital press is in flight");
         rec_state = RECORDING;
         record_input_end();
-        record_step(1, NULL);
+        record_step(1, NULL, 0, 0);
         CHECK(!stream.writes, "leave an O4 recording alone");
         rec_state = IDLE;
         F_SET(F.pending, now_ns(CLOCK_MONOTONIC));
-        record_step(1, NULL);
+        record_step(1, NULL, 0, 0);
         CHECK(!stream.writes, "a pending start keeps its source");
         F_SET(F.pending, 0);
-        record_step(1, NULL);
+        record_step(1, NULL, 0, 0);
         CHECK(M.ready && stream.type == 1 && stream.writes == 1 && stream.reads >= 2, "select write-back and read it back");
         CHECK(record_press(BY_QUICK_BAR, 0) && rec_starts == 1, "a press reaches the recorder once the panel is ready");
         const int reads = stream.reads;
-        record_step(1, NULL);
+        record_step(1, NULL, 0, 0);
         CHECK(stream.reads == reads && stream.writes == 1, "no polling once set");
         fake_analog = 0;   /* stock_ui_set publishes digital before record_step */
         CHECK(record_press(BY_QUICK_BAR, 0) && record_press(BY_RC, 0) && rec_starts == 1, "no O4 start before restoration");
@@ -468,40 +499,40 @@ int main(void)
         CHECK(stream.type == 1 && stream.writes == 1, "do not switch under an admitted press");
         F_SET(F.pending, now_ns(CLOCK_MONOTONIC));
         pthread_mutex_unlock(&g_rate);
-        record_step(0, NULL);
+        record_step(0, NULL, 0, 0);
         CHECK(!M.ready && stream.type == 1 && stream.writes == 1, "wait for the admitted start to reach DJI");
         rec_state = RECORDING;
         CHECK(!record_press(BY_QUICK_BAR, 0) && !record_press(BY_RC, 0), "stops still reach DJI");
         CHECK(record_press(BY_MOTOR_UP, 0), "a motor start is never a stop");
-        for (rec_state = STARTING; rec_state <= STOPPING; rec_state++) record_step(0, NULL);
+        for (rec_state = STARTING; rec_state <= STOPPING; rec_state++) record_step(0, NULL, 0, 0);
         CHECK(!M.ready && stream.type == 1 && stream.writes == 1, "wait for the recording to finish before restoring");
         rec_state = IDLE;
         stream.reject = 1;
-        record_step(0, NULL);
+        record_step(0, NULL, 0, 0);
         CHECK(stream.type == 1 && stream.writes == 2, "restore failed");
         CHECK(record_press(BY_QUICK_BAR, 0) && record_press(BY_RC, 0), "O4 starts wait for a successful retry");
         stream.reject = 0;
-        record_step(0, NULL);
+        record_step(0, NULL, 0, 0);
         CHECK(stream.type == 0 && stream.writes == 3, "restore retried when idle");
         CHECK(!record_press(BY_QUICK_BAR, 0) && !record_press(BY_RC, 0), "confirmed wireless: DJI handles both controls");
         fake_analog = 1;
 
         stream.writes = 0;
         stream.type = 1;
-        record_step(1, NULL);
+        record_step(1, NULL, 0, 0);
         CHECK(M.ready, "already on write-back: ready to record");
-        record_step(0, NULL);
+        record_step(0, NULL, 0, 0);
         stream.type = 2;
-        record_step(1, NULL); record_step(0, NULL);
+        record_step(1, NULL, 0, 0); record_step(0, NULL, 0, 0);
         CHECK(!stream.writes, "leave pre-existing write-back and unknown sources alone");
         stream.type = 0;
         stream.reject = 1;
-        record_step(1, NULL);
+        record_step(1, NULL, 0, 0);
         CHECK(!M.ready && stream.type == 0 && stream.writes == 1, "the source did not change");
         stream.reject = 0; stream.unacknowledged = 1;
-        record_step(1, NULL);
+        record_step(1, NULL, 0, 0);
         CHECK(M.ready && stream.type == 1 && stream.writes == 2, "retry succeeds even when notification fails");
-        record_step(0, NULL);
+        record_step(0, NULL, 0, 0);
         CHECK(stream.type == 0 && stream.writes == 3, "restore after an unacknowledged change");
         F_SET(F.pending, now_ns(CLOCK_MONOTONIC) - (TG_RECORD_SETTLE_MS + 1) * 1000000LL);
         R.state = fake_stale_stop;
@@ -516,11 +547,11 @@ int main(void)
         CHECK(!M.instance, "no recorder instance symbol: leave the source to DJI");
         for (int i = 0; i < 2; i++) {
             fake_analog = 1;
-            record_step(1, NULL);
+            record_step(1, NULL, 0, 0);
             CHECK(record_press(BY_RC, 0) && rec_state == RECORDING, "getInstance alone still permits a start");
             CHECK(record_press(BY_RC, 0) && rec_state == IDLE, "getInstance alone still permits a stop");
             fake_analog = 0;
-            record_step(0, NULL);
+            record_step(0, NULL, 0, 0);
         }
         CHECK(stream.writes == 3 && !F_GET(F.pending), "neither session changed the source or left a pending start");
         fake_analog = 1;
