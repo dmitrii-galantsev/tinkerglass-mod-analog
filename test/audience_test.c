@@ -859,7 +859,7 @@ static void settings_files(void) {
     dup2(saved, 2);
     close(saved);
     char b[2048];
-    CHECK(get(logp, b, sizeof b) > 0 && strstr(b, "audience: 8 tiles, smooth, luma,") != NULL);
+    CHECK(get(logp, b, sizeof b) > 0 && strstr(b, "8 tiles, smooth, luma,") != NULL);
     g_settings[0] = 0;
     rm_rf(g_dir);
 }

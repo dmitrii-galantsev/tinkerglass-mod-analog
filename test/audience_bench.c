@@ -69,6 +69,7 @@ static long g_visits[8][1000];                             /* per tile (Raceband
 
 int radio_open(void) { return 0; }
 void radio_close(void) { g_streaming = 0; }
+void radio_close_tuned(void) { g_streaming = 0; }
 void radio_gain(int db) { (void)db; }
 void radio_gain_again(int db) { (void)db; }
 int radio_tune(int mhz) {
