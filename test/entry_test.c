@@ -526,10 +526,41 @@ int main(void)
         record_step(0, NULL, 0, 0);
         CHECK(stream.type == 1 && stream.writes == 2, "restore failed");
         CHECK(record_press(BY_QUICK_BAR, 0) && record_press(BY_RC, 0), "O4 starts wait for a successful retry");
+        CHECK(F_GET(M.deferred), "a press held back for the restore is remembered");
         stream.reject = 0;
+        queued = NULL;
+        const int held_starts = rec_starts;
         record_step(0, NULL, 0, 0);
         CHECK(stream.type == 0 && stream.writes == 3, "restore retried when idle");
+        run_queued();
+        CHECK(rec_starts == held_starts + 1 && !F_GET(M.deferred), "the held press starts once the restore is confirmed");
         CHECK(!record_press(BY_QUICK_BAR, 0) && !record_press(BY_RC, 0), "confirmed wireless: DJI handles both controls");
+        record_step(0, NULL, 0, 0); run_queued();
+        CHECK(rec_starts == held_starts + 1, "and it starts once");
+        fake_analog = 1;
+
+        /* a restore that cannot be confirmed is given up: the press is not held for ever, and not replayed */
+        stream.reject = 0;
+        record_step(1, NULL, 0, 0);
+        CHECK(M.ready && stream.type == 1, "panel again");
+        fake_analog = 0;
+        stream.reject = 1;
+        record_step(0, NULL, 0, 0);
+        CHECK(F_GET(M.restore) && M.since, "restore failing: the first failure is noted");
+        const int writes = stream.writes;
+        record_step(0, NULL, 0, 0);
+        CHECK(stream.writes == writes + 1, "tried again at the next round, no pause");
+        CHECK(record_press(BY_RC, 0) && F_GET(M.deferred), "held for the restore while it is tried");
+        g_warned = 0; queued = NULL;
+        M.since -= (RESTORE_GIVEUP_MS + 1) * 1000000LL;
+        record_step(0, NULL, 0, 0); run_queued();
+        CHECK(!F_GET(M.restore) && !M.since && g_warned == 1, "given up after the limit, logged once");
+        CHECK(!F_GET(M.deferred) && rec_starts == held_starts + 1, "the held press is dropped, not replayed on a source that was not restored");
+        stream.writes = 0;
+        record_step(0, NULL, 0, 0);
+        CHECK(!stream.writes && g_warned == 1, "no more tries and no more logs");
+        CHECK(!record_press(BY_QUICK_BAR, 0) && !record_press(BY_RC, 0), "a pilot's Record press reaches DJI again");
+        stream.reject = 0;
         fake_analog = 1;
 
         stream.writes = 0;
