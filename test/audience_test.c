@@ -1,0 +1,574 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+/* view/audience.c and audtile.h on the host. The pure parts first: the tile set, the scale to 320x240, the mosaic's
+ * rectangles, the status text, the control lines and the ring a reader never sees torn. Then the whole child with a
+ * pretended radio that carries a flat NTSC picture of a different brightness on each live channel: every tile shows
+ * its own channel's picture, a channel that goes away is marked stale with its last picture, the mosaic on cast.sock
+ * has each tile in its rectangle, `pick` appends the channel's set-mode line and ends the child, and a radio that
+ * gives nothing ends it with SCAN_DEAF. */
+#define _GNU_SOURCE
+#define TG_AUDIENCE_MIN_HOP_MS 20       /* the host's radio is a few ms away, not a hundred */
+#include "../view/audience.c"
+#include <assert.h>
+#include <ftw.h>
+#include <math.h>
+#include <sys/wait.h>
+
+static int fails;
+#define CHECK(c) do { if (!(c)) { printf("FAIL %s:%d %s\n", __func__, __LINE__, #c); fails++; } } while (0)
+
+/* ---- the pretended radio ---- */
+#define FS 15360000.0
+static const double PL = FS / 15734.2657;
+static const double US = FS / 1e6;
+static _Atomic int g_mhz, g_streaming, g_mute, g_tunes, g_starts;
+static double g_n0, g_phase;
+static long g_fed;
+static uint64_t g_rs = 88172645463325252ull;
+static _Atomic int g_bright[1000];      /* per MHz - 5000: picture brightness in 1/100 of the range; 0: nothing there */
+static int g_noise_peak = 80;
+
+static double urand(void) { g_rs ^= g_rs << 13; g_rs ^= g_rs >> 7; g_rs ^= g_rs << 17; return (double)(g_rs >> 11) / 9007199254740992.0; }
+
+/* sync_test.c's NTSC: frequency in radians a sample, blanking -0.65, sync 0.45 below, white 1.1 above blanking */
+static double video(double n, double b) {
+    const double t = (n - g_n0) / PL;
+    const long hl = (long)floor(2 * t);
+    const long j = ((hl % 1050) + 1050) % 1050, fj = j % 525;
+    const double x = (2 * t - (double)hl) * PL / 2 / US;
+    const int eq = fj < 6 || (fj >= 12 && fj < 18), broad = fj >= 6 && fj < 12, start = j % 2 == 0, normal = fj >= 18;
+    if ((eq && x < 2.3) || (broad && x < 27.1) || (normal && start && x < 4.7)) return -0.65 - 0.45;
+    const double lx = start ? x : x + PL / 2 / US;
+    if (normal && fj >= 42 && lx > 10.9 && lx < 62.0) return -0.65 + 1.1 * b;
+    return -0.65;
+}
+
+int radio_open(void) { return 0; }
+void radio_close(void) { g_streaming = 0; }
+void radio_gain(int db) { (void)db; }
+void radio_gain_again(int db) { (void)db; }
+int radio_tune(int mhz) { usleep(5000); g_mhz = mhz; g_tunes++; return 0; }
+int radio_start(int antennas, uint32_t flags) {
+    (void)antennas; (void)flags;
+    g_streaming = !g_mute;
+    /* the same stream of a channel on every visit (so a tile's picture is the same each time it is made), a line phase of
+     * its own: nobody's transmitter is in step with the goggles */
+    g_fed = 0;
+    g_phase = 0;
+    g_rs = 88172645463325252ull ^ ((uint64_t)g_mhz * 2654435761u);
+    g_n0 = 1000.0 + (g_mhz % 97) * 977.3;
+    g_starts++;
+    return 0;
+}
+void radio_stop(void) { g_streaming = 0; }
+void radio_done(void) {}
+radio_frame_t *radio_next(int ms) {
+    static radio_frame_t f;
+    if (!g_streaming) { usleep((useconds_t)ms * 1000); return NULL; }
+    const int n = 8176, b100 = g_bright[g_mhz - 5000];
+    memset(&f, 0, sizeof f);
+    f.gain = RADIO_GAIN_NONE;
+    f.u.h.n = (uint16_t)n;
+    f.u.h.peak = (uint16_t)(b100 ? 450 : g_noise_peak);
+    uint8_t *ph = f.u.bytes + sizeof f.u.h;
+    for (int i = 0; i < n; i++) {
+        const double at = (double)(g_fed + i);
+        g_phase += (b100 ? video(at, b100 / 100.0) : 0) + 0.08 * (urand() + urand() + urand() - 1.5);
+        ph[i] = b100 ? (uint8_t)((long)lrint(g_phase * 256 / (2 * M_PI)) & 255) : (uint8_t)(urand() * 256);
+    }
+    g_fed += n;
+    return &f;
+}
+void radio_stats(radio_stats_t *s) { memset(s, 0, sizeof *s); }
+uint64_t now_us(void) { return cast_now_us(); }
+
+/* ---- helpers ---- */
+static int rm_one(const char *p, const struct stat *st, int type, struct FTW *w) { (void)st; (void)type; (void)w; return remove(p); }
+static void rm_rf(const char *dir) { nftw(dir, rm_one, 8, FTW_DEPTH | FTW_PHYS); }
+
+static void put(const char *path, const char *text) {
+    FILE *f = fopen(path, "w");
+    assert(f);
+    fputs(text, f);
+    fclose(f);
+}
+
+static int get(const char *path, char *b, size_t n) {
+    FILE *f = fopen(path, "r");
+    if (!f) return -1;
+    const size_t k = fread(b, 1, n - 1, f);
+    fclose(f);
+    b[k] = 0;
+    return (int)k;
+}
+
+static double mean(const uint8_t *p, int stride, int x0, int y0, int w, int h) {
+    double s = 0;
+    for (int y = y0; y < y0 + h; y++) for (int x = x0; x < x0 + w; x++) s += p[y * stride + x];
+    return s / (w * h);
+}
+
+/* ---- tile set ---- */
+static const char *SCAN =
+    "# band ch freq_mhz nf_hex rms est_dbm hit\n"
+    "A 1 5865 0x0a10 40.00 -70 0\n"
+    "R 1 5658 0x0a10 800.00 -48 1\n"          /* a hit */
+    "R 5 5806 0x0a10 400.00 -55 1\n"          /* a hit, also remembered below */
+    "F 4 5800 0x0a10 90.00 -61 1\n"           /* a hit */
+    "F 8 5880 0x0a10 100.00 -60 1\n"
+    "R 7 5880 0x0a10 100.00 -60 1\n"          /* the same frequency as F8: once */
+    "L 1 5333 0x0a10 100.00 -50 1\n"          /* below the radio's range: never */
+    "X 1 4990 0x0a10 100.00 -50 1\n"
+    "B 1 5733 0x0a10 20.00 -80 0\n";
+
+static void tile_set(void) {
+    aud_tile_t t[AUD_TILES_MAX];
+    int n = aud_tiles_build(AUD_SRC_DETECTED, SCAN, -1, 0, t);
+    CHECK(n == 4);                                      /* R1, R5, F4, F8/R7 */
+    for (int i = 1; i < n; i++) CHECK(t[i - 1].mhz < t[i].mhz);
+    CHECK(t[0].mhz == 5658 && t[0].band == 'R' && t[0].ch == 1);
+    for (int i = 0; i < n; i++) CHECK(analog_tunable(analog_band_index(t[i].band), t[i].ch - 1));
+    int fs = 0;
+    for (int i = 0; i < n; i++) fs += t[i].mhz == 5880;
+    CHECK(fs == 1);
+
+    /* the remembered channel joins, once, under its own name */
+    n = aud_tiles_build(AUD_SRC_DETECTED, SCAN, analog_band_index('R'), 4, t);
+    CHECK(n == 4);
+    n = aud_tiles_build(AUD_SRC_DETECTED, SCAN, analog_band_index('A'), 7, t);   /* A8 5725 */
+    CHECK(n == 5);
+    int a8 = 0;
+    for (int i = 0; i < n; i++) a8 += t[i].mhz == 5725 && t[i].band == 'A' && t[i].ch == 8;
+    CHECK(a8 == 1);
+
+    /* an empty or hitless search: Raceband */
+    n = aud_tiles_build(AUD_SRC_DETECTED, "", -1, 0, t);
+    CHECK(n == 8 && t[0].band == 'R' && t[0].mhz == 5658 && t[7].mhz == 5917);
+    n = aud_tiles_build(AUD_SRC_DETECTED, "R 1 5658 0x0a10 800.00 -48 0\n", analog_band_index('A'), 0, t);
+    CHECK(n == 8 && t[0].band == 'R');
+    n = aud_tiles_build(AUD_SRC_DETECTED, NULL, -1, 0, t);
+    CHECK(n == 8);
+
+    /* never more than eight, the weakest cut, the remembered one kept */
+    char many[4096] = "";
+    int off = 0;
+    for (int c = 0; c < 8; c++) off += snprintf(many + off, sizeof many - (size_t)off, "A %d %d 0x0 10.00 %d 1\n", c + 1, ANALOG_MHZ[0][c], -50 - c);
+    for (int c = 0; c < 8; c++) off += snprintf(many + off, sizeof many - (size_t)off, "R %d %d 0x0 10.00 %d 1\n", c + 1, ANALOG_MHZ[4][c], -60 - c);
+    n = aud_tiles_build(AUD_SRC_DETECTED, many, analog_band_index('R'), 7, t);   /* R8 is the weakest hit of all */
+    CHECK(n == 8);
+    int r8 = 0;
+    for (int i = 0; i < n; i++) { r8 += t[i].mhz == 5917; CHECK(i == 0 || t[i - 1].mhz < t[i].mhz); }
+    CHECK(r8 == 1);
+
+    /* a band: its tunable channels, all of them */
+    n = aud_tiles_build(AUD_SRC_BOSCAM_B, SCAN, -1, 0, t);
+    CHECK(n == 8 && t[0].band == 'B' && t[0].mhz == 5733 && t[7].mhz == 5866);
+    n = aud_tiles_build(AUD_SRC_RACEBAND, "", -1, 0, t);
+    CHECK(n == 8 && t[4].mhz == 5806);
+    CHECK(aud_source_parse("Fatshark") == AUD_SRC_FATSHARK && aud_source_parse("Boscam E") == AUD_SRC_BOSCAM_E && aud_source_parse("x") == AUD_SRC_DETECTED);
+    n = aud_tiles_build(AUD_SRC_FATSHARK, "", -1, 0, t);
+    CHECK(n == 8 && t[0].band == 'F' && t[0].mhz == 5740);
+
+    aud_conf_t c;
+    aud_conf_parse("mode=1\nband=R\nchannel=4\naudience_channels=Boscam A\naudience_dwell=Smooth\naudience_colour=0\n", &c);
+    CHECK(c.src == AUD_SRC_BOSCAM_A && c.smooth && !c.colour && c.rem_band == analog_band_index('R') && c.rem_ch0 == 4);
+    aud_conf_parse("band=R\nchannel=4\n", &c);          /* analog was never on: nothing remembered */
+    CHECK(c.src == AUD_SRC_DETECTED && !c.smooth && c.colour && c.rem_band == -1);
+}
+
+/* ---- scale ---- */
+static void scale(void) {
+    static uint8_t y[288][640], cb[288][320], cr[288][320], out[AUD_TILE_BYTES];
+    /* NTSC: luma = 2 * line + (x even ? 0 : 1) -> each row averages its two pixels, one line each */
+    for (int l = 0; l < 240; l++) {
+        for (int x = 0; x < 640; x++) y[l][x] = (uint8_t)(l + (x & 1) * 2);
+        memset(cb[l], 100 + l / 4, 320);
+        memset(cr[l], 200 - l / 4, 320);
+    }
+    aud_scale_nv12(&y[0][0], &cb[0][0], &cr[0][0], 240, out);
+    int bad = 0;
+    for (int r = 0; r < 240; r++) for (int x = 0; x < 320; x++) bad += out[r * 320 + x] != r + 1;
+    CHECK(bad == 0);
+    const uint8_t *uv = out + 320 * 240;
+    /* chroma rows average two lines: (100 + (2r)/4 + 100 + (2r+1)/4) / 2 */
+    bad = 0;
+    for (int r = 0; r < 120; r++) for (int x = 0; x < 160; x++) {
+        const int e = (100 + (2 * r) / 4 + 100 + (2 * r + 1) / 4 + 1) / 2, f = (200 - (2 * r) / 4 + 200 - (2 * r + 1) / 4 + 1) / 2;
+        bad += uv[r * 320 + 2 * x] != e || uv[r * 320 + 2 * x + 1] != f;
+    }
+    CHECK(bad == 0);
+
+    /* PAL: 288 lines to 240 rows, six lines to five: a ramp of the line number comes out as the mean of its lines */
+    for (int l = 0; l < 288; l++) { memset(y[l], l * 255 / 287, 640); memset(cb[l], 128, 320); memset(cr[l], 128, 320); }
+    aud_scale_nv12(&y[0][0], &cb[0][0], &cr[0][0], 288, out);
+    double worst = 0;
+    for (int r = 0; r < 240; r++) {
+        double s = 0, lo = r * 1.2, hi = (r + 1) * 1.2;
+        for (int k = (int)lo; k < 288 && k < hi; k++) s += (k + 1 > hi ? hi : k + 1) > lo ? ((k + 1 < hi ? k + 1 : hi) - (k > lo ? k : lo)) * (k * 255 / 287) : 0;
+        const double e = s / 1.2, d = fabs(e - out[r * 320 + 7]);
+        if (d > worst) worst = d;
+    }
+    CHECK(worst <= 1.0);
+    CHECK(out[0] == 0 && out[239 * 320] >= 253);
+    CHECK(out[320 * 240] == 128 && out[320 * 240 + 1] == 128);
+}
+
+/* ---- mosaic ---- */
+static void mosaic_layout(void) {
+    /* contract.md: tiles <= 4: (i % 2) * 320, (i / 2) * 240, 320x240; else (i % 4) * 160, (i / 4) * 240, 160x240 */
+    for (int tiles = 1; tiles <= 8; tiles++)
+        for (int i = 0; i < tiles; i++) {
+            int x, y, w, h;
+            aud_rect(tiles, i, &x, &y, &w, &h);
+            if (tiles <= 4) CHECK(x == (i % 2) * 320 && y == (i / 2) * 240 && w == 320 && h == 240);
+            else CHECK(x == (i % 4) * 160 && y == (i / 4) * 240 && w == 160 && h == 240);
+            CHECK(x + w <= 640 && y + h <= 480);
+        }
+    static uint8_t fy[AUD_FIELD_W * AUD_FIELD_H], fcb[320 * AUD_FIELD_H], fcr[320 * AUD_FIELD_H], px[AUD_TILE_BYTES];
+    for (int tiles = 4; tiles <= 8; tiles += 4) {
+        aud_mosaic_clear(fy, fcb, fcr);
+        for (int i = 0; i < tiles; i++) {
+            memset(px, 40 + 20 * i, AUD_W * AUD_H);
+            memset(px + AUD_W * AUD_H, 60 + 10 * i, AUD_W * AUD_H / 2);
+            aud_mosaic_place(fy, fcb, fcr, tiles, i, px);
+        }
+        int wrong = 0;
+        for (int row = 0; row < 480; row++) for (int col = 0; col < 640; col++) {      /* the 640x480 frame the viewer sees */
+            int slot = -1;
+            for (int i = 0; i < tiles && slot < 0; i++) {
+                int x, y, w, h;
+                aud_rect(tiles, i, &x, &y, &w, &h);
+                if (col >= x && col < x + w && row >= y && row < y + h) slot = i;
+            }
+            wrong += slot < 0 || fy[(row / 2) * AUD_FIELD_W + col] != 40 + 20 * slot || fcb[(row / 2) * 320 + col / 2] != 60 + 10 * slot;
+        }
+        CHECK(wrong == 0);
+        aud_mosaic_frame(fy, fcb, fcr, tiles, 1);
+        int x, y, w, h;
+        aud_field_rect(tiles, 1, &x, &y, &w, &h);
+        CHECK(fy[y * AUD_FIELD_W + x + 1] == 235 && fy[(y + h - 1) * AUD_FIELD_W + x + w / 2] == 235 && fy[(y + h / 2) * AUD_FIELD_W + x + w - 2] == 235);
+        CHECK(fy[(y + h / 2) * AUD_FIELD_W + x + w / 2] == 60);             /* inside: the tile */
+        CHECK(fy[(y + h / 2) * AUD_FIELD_W + x + 2] == 60);
+    }
+}
+
+/* ---- status text ---- */
+static void status_text(void) {
+    aud_row_t r[AUD_TILES_MAX] = { { 'R', 1, 5658, AUD_LIVE, 1, -52, 140 }, { 'R', 2, 5695, AUD_NONE, 0, -90, 0 }, { 'F', 4, 5800, AUD_STALE, 2, -61, 2500 } }, p[AUD_TILES_MAX];
+    char text[512];
+    CHECK(aud_status_format(text, sizeof text, 3, 17, 2, 162, r) > 0);
+    CHECK(!strncmp(text, "tiles=3 cycle=17 selected=2 hop_ms=162\n0 R 1 5658 live ntsc -52 140\n1 R 2 5695 none - -90 0\n2 F 4 5800 stale pal -61 2500\n", 100));
+    int tiles, sel, hop;
+    unsigned cycle;
+    CHECK(aud_status_parse(text, &tiles, &cycle, &sel, &hop, p) == 0);
+    CHECK(tiles == 3 && cycle == 17 && sel == 2 && hop == 162);
+    for (int i = 0; i < 3; i++)
+        CHECK(p[i].band == r[i].band && p[i].ch == r[i].ch && p[i].mhz == r[i].mhz && p[i].state == r[i].state && p[i].standard == r[i].standard &&
+              p[i].dbm == r[i].dbm && p[i].age_ms == r[i].age_ms);
+    CHECK(aud_status_format(text, 20, 3, 17, 2, 162, r) < 0);
+    CHECK(aud_status_parse("tiles=2 cycle=1 selected=0 hop_ms=5\n0 R 1 5658 live ntsc -52 140\n", &tiles, &cycle, &sel, &hop, p) < 0);
+}
+
+/* ---- control lines, pick ---- */
+static void controls(void) {
+    int slot = -1;
+    CHECK(aud_ctl_parse("pick 3", 5, &slot) == AUD_CTL_PICK && slot == 3);
+    CHECK(aud_ctl_parse("sel 0", 5, &slot) == AUD_CTL_SEL && slot == 0);
+    CHECK(aud_ctl_parse("stop", 5, &slot) == AUD_CTL_STOP);
+    CHECK(aud_ctl_parse("pick 5", 5, &slot) == AUD_CTL_NONE && aud_ctl_parse("pick -1", 5, &slot) == AUD_CTL_NONE);
+    CHECK(aud_ctl_parse("pick 3x", 5, &slot) == AUD_CTL_NONE && aud_ctl_parse("pick", 5, &slot) == AUD_CTL_NONE && aud_ctl_parse("hello", 5, &slot) == AUD_CTL_NONE);
+
+    char dir[] = "/tmp/tg-aud-XXXXXX", cmd[200], b[256];
+    assert(mkdtemp(dir));
+    snprintf(cmd, sizeof cmd, "%s/analog.cmd", dir);
+    memset(&A, 0, sizeof A);
+    snprintf(A.cmd, sizeof A.cmd, "%s", cmd);
+    aud_tile_t t[AUD_TILES_MAX];
+    A.tiles = aud_tiles_build(AUD_SRC_RACEBAND, "", -1, 0, t);
+    memcpy(A.tile, t, sizeof t);
+    static uint8_t map[AUD_MAP_SIZE];
+    A.map = map;
+    aud_ring_init(map, A.tiles, t);
+    control("sel 3");
+    CHECK(atomic_load(&aud_hdr(map)->selected) == 3);
+    control("sel 9");
+    CHECK(atomic_load(&aud_hdr(map)->selected) == 3);
+    control("nonsense");
+    CHECK(access(cmd, F_OK) != 0 && !atomic_load(&A.end));
+    control("pick 3");
+    get(cmd, b, sizeof b);
+    CHECK(!strcmp(b, "set-mode analog band R ch 4 freq 5769\n") && atomic_load(&A.end));
+    unlink(cmd);
+    atomic_store(&A.end, 0);
+    control("stop");
+    get(cmd, b, sizeof b);
+    CHECK(!strcmp(b, "audience stop\n") && atomic_load(&A.end));
+    rm_rf(dir);
+}
+
+/* ---- the ring ---- */
+static aud_slot_t g_meta_w;
+static uint8_t *g_ring_map;
+static _Atomic int g_ring_stop;
+static void *ring_writer(void *a) {
+    (void)a;
+    static uint8_t px[AUD_TILE_BYTES];
+    for (uint64_t n = 1; !g_ring_stop; n++) {
+        memset(px, (int)(n & 0xff), sizeof px);
+        g_meta_w.pts_us = n;
+        g_meta_w.mhz = (uint16_t)(n & 0xffff);
+        g_meta_w.hop_ms = (uint32_t)(n & 0xffffffffu);
+        aud_ring_write(g_ring_map, 2, &g_meta_w, px);
+        usleep(50);                     /* a tile is written every 100 ms or so; flat out the reader would never get one */
+    }
+    return NULL;
+}
+
+static void ring(void) {
+    static uint8_t map[AUD_MAP_SIZE], px[AUD_TILE_BYTES];
+    aud_tile_t t[AUD_TILES_MAX];
+    const int n = aud_tiles_build(AUD_SRC_RACEBAND, "", -1, 0, t);
+    aud_ring_init(map, n, t);
+    g_ring_map = map;
+    g_meta_w = (aud_slot_t){ .band = 'R', .ch = 3, .state = AUD_LIVE };
+    aud_slot_t m;
+    CHECK(aud_ring_read(map, 2, &m, px) < 0);                       /* never written */
+    CHECK(aud_slot(map, 2)->mhz == 5732 && aud_slot(map, 2)->ch == 3);  /* but named */
+    pthread_t th;
+    pthread_create(&th, NULL, ring_writer, NULL);
+    struct timespec t0;
+    clock_gettime(CLOCK_MONOTONIC, &t0);
+    long ok = 0, rejected = 0, torn = 0;
+    for (;;) {
+        struct timespec t1;
+        clock_gettime(CLOCK_MONOTONIC, &t1);
+        if ((t1.tv_sec - t0.tv_sec) * 1000 + (t1.tv_nsec - t0.tv_nsec) / 1000000 >= 2000) break;
+        if (aud_ring_read(map, 2, &m, px) < 0) { rejected++; continue; }
+        ok++;
+        const uint8_t v = (uint8_t)(m.pts_us & 0xff);
+        int same = m.mhz == (uint16_t)(m.pts_us & 0xffff) && m.hop_ms == (uint32_t)(m.pts_us & 0xffffffffu);
+        for (int i = 0; i < AUD_TILE_BYTES && same; i += 64) same = px[i] == v;
+        same = same && px[AUD_TILE_BYTES - 1] == v;
+        torn += !same;
+        CHECK(m.band == 'R' && m.state == AUD_LIVE && !(atomic_load(&m.seq) & 1) && atomic_load(&m.seq) != 0);
+    }
+    g_ring_stop = 1;
+    pthread_join(th, NULL);
+    printf("ring: %ld whole tiles read, %ld refused while written, %ld torn\n", ok, rejected, torn);
+    CHECK(ok > 100 && torn == 0);
+    g_ring_stop = 0;
+}
+
+/* ---- the child with a pretended radio ---- */
+static char g_dir[120], g_run[200];
+static volatile int g_stop;
+static int g_rc = -1;
+static _Atomic int g_done;
+static void *child(void *a) { (void)a; g_rc = audience_run(g_dir, g_run, &g_stop); g_done = 1; return NULL; }
+static void start_child(pthread_t *th) {
+    g_done = 0;
+    g_rc = -1;
+    pthread_create(th, NULL, child, NULL);
+}
+/* the child must end by itself within 5 s of what should end it; else it is told to, and the check fails */
+static void end_child(pthread_t th) {
+    for (int i = 0; i < 500 && !g_done; i++) usleep(10000);
+    if (!g_done) { printf("FAIL %s: the child did not end\n", __func__); fails++; g_stop = 1; }
+    pthread_join(th, NULL);
+    g_stop = 0;
+}
+
+static int connect_to(const char *path, int *ring) {
+    int s = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0);
+    struct sockaddr_un a = { .sun_family = AF_UNIX };
+    snprintf(a.sun_path, sizeof a.sun_path, "%s", path);
+    for (int i = 0; i < 300 && connect(s, (struct sockaddr *)&a, sizeof a) != 0; i++) usleep(10000);
+    char one;
+    struct iovec iov = { &one, 1 };
+    union { char b[CMSG_SPACE(sizeof(int))]; struct cmsghdr align; } cb;
+    struct msghdr m = { .msg_iov = &iov, .msg_iovlen = 1, .msg_control = cb.b, .msg_controllen = sizeof cb.b };
+    assert(recvmsg(s, &m, 0) == 1);
+    memcpy(ring, CMSG_DATA(CMSG_FIRSTHDR(&m)), sizeof(int));
+    return s;
+}
+
+static int status_until(const char *want_states, aud_row_t *rows, int *tiles, unsigned min_cycle) {
+    char st[300], text[1024];
+    snprintf(st, sizeof st, "%s/%s", g_run, TG_AUDIENCE_STATUS);
+    for (int i = 0; i < 1000; i++, usleep(10000)) {
+        int sel, hop;
+        unsigned cycle;
+        if (get(st, text, sizeof text) <= 0 || aud_status_parse(text, tiles, &cycle, &sel, &hop, rows) != 0 || cycle < min_cycle) continue;
+        int ok = 1;
+        for (int k = 0; k < *tiles; k++) ok &= want_states[k] == 'l' ? rows[k].state == AUD_LIVE : want_states[k] == 's' ? rows[k].state == AUD_STALE : rows[k].state == AUD_NONE;
+        if (ok) return 0;
+    }
+    return -1;
+}
+
+static void end_to_end(void) {
+    snprintf(g_dir, sizeof g_dir, "/tmp/tg-aud-XXXXXX");
+    assert(mkdtemp(g_dir));
+    snprintf(g_run, sizeof g_run, "%s/run", g_dir);
+    assert(mkdir(g_run, 0755) == 0);
+    char p[300];
+    snprintf(p, sizeof p, "%s/analog.conf", g_dir);
+    put(p, "mode=1\nband=R\nchannel=4\naudience_channels=Raceband\n");   /* R5 is the channel that was on */
+    snprintf(p, sizeof p, "%s/audience.sock", g_run);
+
+    /* R1 .. R8: 5658 5695 5732 5769 5806 5843 5880 5917; brightness in 1/100 (the decoder reads a flat picture below
+     * half of the range as noise: the levels of a real picture are higher) */
+    memset((void *)g_bright, 0, sizeof g_bright);
+    g_bright[5658 - 5000] = 50; g_bright[5732 - 5000] = 75; g_bright[5806 - 5000] = 100;
+    g_mute = 0;
+    pthread_t th;
+    start_child(&th);
+
+    int ring;
+    const int s = connect_to(p, &ring);
+    struct stat st;
+    assert(fstat(ring, &st) == 0 && (size_t)st.st_size == AUD_MAP_SIZE);
+    uint8_t *map = mmap(NULL, AUD_MAP_SIZE, PROT_READ, MAP_SHARED, ring, 0);
+    assert(map != MAP_FAILED);
+    const aud_hdr_t *h = (const aud_hdr_t *)map;
+    CHECK(h->magic == AUD_MAGIC && h->version == 1 && h->tiles == 8 && h->width == 320 && h->height == 240 && h->slot_size == 64 + 320 * 240 * 3 / 2);
+    CHECK(atomic_load(&h->selected) == 4);                   /* the grid starts on R5 */
+
+    aud_row_t rows[AUD_TILES_MAX];
+    int tiles = 0;
+    /* live: R1 R3 R5; none: the others */
+    static const char EXPECT[] = "lnlnlnnn";
+    CHECK(status_until(EXPECT, rows, &tiles, 2) == 0);
+    CHECK(tiles == 8 && rows[0].band == 'R' && rows[0].ch == 1 && rows[0].mhz == 5658 && rows[0].standard == 1);
+    for (int i = 0; i < 8; i += 2) CHECK(rows[i].dbm > -120 && rows[i].age_ms < 5000);
+
+    /* each live tile has its own channel's picture: brighter channel, brighter tile, spaced as the signals are */
+    static uint8_t px[AUD_TILE_BYTES];
+    double y[8];
+    for (int i = 0; i < 8; i++) {
+        aud_slot_t m;
+        y[i] = -1;
+        if (aud_ring_read((uint8_t *)map, i, &m, px) == 0) y[i] = mean(px, AUD_W, 60, 60, 200, 120);
+    }
+    printf("tile luma: R1 %.0f, R3 %.0f, R5 %.0f (a flat .5, .75, 1.0 of the range: about 126, 180, 235)\n", y[0], y[2], y[4]);
+    CHECK(y[0] > 100 && y[2] > 100 && y[4] > 100);
+    for (int i = 0; i < 8; i++) CHECK(i == 0 || i == 2 || i == 4 || fabs(y[i] - 16) < 0.5);       /* no picture: black */
+    CHECK(y[0] < y[2] && y[2] < y[4] && y[2] - y[0] > 25 && y[4] - y[2] > 25);
+    CHECK(fabs(y[0] - 126) < 30 && fabs(y[2] - 180) < 30 && fabs(y[4] - 235) < 30);
+
+    /* the mosaic has each tile in its own rectangle: the cast frame is 640x480, 8 tiles of 160x240 */
+    snprintf(p, sizeof p, "%s/%s", g_run, TG_CAST_SOCKET);
+    int cring;
+    const int cs = connect_to(p, &cring);
+    struct stat cst;
+    assert(fstat(cring, &cst) == 0);
+    uint8_t *cmap = mmap(NULL, (size_t)cst.st_size, PROT_READ, MAP_SHARED, cring, 0);
+    assert(cmap != MAP_FAILED);
+    const uint32_t *ch = (const uint32_t *)cmap;
+    for (int i = 0; i < 400 && ch[8] == 0; i++) usleep(10000);
+    CHECK(ch[8] != 0);
+    {
+        const uint8_t *slot = cmap + 64 + (size_t)((ch[8] - 1) % ch[2]) * ch[6], *cy = slot + 64;
+        double c[8];
+        for (int i = 0; i < 8; i++) {
+            int x, yy, w, hh;
+            aud_rect(8, i, &x, &yy, &w, &hh);
+            c[i] = mean(cy, 640, x + 20, yy + 40, w - 40, hh - 80);
+        }
+        printf("mosaic luma: %.0f %.0f %.0f %.0f %.0f %.0f %.0f %.0f\n", c[0], c[1], c[2], c[3], c[4], c[5], c[6], c[7]);
+        for (int i = 0; i < 8; i += 2) CHECK(i > 4 || fabs(c[i] - y[i]) < 3);
+        for (int i = 0; i < 8; i++) CHECK(i == 0 || i == 2 || i == 4 || c[i] < 20);    /* nothing there: black */
+        int x, yy, w, hh;
+        aud_rect(8, 4, &x, &yy, &w, &hh);                               /* the selected tile has its frame */
+        CHECK(cy[(yy + 1) * 640 + x + w / 2] == 235 || cy[(yy) * 640 + x + w / 2] == 235);
+    }
+    close(cs);
+    munmap(cmap, (size_t)cst.st_size);
+    close(cring);
+
+    /* sel through the socket */
+    CHECK(send(s, "sel 6\n", 6, 0) == 6);
+    for (int i = 0; i < 300 && atomic_load(&h->selected) != 6; i++) usleep(10000);
+    CHECK(atomic_load(&h->selected) == 6);
+
+    /* R3 goes away: its tile keeps its last picture and is marked stale; R1 stays live */
+    static uint8_t kept[AUD_TILE_BYTES];
+    {
+        aud_slot_t k;
+        CHECK(aud_ring_read((uint8_t *)map, 2, &k, kept) == 0 && k.state == AUD_LIVE);
+    }
+    unsigned cyc = atomic_load(&h->cycle);
+    g_bright[5732 - 5000] = 0;
+    CHECK(status_until("lnsnlnnn", rows, &tiles, cyc + 1) == 0);
+    aud_slot_t m;
+    CHECK(aud_ring_read((uint8_t *)map, 2, &m, px) == 0 && m.state == AUD_STALE);
+    CHECK(memcmp(px, kept, sizeof px) == 0);                        /* the last good picture, untouched */
+    CHECK(rows[2].age_ms > 0);
+
+    /* pick: the line is appended and the child ends with 0 */
+    CHECK(send(s, "pick 4\n", 7, 0) == 7);
+    end_child(th);
+    CHECK(g_rc == 0);
+    char b[256];
+    snprintf(p, sizeof p, "%s/analog.cmd", g_dir);
+    get(p, b, sizeof b);
+    CHECK(!strcmp(b, "set-mode analog band R ch 5 freq 5806\n"));
+    snprintf(p, sizeof p, "%s/%s", g_run, TG_AUDIENCE_STATUS);
+    CHECK(access(p, F_OK) != 0);                                    /* no audience running */
+    snprintf(p, sizeof p, "%s/%s", g_run, TG_CAST_SOCKET);
+    CHECK(access(p, F_OK) != 0);
+    snprintf(p, sizeof p, "%s/audience.sock", g_run);
+    CHECK(access(p, F_OK) != 0);
+    close(s);
+    munmap(map, AUD_MAP_SIZE);
+    close(ring);
+
+    /* stop: appended too */
+    snprintf(p, sizeof p, "%s/analog.cmd", g_dir);
+    unlink(p);
+    start_child(&th);
+    snprintf(p, sizeof p, "%s/audience.sock", g_run);
+    const int s2 = connect_to(p, &ring);
+    CHECK(send(s2, "stop\n", 5, 0) == 5);
+    end_child(th);
+    snprintf(p, sizeof p, "%s/analog.cmd", g_dir);
+    get(p, b, sizeof b);
+    CHECK(g_rc == 0 && !strcmp(b, "audience stop\n"));
+    close(s2);
+    close(ring);
+
+    /* the signal to end: no command, 0 */
+    unlink(p);
+    g_stop = 0;
+    start_child(&th);
+    usleep(300000);
+    g_stop = 1;
+    for (int i = 0; i < 500 && !g_done; i++) usleep(10000);
+    CHECK(g_done);
+    pthread_join(th, NULL);
+    g_stop = 0;
+    CHECK(g_rc == 0 && access(p, F_OK) != 0);
+
+    /* a radio that gives nothing: SCAN_DEAF after a round, no files left */
+    g_stop = 0;
+    g_mute = 1;
+    start_child(&th);
+    end_child(th);
+    CHECK(g_rc == SCAN_DEAF);
+    snprintf(p, sizeof p, "%s/%s", g_run, TG_AUDIENCE_STATUS);
+    CHECK(access(p, F_OK) != 0);
+    g_mute = 0;
+    rm_rf(g_dir);
+}
+
+int main(void) {
+    tile_set();
+    scale();
+    mosaic_layout();
+    status_text();
+    controls();
+    ring();
+    end_to_end();
+    if (fails) { printf("%d checks failed\n", fails); return 1; }
+    puts("ok");
+    return 0;
+}

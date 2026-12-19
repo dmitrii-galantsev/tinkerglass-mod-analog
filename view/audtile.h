@@ -1,0 +1,435 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+/* audtile.h: the audience child's pure parts, so the host tests run them without a radio: which channels become
+ * tiles, the hop order, a decoded field box-scaled to a 320x240 NV12 tile, the tile ring other processes read,
+ * the mosaic's layout, the status file and the control lines. */
+#ifndef ANALOG_AUDTILE_H
+#define ANALOG_AUDTILE_H
+
+#include <math.h>
+#include <stdatomic.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include "../bands.h"
+
+#define AUD_TILES_MAX 8
+#define AUD_W         320
+#define AUD_H         240
+#define AUD_TILE_BYTES (AUD_W * AUD_H * 3 / 2)
+#define AUD_MAGIC     0x54474155u           /* "TGAU" */
+#define AUD_VERSION   1
+#define AUD_CLIENTS_MAX 4
+#define AUD_SCAN_GAIN 10                    /* scan.c's SCAN_GAIN: levels and dBm are on its scale */
+
+enum { AUD_NONE = 0, AUD_LIVE = 1, AUD_STALE = 2 };
+
+typedef struct {                            /* 64 bytes */
+    uint32_t magic, version;
+    uint32_t tiles;                         /* in use, 1..8 */
+    uint32_t width, height, slot_size;
+    _Atomic uint32_t selected;
+    _Atomic uint32_t cycle;
+    uint32_t pad[8];
+} aud_hdr_t;
+
+typedef struct {                            /* 64 bytes, then the NV12 tile */
+    _Atomic uint32_t seq;                   /* odd while written, even when whole; 0: never written */
+    uint8_t  band;
+    uint8_t  ch;
+    uint16_t mhz;
+    uint8_t  state;
+    uint8_t  standard;                      /* 0 unknown, 1 NTSC, 2 PAL */
+    int8_t   dbm;
+    uint8_t  pad0;
+    uint64_t pts_us;
+    uint32_t hop_ms;
+    uint32_t pad[9];
+} aud_slot_t;
+
+_Static_assert(sizeof(aud_hdr_t) == 64, "aud_hdr_t");
+_Static_assert(sizeof(aud_slot_t) == 64, "aud_slot_t");
+
+#define AUD_SLOT_SIZE (sizeof(aud_slot_t) + AUD_TILE_BYTES)
+#define AUD_MAP_SIZE  (sizeof(aud_hdr_t) + AUD_TILES_MAX * AUD_SLOT_SIZE)
+
+/* ---- the tile set ---- */
+
+typedef struct { char band; int ch; int mhz; double level; } aud_tile_t;   /* ch 1..8; level: scan's, 0 unknown */
+typedef enum { AUD_SRC_DETECTED, AUD_SRC_RACEBAND, AUD_SRC_FATSHARK, AUD_SRC_BOSCAM_A, AUD_SRC_BOSCAM_B, AUD_SRC_BOSCAM_E } aud_source_t;
+
+/* mod.json's audience_channels labels; anything else is Detected */
+static inline aud_source_t aud_source_parse(const char *v)
+{
+    static const struct { const char *name; aud_source_t src; } T[] = {
+        { "Raceband", AUD_SRC_RACEBAND }, { "Fatshark", AUD_SRC_FATSHARK },
+        { "Boscam A", AUD_SRC_BOSCAM_A }, { "Boscam B", AUD_SRC_BOSCAM_B }, { "Boscam E", AUD_SRC_BOSCAM_E },
+    };
+    for (unsigned i = 0; v && i < sizeof T / sizeof *T; i++)
+        if (!strcmp(v, T[i].name)) return T[i].src;
+    return AUD_SRC_DETECTED;
+}
+
+static inline int aud_source_band(aud_source_t s)
+{
+    switch (s) {
+    case AUD_SRC_RACEBAND: return analog_band_index('R');
+    case AUD_SRC_FATSHARK: return analog_band_index('F');
+    case AUD_SRC_BOSCAM_A: return analog_band_index('A');
+    case AUD_SRC_BOSCAM_B: return analog_band_index('B');
+    case AUD_SRC_BOSCAM_E: return analog_band_index('E');
+    default: return -1;
+    }
+}
+
+typedef struct { int band, ch0, dbm, hit; double level; } aud_hit_t;      /* ch0: 0-based */
+
+/* scan-results.txt: "band ch freq nf level est_dbm hit" (scan.c), ch 1-based; comment lines start with '#' */
+static inline int aud_scan_parse(const char *text, aud_hit_t *out, int max)
+{
+    int n = 0;
+    char *buf = strdup(text ? text : "");
+    if (!buf) return 0;
+    char *save = NULL;
+    for (char *line = strtok_r(buf, "\n", &save); line && n < max; line = strtok_r(NULL, "\n", &save)) {
+        char *tok[12], *ls = NULL;
+        int nt = 0;
+        for (char *t = strtok_r(line, " \t\r", &ls); t && nt < 12; t = strtok_r(NULL, " \t\r", &ls)) tok[nt++] = t;
+        if (nt < 7 || tok[0][0] == '#' || tok[0][1] != 0) continue;
+        const int band = analog_band_index(tok[0][0]), ch0 = atoi(tok[1]) - 1;
+        if (band < 0 || ch0 < 0 || ch0 > 7 || !analog_tunable(band, ch0)) continue;
+        int dbm = atoi(tok[nt - 2]);
+        dbm = dbm < -120 ? -120 : dbm > 0 ? 0 : dbm;
+        out[n++] = (aud_hit_t){ band, ch0, dbm, atoi(tok[nt - 1]) != 0, atof(tok[4]) };
+    }
+    free(buf);
+    return n;
+}
+
+static inline aud_tile_t aud_tile_of(int band, int ch0, double level)
+{
+    return (aud_tile_t){ ANALOG_BAND_LETTER[band], ch0 + 1, ANALOG_MHZ[band][ch0], level };
+}
+
+static inline int aud_band_tiles(int band, aud_tile_t out[AUD_TILES_MAX])
+{
+    int n = 0;
+    for (int c = 0; band >= 0 && c < 8; c++)
+        if (analog_tunable(band, c)) out[n++] = aud_tile_of(band, c, 0);
+    return n;
+}
+
+/* Detected: the hits of the last search plus the remembered channel, the strongest eight, in frequency order.
+ * No hit: Raceband. A band: its tunable channels. rem_band -1: no remembered channel. Returns the tiles (1..8). */
+static inline int aud_tiles_build(aud_source_t src, const char *scan_text, int rem_band, int rem_ch0, aud_tile_t out[AUD_TILES_MAX])
+{
+    if (src != AUD_SRC_DETECTED) return aud_band_tiles(aud_source_band(src), out);
+    aud_hit_t all[ANALOG_BANDS * 8], pick[ANALOG_BANDS * 8];
+    const int n = aud_scan_parse(scan_text, all, ANALOG_BANDS * 8);
+    const int rem = rem_band >= 0 && analog_tunable(rem_band, rem_ch0);
+    const int rem_mhz = rem ? ANALOG_MHZ[rem_band][rem_ch0] : 0;
+    int np = 0;
+    for (int i = 0; i < n; i++) {
+        if (!all[i].hit) continue;
+        const int mhz = ANALOG_MHZ[all[i].band][all[i].ch0];
+        int dup = mhz == rem_mhz;                       /* the remembered one is added below under its own name */
+        for (int k = 0; k < np && !dup; k++) dup = ANALOG_MHZ[pick[k].band][pick[k].ch0] == mhz;
+        if (!dup) pick[np++] = all[i];
+    }
+    if (!np) return aud_band_tiles(aud_source_band(AUD_SRC_RACEBAND), out);
+    /* strongest first, stable: what is cut is the weakest */
+    for (int i = 1; i < np; i++) {
+        const aud_hit_t h = pick[i];
+        int k = i;
+        for (; k > 0 && pick[k - 1].dbm < h.dbm; k--) pick[k] = pick[k - 1];
+        pick[k] = h;
+    }
+    const int room = AUD_TILES_MAX - (rem ? 1 : 0);
+    if (np > room) np = room;
+    int nt = 0;
+    for (int i = 0; i < np; i++) out[nt++] = aud_tile_of(pick[i].band, pick[i].ch0, pick[i].level);
+    if (rem) {
+        double level = 0;
+        for (int i = 0; i < n; i++) if (all[i].band == rem_band && all[i].ch0 == rem_ch0) level = all[i].level;
+        out[nt++] = aud_tile_of(rem_band, rem_ch0, level);
+    }
+    for (int i = 1; i < nt; i++) {                      /* by frequency: the order on screen */
+        const aud_tile_t t = out[i];
+        int k = i;
+        for (; k > 0 && out[k - 1].mhz > t.mhz; k--) out[k] = out[k - 1];
+        out[k] = t;
+    }
+    return nt;
+}
+
+/* analog.conf: audience_channels, audience_dwell, audience_colour and the remembered channel (as channels.c reads it) */
+typedef struct { aud_source_t src; int smooth, colour, rem_band, rem_ch0; } aud_conf_t;
+
+static inline const char *aud_kv(const char *text, const char *key)
+{
+    const size_t n = strlen(key);
+    for (const char *p = text; p && *p;) {
+        const char *eol = strchr(p, '\n');
+        if (!strncmp(p, key, n) && p[n] == '=') return p + n + 1;
+        p = eol ? eol + 1 : NULL;
+    }
+    return NULL;
+}
+
+static inline void aud_conf_parse(const char *text, aud_conf_t *c)
+{
+    char v[32];
+    *c = (aud_conf_t){ .src = AUD_SRC_DETECTED, .smooth = 0, .colour = 1, .rem_band = -1, .rem_ch0 = 0 };
+    if (!text) return;
+    const char *p;
+#define AUD_VALUE(key) ((p = aud_kv(text, key)) ? (snprintf(v, sizeof v, "%.*s", (int)strcspn(p, "\r\n"), p), v) : NULL)
+    const char *s;
+    if ((s = AUD_VALUE("audience_channels"))) c->src = aud_source_parse(s);
+    if ((s = AUD_VALUE("audience_dwell"))) c->smooth = !strcmp(s, "Smooth");
+    if ((s = AUD_VALUE("audience_colour"))) c->colour = s[0] == '1' ? 1 : s[0] == '0' ? 0 : 1;
+    const int on = (s = AUD_VALUE("mode")) && atoi(s) ? 1 : (s = AUD_VALUE("locked")) && atoi(s) ? 1 : 0;
+    if (on && (s = AUD_VALUE("band")) && s[0]) c->rem_band = analog_band_index(s[0]);
+    if (c->rem_band >= 0 && (s = AUD_VALUE("channel"))) c->rem_ch0 = atoi(s);
+    if (c->rem_ch0 < 0 || c->rem_ch0 > 7) c->rem_band = -1;
+#undef AUD_VALUE
+}
+
+/* ---- hopping ---- */
+
+static inline int aud_next(int slot, int tiles) { return tiles > 0 ? (slot + 1) % tiles : 0; }
+
+/* ms to wait before the next radio_tune: at least min_ms after the last one */
+static inline int64_t aud_hop_wait_ms(int64_t last_tune_ms, int64_t now_ms, int min_ms)
+{
+    const int64_t w = last_tune_ms + min_ms - now_ms;
+    return w > 0 ? w : 0;
+}
+
+/* scan.c's rules: a peak read at `gain` to its SCAN_GAIN scale, the gain that puts a channel's peak at 450, its dBm */
+static inline double aud_level_norm(double peak, int gain)
+{
+    if (peak < 1.0) peak = 1.0;
+    return peak * pow(10.0, (AUD_SCAN_GAIN - gain) / 20.0);
+}
+
+static inline int aud_gain_for(double level_norm)
+{
+    if (level_norm < 1.0) level_norm = 1.0;
+    int g = AUD_SCAN_GAIN + (int)lrint(20.0 * log10(450.0 / level_norm));
+    return g < -40 ? -40 : g > 40 ? 40 : g;
+}
+
+static inline int aud_dbm(double level_norm)
+{
+    if (level_norm < 1.0) level_norm = 1.0;
+    int dbm = (int)lrint(20.0 * log10(level_norm / 2047.0)) - AUD_SCAN_GAIN - 30;
+    return dbm < -120 ? -120 : dbm > 0 ? 0 : dbm;
+}
+
+/* ---- scaling ---- */
+
+/* A box filter: a sw x sh plane (pixels sstep apart, rows sstride) to dw x dh, sw a multiple of dw. Each output row
+ * averages the source rows it covers, by overlap, in exact integers (rows in units of 1/dh). */
+static inline void aud_box(const uint8_t *s, int sstep, int sstride, int sw, int sh,
+                           uint8_t *d, int dstep, int dstride, int dw, int dh)
+{
+    uint32_t acc[AUD_W];
+    const int hf = sw / dw;
+    for (int r = 0; r < dh; r++) {
+        const int lo = r * sh, hi = (r + 1) * sh;
+        memset(acc, 0, (size_t)dw * sizeof *acc);
+        for (int k = lo / dh; k <= (hi - 1) / dh; k++) {
+            const int a = k * dh > lo ? k * dh : lo, b = (k + 1) * dh < hi ? (k + 1) * dh : hi;
+            const uint32_t w = (uint32_t)(b - a);
+            const uint8_t *row = s + (size_t)k * (size_t)sstride;
+            for (int x = 0; x < dw; x++) {
+                uint32_t sum = 0;
+                for (int j = 0; j < hf; j++) sum += row[(size_t)(x * hf + j) * (size_t)sstep];
+                acc[x] += sum * w;
+            }
+        }
+        const uint32_t div = (uint32_t)(sh * hf);
+        for (int x = 0; x < dw; x++) d[(size_t)r * (size_t)dstride + (size_t)x * (size_t)dstep] = (uint8_t)((acc[x] + div / 2) / div);
+    }
+}
+
+/* The decoder's 640-wide field of `lines` (240 NTSC, 288 PAL) to a 320x240 NV12 tile: Y rows of 640, Cb and Cr
+ * rows of 320 (one per pixel pair, a value per line) */
+static inline void aud_scale_nv12(const uint8_t *y, const uint8_t *cb, const uint8_t *cr, int lines, uint8_t *dst)
+{
+    aud_box(y, 1, 640, 640, lines, dst, 1, AUD_W, AUD_W, AUD_H);
+    uint8_t *uv = dst + AUD_W * AUD_H;
+    aud_box(cb, 1, 320, 320, lines, uv, 2, AUD_W, AUD_W / 2, AUD_H / 2);
+    aud_box(cr, 1, 320, 320, lines, uv + 1, 2, AUD_W, AUD_W / 2, AUD_H / 2);
+}
+
+/* ---- the mosaic ---- */
+
+/* The tile's rectangle in the 640x480 frame Screen Cast shows (contract "Mosaic on cast.sock") */
+static inline void aud_rect(int tiles, int i, int *x, int *y, int *w, int *h)
+{
+    if (tiles <= 4) { *x = (i % 2) * 320; *y = (i / 2) * 240; *w = 320; *h = 240; }
+    else { *x = (i % 4) * 160; *y = (i / 4) * 240; *w = 160; *h = 240; }
+}
+
+/* The same in the 640x240 field the child hands to cast_publish, which stretches it to 480 rows */
+static inline void aud_field_rect(int tiles, int i, int *x, int *y, int *w, int *h)
+{
+    aud_rect(tiles, i, x, y, w, h);
+    *y /= 2;
+    *h /= 2;
+}
+
+#define AUD_FIELD_W 640
+#define AUD_FIELD_H 240
+
+/* A field of 640x240 for fy (rows of 640) and fcb, fcr (rows of 320), black */
+static inline void aud_mosaic_clear(uint8_t *fy, uint8_t *fcb, uint8_t *fcr)
+{
+    memset(fy, 16, (size_t)AUD_FIELD_W * AUD_FIELD_H);
+    memset(fcb, 128, (size_t)(AUD_FIELD_W / 2) * AUD_FIELD_H);
+    memset(fcr, 128, (size_t)(AUD_FIELD_W / 2) * AUD_FIELD_H);
+}
+
+static inline void aud_mosaic_place(uint8_t *fy, uint8_t *fcb, uint8_t *fcr, int tiles, int i, const uint8_t *nv12)
+{
+    int x, y, w, h;
+    aud_field_rect(tiles, i, &x, &y, &w, &h);
+    aud_box(nv12, 1, AUD_W, AUD_W, AUD_H, fy + (size_t)y * AUD_FIELD_W + x, 1, AUD_FIELD_W, w, h);
+    const uint8_t *uv = nv12 + AUD_W * AUD_H;
+    aud_box(uv, 2, AUD_W, AUD_W / 2, AUD_H / 2, fcb + (size_t)y * (AUD_FIELD_W / 2) + x / 2, 1, AUD_FIELD_W / 2, w / 2, h);
+    aud_box(uv + 1, 2, AUD_W, AUD_W / 2, AUD_H / 2, fcr + (size_t)y * (AUD_FIELD_W / 2) + x / 2, 1, AUD_FIELD_W / 2, w / 2, h);
+}
+
+/* A white frame of 2 pixels of the 640x480 picture (2 samples across, 1 line down) just inside the tile's rectangle */
+static inline void aud_mosaic_frame(uint8_t *fy, uint8_t *fcb, uint8_t *fcr, int tiles, int i)
+{
+    int x, y, w, h;
+    aud_field_rect(tiles, i, &x, &y, &w, &h);
+    for (int r = y; r < y + h; r++) {
+        const int edge = r == y || r == y + h - 1;
+        for (int c = x; c < x + w; c++) {
+            if (!edge && c >= x + 2 && c < x + w - 2) { c = x + w - 3; continue; }
+            fy[(size_t)r * AUD_FIELD_W + (size_t)c] = 235;
+            fcb[(size_t)r * (AUD_FIELD_W / 2) + (size_t)c / 2] = 128;
+            fcr[(size_t)r * (AUD_FIELD_W / 2) + (size_t)c / 2] = 128;
+        }
+    }
+}
+
+/* ---- the tile ring ---- */
+
+static inline aud_hdr_t *aud_hdr(uint8_t *map) { return (aud_hdr_t *)map; }
+static inline aud_slot_t *aud_slot(uint8_t *map, int i) { return (aud_slot_t *)(map + sizeof(aud_hdr_t) + (size_t)i * AUD_SLOT_SIZE); }
+static inline uint8_t *aud_pixels(aud_slot_t *s) { return (uint8_t *)s + sizeof *s; }
+
+static inline void aud_ring_init(uint8_t *map, int tiles, const aud_tile_t *t)
+{
+    memset(map, 0, AUD_MAP_SIZE);
+    aud_hdr_t *h = aud_hdr(map);
+    h->magic = AUD_MAGIC;
+    h->version = AUD_VERSION;
+    h->tiles = (uint32_t)tiles;
+    h->width = AUD_W;
+    h->height = AUD_H;
+    h->slot_size = (uint32_t)AUD_SLOT_SIZE;
+    for (int i = 0; i < tiles; i++) {                   /* named before the first picture; seq 0 still says never written */
+        aud_slot_t *s = aud_slot(map, i);
+        s->band = (uint8_t)t[i].band;
+        s->ch = (uint8_t)t[i].ch;
+        s->mhz = (uint16_t)t[i].mhz;
+        s->state = AUD_NONE;
+        s->dbm = -120;
+        memset(aud_pixels(s), 16, AUD_W * AUD_H);       /* black, so that a tile without a picture is not green */
+        memset(aud_pixels(s) + AUD_W * AUD_H, 128, AUD_W * AUD_H / 2);
+    }
+}
+
+/* The only writer: meta is everything but seq; nv12 NULL keeps the picture and changes the rest */
+static inline void aud_ring_write(uint8_t *map, int slot, const aud_slot_t *meta, const uint8_t *nv12)
+{
+    aud_slot_t *s = aud_slot(map, slot);
+    const uint32_t q = atomic_load_explicit(&s->seq, memory_order_relaxed) & ~1u;
+    atomic_store_explicit(&s->seq, q + 1, memory_order_relaxed);
+    atomic_thread_fence(memory_order_release);
+    s->band = meta->band; s->ch = meta->ch; s->mhz = meta->mhz;
+    s->state = meta->state; s->standard = meta->standard; s->dbm = meta->dbm;
+    s->pts_us = meta->pts_us; s->hop_ms = meta->hop_ms;
+    if (nv12) memcpy(aud_pixels(s), nv12, AUD_TILE_BYTES);
+    atomic_store_explicit(&s->seq, q + 2, memory_order_release);
+}
+
+/* A copy of the tile and its head, only if no write touched it meanwhile: 0, or -1 (never written, or torn).
+ * nv12 may be NULL for the head alone. */
+static inline int aud_ring_read(uint8_t *map, int slot, aud_slot_t *meta, uint8_t *nv12)
+{
+    aud_slot_t *s = aud_slot(map, slot);
+    const uint32_t a = atomic_load_explicit(&s->seq, memory_order_acquire);
+    if (a == 0 || (a & 1u)) return -1;
+    memcpy(meta, s, sizeof *meta);
+    if (nv12) memcpy(nv12, aud_pixels(s), AUD_TILE_BYTES);
+    atomic_thread_fence(memory_order_acquire);
+    if (atomic_load_explicit(&s->seq, memory_order_relaxed) != a) return -1;
+    atomic_store_explicit(&meta->seq, a, memory_order_relaxed);
+    return 0;
+}
+
+/* ---- audience.status ---- */
+
+typedef struct { char band; int ch, mhz, state, standard, dbm, age_ms; } aud_row_t;
+
+static inline const char *aud_state_word(int s) { return s == AUD_LIVE ? "live" : s == AUD_STALE ? "stale" : "none"; }
+
+/* The file's text; the length, or -1 when it does not fit */
+static inline int aud_status_format(char *buf, size_t n, int tiles, unsigned cycle, int selected, int hop_ms, const aud_row_t *r)
+{
+    int k = snprintf(buf, n, "tiles=%d cycle=%u selected=%d hop_ms=%d\n", tiles, cycle, selected, hop_ms);
+    for (int i = 0; i < tiles && k >= 0 && (size_t)k < n; i++)
+        k += snprintf(buf + k, n - (size_t)k, "%d %c %d %d %s %s %d %d\n", i, r[i].band, r[i].ch, r[i].mhz, aud_state_word(r[i].state),
+                      r[i].standard == 1 ? "ntsc" : r[i].standard == 2 ? "pal" : "-", r[i].dbm, r[i].age_ms);
+    return k >= 0 && (size_t)k < n ? k : -1;
+}
+
+/* The reverse, for tests and for readers in C: the tiles parsed, or -1 */
+static inline int aud_status_parse(const char *text, int *tiles, unsigned *cycle, int *selected, int *hop_ms, aud_row_t *r)
+{
+    int t = 0, sel = 0, hop = 0, used = 0;
+    unsigned cyc = 0;
+    if (sscanf(text, "tiles=%d cycle=%u selected=%d hop_ms=%d\n%n", &t, &cyc, &sel, &hop, &used) < 4 || t < 1 || t > AUD_TILES_MAX) return -1;
+    const char *p = text + used;
+    for (int i = 0; i < t; i++) {
+        int slot, ch, mhz, dbm, age, k = 0;
+        char band, st[8], std[8];
+        if (sscanf(p, "%d %c %d %d %7s %7s %d %d\n%n", &slot, &band, &ch, &mhz, st, std, &dbm, &age, &k) < 8 || slot != i) return -1;
+        r[i] = (aud_row_t){ band, ch, mhz, !strcmp(st, "live") ? AUD_LIVE : !strcmp(st, "stale") ? AUD_STALE : AUD_NONE,
+                            !strcmp(std, "ntsc") ? 1 : !strcmp(std, "pal") ? 2 : 0, dbm, age };
+        p += k;
+    }
+    *tiles = t; *cycle = cyc; *selected = sel; *hop_ms = hop;
+    return 0;
+}
+
+/* ---- control lines ---- */
+
+enum { AUD_CTL_NONE, AUD_CTL_SEL, AUD_CTL_PICK, AUD_CTL_STOP };
+
+/* "sel N", "pick N", "stop"; anything else, and a slot out of range, is NONE */
+static inline int aud_ctl_parse(const char *line, int tiles, int *slot)
+{
+    if (!strcmp(line, "stop")) return AUD_CTL_STOP;
+    int kind = !strncmp(line, "sel ", 4) ? AUD_CTL_SEL : !strncmp(line, "pick ", 5) ? AUD_CTL_PICK : AUD_CTL_NONE;
+    if (kind == AUD_CTL_NONE) return AUD_CTL_NONE;
+    const char *v = line + (kind == AUD_CTL_SEL ? 4 : 5);
+    char *end;
+    const long n = strtol(v, &end, 10);
+    if (end == v || *end || n < 0 || n >= tiles) return AUD_CTL_NONE;
+    *slot = (int)n;
+    return kind;
+}
+
+/* The line analog.cmd takes to put a tile's channel on (service.c) */
+static inline int aud_pick_line(const aud_tile_t *t, char *buf, size_t n)
+{
+    return snprintf(buf, n, "set-mode analog band %c ch %d freq %d", t->band, t->ch, t->mhz);
+}
+#endif
