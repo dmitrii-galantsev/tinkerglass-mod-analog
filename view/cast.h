@@ -13,8 +13,9 @@ void cast_close(void);
 /* 1 while a Screen Cast client is connected: when 0, cast_publish does nothing. */
 int  cast_wanted(void);
 /* One completed field as the decoder made it (no UI, HUD or menus; in cached memory, unlike the
- * panel's buffers, which cost 60 % of a core to read at 10 frames a second), at most fps (or idle_fps
- * with no signal) a second. Writes an NV12 frame into the ring; never waits for a reader. */
+ * panel's buffers, which cost 60 % of a core to read at 10 frames a second), at most fps a second,
+ * or every field at fps_high when a viewer asked for it (idle_fps with no signal). Writes an NV12
+ * frame into the ring; never waits for a reader. */
 void cast_publish(const field_t *f, uint64_t pts_us, int live);
 uint64_t cast_now_us(void);
 #endif

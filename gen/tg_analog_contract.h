@@ -40,6 +40,7 @@
 #define TG_CAST_MAX_HEIGHT 480
 #define TG_CAST_SLOTS 3
 #define TG_CAST_FPS 30
+#define TG_CAST_FPS_HIGH 60
 #define TG_CAST_IDLE_FPS 10
 #define TG_CAST_CLIENTS_MAX 4
 

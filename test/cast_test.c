@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-/* view/cast.c on the host: the ring handed over a Unix socket, a field published into it as NV12,
- * a viewer that leaves, the socket name restored when removed, and no descriptor left behind. */
+/* view/cast.c on the host: the ring handed over a Unix socket, a field published into it as NV12 at
+ * its own height (bob), every second field at 30 fps and every field once a viewer asks for 60, a
+ * viewer that leaves, the socket name restored when removed, and no descriptor left behind. */
 #define _GNU_SOURCE
 #include <assert.h>
 #include <dirent.h>
@@ -72,6 +73,7 @@ int main(void) {
     const uint32_t *h = (const uint32_t *)map;
     assert(h[0] == TG_CAST_MAGIC && h[1] == TG_CAST_VERSION && h[2] == TG_CAST_SLOTS);
     assert(h[3] == TG_CAST_WIDTH && h[4] == TG_CAST_HEIGHT_43 && h[5] == TG_CAST_WIDTH);
+    assert(h[7] == TG_CAST_FPS_HIGH);               /* the most this Analog publishes */
     assert(h[8] == 0);                              /* latest_seq: nothing yet */
 
     cast_publish(&g_f, 12345, 1);
@@ -79,14 +81,49 @@ int main(void) {
     const uint8_t *slot = map + 64;
     assert(*(const uint32_t *)slot == 1 && *(const uint64_t *)(slot + 8) == 12345);
     const uint8_t *y = slot + 64, *uv = y + TG_CAST_WIDTH * TG_CAST_HEIGHT_43;
-    /* row 2r+1 of 480 sits on line r of the field exactly; row 0 and the last clamp to the edges */
-    assert(y[0] == 0 && y[TG_CAST_WIDTH * 3] == 1 && y[TG_CAST_WIDTH * 479] == 239);
-    assert(y[TG_CAST_WIDTH * 2] == 1 || y[TG_CAST_WIDTH * 2] == 0);
+    /* the upper field: row 2r of 480 sits on its line r exactly, row 2r+1 between r and r+1 */
+    assert(y[0] == 0 && y[TG_CAST_WIDTH * 2] == 1 && y[TG_CAST_WIDTH * 4] == 2 && y[TG_CAST_WIDTH * 479] == 239);
+    assert(y[TG_CAST_WIDTH * 3] == 1 || y[TG_CAST_WIDTH * 3] == 2);
     assert(uv[0] == 100 && uv[1] == 200 && uv[TG_CAST_WIDTH * 239 + 1] == 200);
 
     /* the next field comes within the 30 fps period: skipped */
     cast_publish(&g_f, 12346, 1);
     assert(h[8] == 1);
+
+    /* fields 17 ms apart (59.94 a second): every second one at 30 fps... */
+    usleep(40000);
+    unsigned seq = h[8];
+    for (int i = 0; i < 8; i++) {
+        cast_publish(&g_f, 20000 + i, 1);
+        usleep(16683);
+    }
+    const unsigned at30 = h[8] - seq;
+    /* ...every one once the viewer asks for 60 (a byte 60); and the lower field one frame line down */
+    const char sixty = TG_CAST_FPS_HIGH;
+    assert(send(s, &sixty, 1, 0) == 1);
+    usleep(300000);
+    g_f.lower = 1;
+    seq = h[8];
+    for (int i = 0; i < 8; i++) {
+        cast_publish(&g_f, 30000 + i, 1);
+        usleep(16683);
+    }
+    const unsigned at60 = h[8] - seq;
+    printf("8 fields: %u published at 30 fps, %u at 60\n", at30, at60);
+    assert(at30 >= 3 && at30 <= 5 && at60 >= 7);
+    const uint8_t *last = map + 64 + (size_t)((h[8] - 1) % TG_CAST_SLOTS) * (size_t)h[6] + 64;
+    assert(last[TG_CAST_WIDTH * 1] == 0 && last[TG_CAST_WIDTH * 3] == 1 && last[TG_CAST_WIDTH * 5] == 2);
+    /* asking for 30 again: every second field */
+    const char thirty = TG_CAST_FPS;
+    assert(send(s, &thirty, 1, 0) == 1);
+    usleep(300000);
+    seq = h[8];
+    for (int i = 0; i < 8; i++) {
+        cast_publish(&g_f, 40000 + i, 1);
+        usleep(16683);
+    }
+    assert(h[8] - seq <= 5);
+    g_f.lower = 0;
 
     /* its name removed under it: bound again within a second, the viewer keeps its ring */
     unlink(path);
