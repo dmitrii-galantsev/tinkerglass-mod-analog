@@ -47,6 +47,7 @@ static struct {
     radio_frame_t *ring; unsigned wr, rd;
     int gain_want, gain_now, gain_ok;
     int tuned;                          /* nf the radio is on now, 0: not known */
+    uint32_t tune_ms;                   /* the hook's CUR_NF wait in the last tune that ran, 0 after a skipped one */
     uint32_t epoch, epoch_wait;         /* radio_frame_t.gain_epoch; frames until it counts the last change */
     int gain_in;                        /* radio_frame_t.gain */
     int hasty;                          /* only looking: the stock firmware never answers */
@@ -92,6 +93,7 @@ static int command(uint32_t cmd, uint32_t a0, uint32_t *status) {
         if (n <= 0) return -1;
         got += (uint32_t)n;
     }
+    if (cmd == CMD_TUNE && r.len == 8) memcpy(&R.tune_ms, body + 4, 4);     /* the hook's answer: {CUR_NF, ms waited} */
     if (status) *status = r.status;
     return 0;
 }
@@ -241,9 +243,11 @@ int radio_tune(int mhz) {
      * that (the addresses are this firmware's) */
     if (R.gain_ok && R.tuned == (int)nf) {
         fprintf(stderr, "radio: %d MHz was already tuned\n", mhz);
+        R.tune_ms = 0;
         return 0;
     }
     R.tuned = 0;                        /* a tune that fails may still have moved the radio */
+    R.tune_ms = 0;
     /* just after the radio's start its search takes a second or two to begin */
     for (int i = 0; i < 5; i++) {
         if (command(CMD_TUNE, nf, &st) < 0) return -1;
@@ -559,6 +563,7 @@ int radio_start_chunks(int antennas, uint32_t flags, unsigned frames) {
     __atomic_store_n(&R.stop, 0, __ATOMIC_RELEASE); R.wr = R.rd = 0; R.carry = 0;
     R.gain_in = R.gain_now;
     memset(&R.st, 0, sizeof R.st);
+    R.st.tune_ms = R.tune_ms;
     R.good_us = now_us();
     if (pthread_create(&R.th, NULL, reader, NULL) != 0) return -1;
     R.running = 1;
