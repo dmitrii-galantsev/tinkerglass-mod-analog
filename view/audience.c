@@ -615,11 +615,17 @@ static int live_loop(int max, int rem, const aud_tile_t *cands, int nc, int want
     live_publish(s, pic, dbm, pts, rem);
     struct { unsigned hops, scans, fields, misses, restarts, slow; uint64_t hop_sum, visit_sum, tune_sum; unsigned hop_max; } S = { 0 };
     int64_t log_at = mono_ms();
-    int rc = 0, empty = 0, round_hops = 0, round_sum = 0;
+    int rc = 0, empty = 0, round_hops = 0, round_sum = 0, hold_c = -1;
+    int64_t hold_until = 0;
+    unsigned hold_n = 0;
     while (!*stop && !atomic_load(&A.end)) {
         int scan = 0, c;
         const int sw = atomic_exchange(&A.sel_want, -1);
-        if (sw >= 0 && sw < s->shown) c = s->slot[sw];  /* the ring moved: show that channel next */
+        if (sw >= 0 && sw < s->shown) {                 /* the ring moved: show that channel next, and keep the radio near it */
+            c = hold_c = s->slot[sw];
+            hold_until = mono_ms() + AUD_HOLD_MS;
+            hold_n = 0;
+        } else if (hold_c >= 0 && aud_sched_tile(s, hold_c) >= 0 && aud_hold_visit(mono_ms(), hold_until, &hold_n)) c = hold_c;
         else c = aud_sched_next(s, &scan);
         const int t = aud_sched_tile(s, c);
         tile_pic_t *p = t >= 0 ? pic[t] : spare;

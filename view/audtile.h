@@ -169,6 +169,7 @@ static inline int aud_tiles_build(aud_source_t src, const char *scan_text, int r
 #define AUD_BLANK_MS    3000                /* a tile without a picture this long gives its place up */
 #define AUD_FRESH_MS    10000               /* a channel seen live this recently may take a blank tile's place */
 #define AUD_SAME_MHZ    3
+#define AUD_HOLD_MS     1500                /* after the ring moves, most visits stay on the selected channel this long */
 #define AUD_SCAN_OPEN   2                   /* live visits between two sweep visits while a tile is free */
 #define AUD_SCAN_FULL   6                   /* the same once every tile has a channel */
 
@@ -355,6 +356,15 @@ static inline int aud_sched_report(aud_sched_t *s, int c, int64_t now, int good,
         }
     }
     return changed;
+}
+
+/* A pick leaves the radio tuned to the last channel visited, and the picture child takes it as it is: a pick on the
+ * channel the ring just moved to costs no tune. So while the pilot is choosing (`hold_until`), three visits in four
+ * go to the selected channel; `n` counts the visits since the ring moved. */
+static inline int aud_hold_visit(int64_t now, int64_t hold_until, unsigned *n)
+{
+    if (now >= hold_until) return 0;
+    return (*n)++ % 4 != 3;
 }
 
 /* Two files share the name analog.conf: the mod's settings in TG_PATH_CONFIG (audience_channels, audience_dwell,

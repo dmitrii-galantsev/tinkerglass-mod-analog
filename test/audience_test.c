@@ -1285,6 +1285,56 @@ static void live_tiles(void) {
     CHECK(atomic_load(&g_flags_seen) == RADIO_FLAGS);
 }
 
+/* The ring moves, and the pilot will pick: the radio stays near the selected channel, so a pick finds it tuned */
+static double hold_share(void) {
+    snprintf(g_dir, sizeof g_dir, "/tmp/tg-aud-XXXXXX");
+    assert(mkdtemp(g_dir));
+    snprintf(g_run, sizeof g_run, "%s/run", g_dir);
+    assert(mkdir(g_run, 0755) == 0);
+    char p[300];
+    snprintf(p, sizeof p, "%s/analog.conf", g_dir);
+    put(p, "mode=1\nband=R\nchannel=0\n");
+    g_settings[0] = 0;
+    memset((void *)g_bright, 0, sizeof g_bright);
+    static const int ON[] = { 5658, 5732, 5806, 5880 };
+    for (unsigned i = 0; i < 4; i++) g_bright[ON[i] - 5000] = 70;
+    g_mute = g_stuck = 0;
+    pthread_t th;
+    start_child(&th);
+    snprintf(p, sizeof p, "%s/%s", g_run, TG_AUDIENCE_SOCKET);
+    int ring = -1;
+    const int s = connect_to(p, &ring);
+    uint8_t *map = mmap(NULL, AUD_MAP_SIZE, PROT_READ, MAP_SHARED, ring, 0);
+    assert(map != MAP_FAILED);
+    for (int i = 0; i < 1000 && aud_hdr(map)->tiles < 4; i++) usleep(10000);
+    CHECK(aud_hdr(map)->tiles == 4);
+    usleep(300000);
+    aud_slot_t h;
+    int sel = 3, mhz = 0;
+    for (int k = 0; k < 3 && aud_ring_read(map, sel, &h, NULL) != 0; k++) usleep(1000);
+    mhz = h.mhz;
+    unsigned before[1000], total0 = 0, total1 = 0;
+    for (int i = 0; i < 1000; i++) { before[i] = (unsigned)g_visit_count[i]; total0 += before[i]; }
+    CHECK(send(s, "sel 3\n", 6, 0) == 6);
+    usleep(1200000);
+    for (int i = 0; i < 1000; i++) total1 += (unsigned)g_visit_count[i];
+    const unsigned mine = (unsigned)g_visit_count[mhz - 5000] - before[mhz - 5000], all = total1 - total0;
+    CHECK(send(s, "stop\n", 5, 0) == 5);
+    end_child(th);
+    close(s);
+    munmap(map, AUD_MAP_SIZE);
+    close(ring);
+    memset((void *)g_bright, 0, sizeof g_bright);
+    rm_rf(g_dir);
+    CHECK(all >= 6);
+    return all ? (double)mine / all : 0;
+}
+static void live_hold(void) {
+    const double held = hold_share();
+    printf("live hold: %.2f of the visits on the selected channel after a ring move\n", held);
+    CHECK(held >= 0.6);
+}
+
 int main(void) {
     tile_set();
     scale();
@@ -1304,6 +1354,7 @@ int main(void) {
     settings_files();
     live_child();
     live_tiles();
+    live_hold();
     rm_rf(g_fixed_dir);
     if (fails) { printf("%d checks failed\n", fails); return 1; }
     puts("ok");
