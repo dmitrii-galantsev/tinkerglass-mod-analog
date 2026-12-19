@@ -58,6 +58,6 @@ test("the Audience is declared: bin, menu entry after the ones C code counts, se
   assert.equal(mod.version, "0.6.0+tg.12");
   assert.deepEqual(contract, {
     $comment: contract.$comment, socket: "audience.sock", status: "audience.status", magic: 0x54474155, version: 1,
-    tiles_max: 8, width: 320, height: 240, clients_max: 4, min_hop_ms: 100, dwell_ms: 60, dwell_smooth_ms: 120, mosaic_fps: 5,
+    tiles_max: 8, width: 320, height: 240, clients_max: 4, min_hop_ms: 100, dwell_ms: 90, dwell_smooth_ms: 120, mosaic_fps: 5,
   });
 });

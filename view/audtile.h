@@ -323,6 +323,62 @@ static inline void aud_scale_nv12(const uint8_t *y, const uint8_t *cb, const uin
     aud_box(cr, 1, 320, 320, lines, uv + 1, 2, AUD_W, AUD_W / 2, AUD_H / 2);
 }
 
+/* ---- blending: each clear field of a channel averaged into its tile, across visits ---- */
+
+#define AUD_BLEND_MAX   6                   /* fields a tile averages at most: about one visit's worth plus the last */
+#define AUD_SCENE_DIFF  6                   /* mean |change| of the 16x16 luma block means that starts the tile over */
+#define AUD_BLK         16
+#define AUD_BLKS        ((AUD_W / AUD_BLK) * (AUD_H / AUD_BLK))
+
+typedef struct {
+    uint16_t q[AUD_TILE_BYTES];             /* the tile in 1/256 */
+    int n;                                  /* fields in it; 0: empty, the next field replaces it */
+} aud_blend_t;
+
+static inline void aud_blocks(const uint8_t *y, int shift, const uint16_t *q, int32_t out[AUD_BLKS])
+{
+    for (int b = 0; b < AUD_BLKS; b++) {
+        const int bx = (b % (AUD_W / AUD_BLK)) * AUD_BLK, by = (b / (AUD_W / AUD_BLK)) * AUD_BLK;
+        int32_t s = 0;
+        for (int r = 0; r < AUD_BLK; r++)
+            for (int c = 0; c < AUD_BLK; c++) {
+                const size_t i = (size_t)(by + r) * AUD_W + (size_t)(bx + c);
+                s += y ? y[i] : (int32_t)(q[i] >> shift);
+            }
+        out[b] = s / (AUD_BLK * AUD_BLK);
+    }
+}
+
+/* 1 when px is another scene than the tile: the block means average the noise out, so only a change of picture
+ * (a cut, a turn, another transmitter) passes the threshold */
+static inline int aud_scene_changed(const aud_blend_t *b, const uint8_t *px)
+{
+    int32_t a[AUD_BLKS], c[AUD_BLKS], sum = 0;
+    aud_blocks(px, 0, NULL, a);
+    aud_blocks(NULL, 8, b->q, c);
+    for (int i = 0; i < AUD_BLKS; i++) sum += abs(a[i] - c[i]);
+    return sum > AUD_SCENE_DIFF * AUD_BLKS;
+}
+
+/* Adds a clear field (a 320x240 NV12 tile) and writes the blended tile to out. Returns 1 when it started over. */
+static inline int aud_blend_field(aud_blend_t *b, const uint8_t *px, uint8_t *out)
+{
+    const int reset = b->n <= 0 || aud_scene_changed(b, px);
+    if (reset) {
+        for (int i = 0; i < AUD_TILE_BYTES; i++) b->q[i] = (uint16_t)(px[i] << 8);
+        b->n = 1;
+    } else {
+        if (b->n < AUD_BLEND_MAX) b->n++;
+        const int n = b->n;
+        for (int i = 0; i < AUD_TILE_BYTES; i++) {
+            const int q = b->q[i];
+            b->q[i] = (uint16_t)(q + (((int)px[i] << 8) - q) / n);
+        }
+    }
+    for (int i = 0; i < AUD_TILE_BYTES; i++) out[i] = (uint8_t)((b->q[i] + 128) >> 8);
+    return reset;
+}
+
 /* ---- the mosaic ---- */
 
 /* The tile's rectangle in the 640x480 frame Screen Cast shows (contract "Mosaic on cast.sock") */

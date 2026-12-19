@@ -82,7 +82,7 @@
     "height": 240,
     "clients_max": 4,
     "min_hop_ms": 100,
-    "dwell_ms": 60,
+    "dwell_ms": 90,
     "dwell_smooth_ms": 120,
     "mosaic_fps": 5
   }

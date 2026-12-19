@@ -45,6 +45,8 @@ static long g_last_fed[1000];           /* samples handed over in the last visit
 static _Atomic int g_visit_count[1000]; /* visits started on that MHz */
 static unsigned g_chunk_frames;         /* frames the last stream asked for in a request */
 static int g_noise_peak = 80;
+static double g_noise_amp = 0.08;       /* phase noise a sample */
+static int g_salt;                      /* 1: each visit's noise is new (the same picture, other noise) */
 
 static double urand(void) { g_rs ^= g_rs << 13; g_rs ^= g_rs >> 7; g_rs ^= g_rs << 17; return (double)(g_rs >> 11) / 9007199254740992.0; }
 
@@ -81,7 +83,7 @@ int radio_start_chunks(int antennas, uint32_t flags, unsigned frames) {
      * its own: nobody's transmitter is in step with the goggles */
     g_fed = 0;
     g_phase = 0;
-    g_rs = 88172645463325252ull ^ ((uint64_t)g_mhz * 2654435761u);
+    g_rs = 88172645463325252ull ^ ((uint64_t)g_mhz * 2654435761u) ^ (g_salt ? (uint64_t)g_starts * 0x9e3779b97f4a7c15ull : 0);
     g_n0 = 1000.0 + (g_mhz % 97) * 977.3;
     g_starts++;
     if (g_mhz >= 5000 && g_mhz < 6000) g_visit_count[g_mhz - 5000]++;
@@ -101,7 +103,7 @@ radio_frame_t *radio_next(int ms) {
     uint8_t *ph = f.u.bytes + sizeof f.u.h;
     for (int i = 0; i < n; i++) {
         const double at = (double)(g_fed + i);
-        g_phase += (b100 ? video(at, b100 / 100.0) : 0) + 0.08 * (urand() + urand() + urand() - 1.5);
+        g_phase += (b100 ? video(at, b100 / 100.0) : 0) + g_noise_amp * (urand() + urand() + urand() - 1.5);
         ph[i] = b100 ? (uint8_t)((long)lrint(g_phase * 256 / (2 * M_PI)) & 255) : (uint8_t)(urand() * 256);
     }
     g_fed += n;
@@ -801,7 +803,7 @@ static void early(void) {
     CHECK(g_done);
     pthread_join(th, NULL);
     g_stop = 0;
-    printf("early: live visit %ld samples, noise visit %ld samples (dwell %u)\n", g_last_fed[5658 - 5000], g_last_fed[5695 - 5000], RADIO_RATE / 1000 * 60);
+    printf("early: live visit %ld samples, noise visit %ld samples (dwell %u)\n", g_last_fed[5658 - 5000], g_last_fed[5695 - 5000], RADIO_RATE / 1000 * TG_AUDIENCE_DWELL_MS);
     CHECK(g_last_fed[5658 - 5000] > RADIO_RATE / 1000 * 15);                  /* a clear field still takes its ~20 ms */
     CHECK(g_last_fed[5695 - 5000] >= RADIO_RATE / 1000 * EARLY_MS);           /* checked once after EARLY_MS ... */
     CHECK(g_last_fed[5695 - 5000] <= RADIO_RATE / 1000 * (EARLY_MS + 2));     /* ... and not much later */
@@ -955,6 +957,76 @@ static void settings_files(void) {
     rm_rf(g_dir);
 }
 
+/* luma noise of the flat picture in a tile: the standard deviation over its middle */
+static double tile_noise(const uint8_t *px) {
+    double s = 0, s2 = 0;
+    int n = 0;
+    for (int y = 60; y < 200; y++)
+        for (int x = 60; x < 260; x++) { const double v = px[y * AUD_W + x]; s += v; s2 += v * v; n++; }
+    const double m = s / n;
+    return sqrt(s2 / n - m * m);
+}
+
+/* the tile of a noisy channel: one field (what the tile was) against every clear field of a visit blended over
+ * visits; and a new scene is shown as it is, not mixed with the old one */
+static void clean(void) {
+    memset((void *)g_bright, 0, sizeof g_bright);
+    g_bright[5806 - 5000] = 60;
+    g_mute = g_stuck = 0;
+    g_salt = 1;
+    atomic_store(&A.end, 0);              /* pick_tile left it set */
+    H = (typeof(H)){ .last_gain = RADIO_GAIN_NONE, .colour = 1 };
+    const aud_tile_t t = aud_tile_of(analog_band_index('R'), 4, 0);
+    static const double AMP[] = { 0.08, 0.5, 0.8 };
+    for (unsigned k = 0; k < sizeof AMP / sizeof *AMP; k++) {
+        g_noise_amp = AMP[k];
+        memset(&g_pic[0], 0, sizeof g_pic[0]);
+        const visit_t one = visit(&t, &g_pic[0], 10, 1, TG_AUDIENCE_DWELL_MS, &g_stop);
+        const double before = tile_noise(g_px);
+        memset(&g_pic[0], 0, sizeof g_pic[0]);
+        int fields = 0, resets = 0;
+        for (int i = 0; i < 4; i++) {
+            const visit_t v = visit(&t, &g_pic[0], 10, 1 << 20, TG_AUDIENCE_DWELL_MS, &g_stop);
+            fields += v.good;
+            resets += v.resets;
+        }
+        const double after = tile_noise(g_px);
+        printf("clean: noise %.2f: luma sd one field %.2f (%d), 4 visits blended %.2f (%d fields, %d resets, tile of %d)\n",
+               AMP[k], before, one.good, after, fields, resets, g_pic[0].bl.n);
+        CHECK(one.good == 1);
+        CHECK(fields >= 4 * 3);                         /* a 90 ms dwell holds 3 to 5 fields */
+        if (AMP[k] <= 0.5) CHECK(resets == 1);          /* the same scene throughout (heavier noise moves the block means too) */
+        if (AMP[k] >= 0.5) CHECK(after < 0.6 * before);
+    }
+    /* a new scene: the tile is the new picture, not a mix */
+    g_noise_amp = 0.08;
+    g_bright[5806 - 5000] = 95;
+    const visit_t v = visit(&t, &g_pic[0], 10, 1 << 20, TG_AUDIENCE_DWELL_MS, &g_stop);
+    CHECK(v.resets >= 1);
+    uint8_t want[AUD_TILE_BYTES];
+    memset(&g_pic[1], 0, sizeof g_pic[1]);
+    visit(&t, &g_pic[1], 10, 1, TG_AUDIENCE_DWELL_MS, &g_stop);
+    memcpy(want, g_px, sizeof want);
+    memset(&g_pic[1], 0, sizeof g_pic[1]);
+    visit(&t, &g_pic[0], 10, 1 << 20, TG_AUDIENCE_DWELL_MS, &g_stop);
+    const double d = fabs(mean(g_px, AUD_W, 60, 60, 200, 140) - mean(want, AUD_W, 60, 60, 200, 140));
+    printf("clean: after the change the tile is %.2f off the new picture\n", d);
+    CHECK(d < 2.0);
+    /* pure: a field of another scene starts over, the same scene averages */
+    static aud_blend_t b;
+    static uint8_t f1[AUD_TILE_BYTES], f2[AUD_TILE_BYTES], out[AUD_TILE_BYTES];
+    memset(&b, 0, sizeof b);
+    memset(f1, 100, sizeof f1);
+    memset(f2, 104, sizeof f2);
+    CHECK(aud_blend_field(&b, f1, out) == 1 && out[0] == 100);
+    CHECK(aud_blend_field(&b, f2, out) == 0 && out[0] == 102 && b.n == 2);
+    memset(f2, 140, sizeof f2);
+    CHECK(aud_blend_field(&b, f2, out) == 1 && out[0] == 140 && b.n == 1);
+    g_salt = 0;
+    g_noise_amp = 0.08;
+    memset((void *)g_bright, 0, sizeof g_bright);
+}
+
 int main(void) {
     tile_set();
     scale();
@@ -963,6 +1035,7 @@ int main(void) {
     controls();
     ring();
     pick_tile();
+    clean();
     end_to_end();
     idle();
     early();
