@@ -43,6 +43,9 @@ int  radio_ready(void);                 /* the hook, and the firmware's tables a
 int  radio_tune(int mhz);               /* only while not streaming */
 #define RADIO_ALL       0x0f            /* the radio sends the best antenna, millisecond by millisecond (IQP_FMT_ANT) */
 int  radio_start(int antennas, uint32_t flags);     /* RADIO_ALL, or 1, 2, 4 or 8 for one of them */
+/* radio_start with `frames` frames a request (1..256; the picture's radio_start uses CHUNK). radio_stop waits out the
+ * request in flight and the one sent ahead, so short requests make a stop short. */
+int  radio_start_chunks(int antennas, uint32_t flags, unsigned frames);
 /* Receive gain in dB on the radio's own scale. While streaming a change costs no samples (a few lines); at 20 MHz about
  * one in 500-1000 stalls the radio, which then restarts (radio.c) */
 #define RADIO_GAIN_MIN  (-40)

@@ -13,9 +13,10 @@
 #define FS 15360000.0
 static const double PL = FS / 15734.2657;
 static const double US = FS / 1e6;
-/* 13b7 numbers (aud-hw): visit 177.4 ms on noise with hop (tune + start) 41.6 ms and 60 ms of samples:
- * the rest is stream start, stop and teardown, modelled as a fixed cost. */
-static const double HOP_MS = 41.6, STOP_MS = 75.0;
+/* 13b7 numbers (aud-hw): visit 177.4 ms on noise with hop (tune + start) 41.6 ms and 60 ms of samples. The rest is
+ * stream start and teardown (fixed, 23.8 ms) plus what radio_stop waits out: the request in flight (half a request on
+ * average) and the one sent ahead (a whole one), 1.5 * chunk frames. A 64-frame chunk gives the measured 75 ms. */
+static const double HOP_MS = 41.6, STOP_FIXED_MS = 23.8;
 static const double FRAME_MS = 8176.0 / 15360.0;          /* 0.5323 ms */
 
 static double now_ms(void) {
@@ -63,6 +64,7 @@ static void fixture_init(void) {
 
 /* ---- the pretended radio, paced like 13b7 ---- */
 static _Atomic int g_mhz, g_streaming, g_starts;
+static unsigned g_chunk = 64;                              /* frames per stream request */
 static double g_frame_start;
 static uint32_t g_fed, g_frame;
 static long g_visits[8][1000];                             /* per tile (Raceband R1..R8): start times */
@@ -77,8 +79,9 @@ int radio_tune(int mhz) {
     g_mhz = mhz;
     return 0;
 }
-int radio_start(int antennas, uint32_t flags) {
+int radio_start_chunks(int antennas, uint32_t flags, unsigned frames) {
     (void)antennas; (void)flags;
+    g_chunk = frames;
     g_streaming = 1;
     g_fed = 0; g_frame = 0;
     g_frame_start = now_ms();
@@ -90,8 +93,9 @@ int radio_start(int antennas, uint32_t flags) {
     g_starts++;
     return 0;
 }
+int radio_start(int antennas, uint32_t flags) { return radio_start_chunks(antennas, flags, 64); }
 void radio_stop(void) {
-    const double end = now_ms() + STOP_MS;
+    const double end = now_ms() + STOP_FIXED_MS + 1.5 * (double)g_chunk * FRAME_MS;
     while (now_ms() < end) usleep(1000);
     g_streaming = 0;
 }

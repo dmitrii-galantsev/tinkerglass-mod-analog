@@ -63,6 +63,7 @@ _Static_assert(AUD_W == TG_AUDIENCE_WIDTH && AUD_H == TG_AUDIENCE_HEIGHT, "audti
 #define LOG_MS        10000
 #define ALIVE_MS      1000              /* service.c ends a child whose analog.status is older than 6 s */
 #define EARLY_MS      8                 /* no sync by here: no picture on the channel (aud_no_signal) */
+#define CHUNK_FRAMES  4                 /* frames a stream request: radio_stop waits out two requests, so keep them short */
 
 static struct {
     aud_tile_t tile[AUD_TILES_MAX];
@@ -311,7 +312,7 @@ static visit_t visit(const aud_tile_t *t, int gain, int want, uint32_t dwell_ms,
     const int64_t tuned = mono_ms();
     H.last_tune_ms = tuned;
     radio_gain(gain);
-    if (radio_tune(t->mhz) < 0 || radio_start(RADIO_ALL, RADIO_FLAGS) < 0) {
+    if (radio_tune(t->mhz) < 0 || radio_start_chunks(RADIO_ALL, RADIO_FLAGS, CHUNK_FRAMES) < 0) {
         v.failed = 1;
         v.visit_ms = (int)(mono_ms() - begin);
         return v;
