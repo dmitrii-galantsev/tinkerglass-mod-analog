@@ -7,8 +7,9 @@ to solder: **ANALOG** is one more aircraft in the stock Select Aircraft menu.
 VTX ))) the goggles' O4 radio ─ receive hook ─USB─► analog_view ─ FM, NTSC/PAL ─► VIDEO0, below the stock UI
 ```
 
-Status: **experimental picture controls**, the clean picture for Screen Cast (30 or 60 fps) and recording
-by Back twice or at sync lock, on upstream Analog 0.6.0, as 0.6.0+tg.12. Keep the controls neutral outside bench tests. Goggles 3 with firmware 01.00.1600 (build 38460) only. On anything else the mod changes
+Status: **experimental picture controls**, the clean picture for Screen Cast (30 or 60 fps), recording by Back
+twice or at sync lock, and the Audience grid, on upstream Analog 0.6.0, as 0.6.0+tg.12. Recording by itself has not yet made a real
+recording on hardware, and the Audience tiles were seen only with noise. Keep the controls neutral outside bench tests. Goggles 3 with firmware 01.00.1600 (build 38460) only. On anything else the mod changes
 nothing. For upstream validation without these controls, see
 [docs/safety.md](https://github.com/tinkerglass-org/tinkerglass/blob/main/docs/safety.md).
 
