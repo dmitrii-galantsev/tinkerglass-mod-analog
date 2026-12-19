@@ -9,6 +9,8 @@
 #define AUD_MIN_HOP_MS 20               /* the host's radio is a few ms away, not a hundred */
 static char g_settings[240];            /* the mod's settings file (TG_PATH_CONFIG/analog.conf), empty: none */
 #define AUD_SETTINGS g_settings
+static int g_idle_ms = 60000;           /* no client for this long ends the child: far off, but for the test of it */
+#define AUD_IDLE_MS g_idle_ms
 #include "../view/audience.c"
 #include <assert.h>
 #include <ftw.h>
@@ -700,6 +702,54 @@ static void end_to_end(void) {
     rm_rf(g_dir);
 }
 
+/* nobody there (the app was killed, or a restarted child finds none): the child ends itself, 0, radio left tuned for
+ * the picture; a grid client or a Screen Cast viewer keeps it */
+static void idle(void) {
+    snprintf(g_dir, sizeof g_dir, "/tmp/tg-aud-XXXXXX");
+    assert(mkdtemp(g_dir));
+    snprintf(g_run, sizeof g_run, "%s/run", g_dir);
+    assert(mkdir(g_run, 0755) == 0);
+    char p[300];
+    snprintf(p, sizeof p, "%s/analog.conf", g_dir);
+    put(p, "mode=1\naudience_channels=Raceband\n");
+    memset((void *)g_bright, 0, sizeof g_bright);
+    g_bright[5658 - 5000] = 75;
+    g_mute = g_stuck = 0;
+    g_idle_ms = 1000;
+    const int tuned0 = atomic_load(&g_tuned_closes);
+    pthread_t th;
+
+    start_child(&th);                                   /* no client at all */
+    end_child(th);
+    CHECK(g_rc == 0 && atomic_load(&g_tuned_closes) == tuned0 + 1);
+    snprintf(p, sizeof p, "%s/analog.cmd", g_dir);
+    CHECK(access(p, F_OK) != 0);                        /* the service takes a 0 exit as the way back to the picture */
+
+    snprintf(p, sizeof p, "%s/audience.sock", g_run);
+    start_child(&th);
+    int ring;
+    int s = connect_to(p, &ring);
+    usleep(2500000);
+    CHECK(!g_done);                                     /* a client, however quiet, is somebody */
+    close(s);
+    close(ring);
+    end_child(th);                                      /* gone: a second's grace, then it ends */
+    CHECK(g_rc == 0);
+
+    start_child(&th);
+    snprintf(p, sizeof p, "%s/%s", g_run, TG_CAST_SOCKET);
+    int cring;
+    s = connect_to(p, &cring);
+    usleep(2500000);
+    CHECK(!g_done);                                     /* a viewer of Screen Cast can pick */
+    close(s);
+    close(cring);
+    end_child(th);
+    CHECK(g_rc == 0);
+    g_idle_ms = 60000;
+    rm_rf(g_dir);
+}
+
 /* an empty channel is cut short after EARLY_MS of samples, a live one still decodes a whole field */
 static void early(void) {
     snprintf(g_dir, sizeof g_dir, "/tmp/tg-aud-XXXXXX");
@@ -873,6 +923,7 @@ int main(void) {
     ring();
     pick_tile();
     end_to_end();
+    idle();
     early();
     adapt();
     watchdog();

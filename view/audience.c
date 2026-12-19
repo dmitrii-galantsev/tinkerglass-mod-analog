@@ -54,6 +54,9 @@ _Static_assert(AUD_W == TG_AUDIENCE_WIDTH && AUD_H == TG_AUDIENCE_HEIGHT, "audti
 #ifndef AUD_MIN_HOP_MS                  /* the host test's pretended radio is a few ms away */
 #define AUD_MIN_HOP_MS TG_AUDIENCE_MIN_HOP_MS
 #endif
+#ifndef AUD_IDLE_MS                     /* no grid app and no Screen Cast viewer for this long ends the audience */
+#define AUD_IDLE_MS 5000
+#endif
 #ifndef AUD_SETTINGS                    /* the host test points this at its own settings file */
 #define AUD_SETTINGS TG_PATH_CONFIG "/" SETTINGS_FILE
 #endif
@@ -237,7 +240,7 @@ static void *service_thread(void *unused) {
     (void)unused;
     int cl[AUD_CLIENTS_MAX], len[AUD_CLIENTS_MAX], n = 0;
     char buf[AUD_CLIENTS_MAX][80];
-    int64_t next_mosaic = 0, status_at = 0, alive_at = 0;
+    int64_t next_mosaic = 0, status_at = 0, alive_at = 0, seen_at = mono_ms();
     unsigned status_cycle = ~0u, visits = 0;
     while (!atomic_load(&A.quit)) {
         struct pollfd pf[2 + AUD_CLIENTS_MAX];
@@ -277,6 +280,15 @@ static void *service_thread(void *unused) {
             }
         }
         const int64_t now = mono_ms();
+        /* Nobody to look at the tiles: the app left without a stop (killed, or the service restarted a dead child
+         * after it closed), and the radio would hop under a black plane for ever. A cast viewer counts as someone,
+         * as it can pick. The start counts too, for the app to connect. */
+        if (n > 0 || cast_wanted()) seen_at = now;
+        else if (now - seen_at >= AUD_IDLE_MS && !atomic_load(&A.end)) {
+            fprintf(stderr, "audience: t=%lld nobody is looking: back to the picture\n", (long long)now);
+            atomic_store(&A.leave_tuned, 1);
+            atomic_store(&A.end, 1);
+        }
         if (cast_wanted() && now >= next_mosaic) {
             next_mosaic = now + 1000 / TG_AUDIENCE_MOSAIC_FPS;
             mosaic();
