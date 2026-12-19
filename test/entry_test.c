@@ -440,6 +440,12 @@ int main(void)
         CHECK(access(req, F_OK) != 0 && access(taken, F_OK) != 0, "and taken once");
         rq = fopen(req, "w"); if (rq) { fputs("off", rq); fclose(rq); }
         CHECK(rec_request() == REC_ASK_STOP, "off: stop");
+        rq = fopen(req, "w"); if (rq) { fputs("on\n", rq); fclose(rq); }
+        CHECK(rec_request() == REC_ASK_START, "on with a newline, as echo writes it: start");
+        rq = fopen(req, "w"); if (rq) { fputs("off\r\n", rq); fclose(rq); }
+        CHECK(rec_request() == REC_ASK_STOP, "off with CRLF: stop");
+        rq = fopen(req, "w"); if (rq) { fputs("on  \t\n", rq); fclose(rq); }
+        CHECK(rec_request() == REC_ASK_START, "trailing blanks and a newline: start");
         rq = fopen(req, "w"); if (rq) fclose(rq);
         CHECK(rec_request() == REC_ASK_OTHER, "an empty file, as Back twice writes: toggle");
         rq = fopen(req, "w"); if (rq) { fputs("maybe", rq); fclose(rq); }

@@ -477,6 +477,8 @@ static int rec_request(void)
     close(fd);
     unlink(taken);
     v[n > 0 ? n : 0] = 0;
+    size_t l = strlen(v);               /* trailing space or newline: a file written with echo */
+    while (l && (v[l - 1] == '\n' || v[l - 1] == '\r' || v[l - 1] == ' ' || v[l - 1] == '\t')) v[--l] = 0;
     return !strcmp(v, "on") ? REC_ASK_START : !strcmp(v, "off") ? REC_ASK_STOP : REC_ASK_OTHER;
 }
 
