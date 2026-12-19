@@ -10,7 +10,7 @@ VTX ))) the goggles' O4 radio ─ receive hook ─USB─► analog_view ─ FM, 
 Status: **experimental picture controls**, the clean picture for Screen Cast (30 or 60 fps), recording by Back
 twice or at sync lock, and the Audience (with a scan of every channel that puts the live ones on tiles, and a speed pass: a sweep that
 backs off, a dwell cut to what the radio allows, no radio reload on opening, a 3-tile layout), on upstream Analog
-0.7.0 (the radio's small pieces and its naps between them), as 0.7.0+tg.15. Upstream 0.7.0 under our additions (I/Q capture, Screen Cast, Audience, auto recording) has not run on the goggles yet. Recording by itself has not yet made a real recording on hardware. The Audience tiles with a
+0.7.0 (the radio's small pieces and its naps between them), as 0.7.0+tg.15. Upstream 0.7.0's streaming ran on the goggles on 2026-12-19 on noise only (10 and 20 MHz, 4 to 7 minutes each, 0 radio restarts; no PAL, no transmitter). Recording by itself has not yet made a real recording on hardware. The Audience tiles with a
 real picture were seen by the owner on 2026-12-19; every Audience speed number (visits a second, time to find a
 pilot, open and pick times) is from host simulation, not measured on the goggles. Keep the controls neutral outside bench tests. Goggles 3 with firmware 01.00.1600 (build 38460) only. On anything else the mod changes
 nothing. For upstream validation without these controls, see
@@ -321,6 +321,7 @@ In the mod's run folder (`run/analog/`):
 |---|---|---|
 | `status` | the preload's entry worker | Home's row, card, LIVE line and pill ([docs/mods.md](https://github.com/tinkerglass-org/tinkerglass/blob/main/docs/mods.md), Home): off (grey, the remembered channel), starting or searching (amber), a search done or the list open (blue), a picture (green: channel, standard, signal), no video (amber), the service gave up (red) |
 | `service.log` | service and its children | what they print, every line whole and starting `[seconds.millis]` of the monotonic clock, when it was printed; emptied at 256 KiB; the console's Logs shows it as Analog |
+| `service-dji.log` | the same pipes | the lines DJI's libraries print into them (`DUSS<nn> :<module>:`, about 60 a minute while a picture runs), stamped and whole the same way; emptied at 64 KiB; not in the console's Logs (it has five sources): read it with `cat` or `tg dev shell` (contract `service_log`) |
 | `audience.sock`, `audience.status` | audience | the Audience's tile ring (a memfd, up to 4 clients; `sel <slot>`, `pick <slot>`, `stop` as lines back) and its tile list, one line a tile, replaced once a round; absent while no audience runs (contract `audience`) |
 | `cast.sock` | picture, audience | Screen Cast's way to the picture ([view/cast.c](view/cast.c), contract `cast`): a viewer gets a shared-memory ring of NV12 frames, each one decoded field without the UI or HUD at 640x480 (4:3) or 640x360 (16:9), 30 a second, or every field at 60 when the viewer sends the byte 60 (10 with no signal), written only while a viewer is connected |
 
