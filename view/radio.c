@@ -216,7 +216,7 @@ int radio_open(void) {
     static pthread_once_t once = PTHREAD_ONCE_INIT;         /* for all streams of the program */
     if (pthread_once(&once, cond_init) != 0 || attach(0) < 0) return -1;
     R.buf = malloc((size_t)URBS * RADIO_FRAME_MAX);
-    R.urb = RADIO_FRAME;
+    R.urb = RADIO_FRAME + 1024u;
     R.ring = malloc(RING * sizeof *R.ring);
     R.gain_ok = gain_known();
     if (!R.gain_ok) fprintf(stderr, "radio: unknown firmware, the gain stays automatic\n");
@@ -346,6 +346,11 @@ static int chunk(const req_t *q, const req_t *next) {
     if (read_exact(&st, sizeof st) < 0 || st.magic != IQP_STATS_MAGIC) return -1;
     pthread_mutex_lock(&R.mu);
     R.st.ring_lost += st.lost; R.st.paused += st.paused; R.st.pauses += st.pauses;
+    if (st.lat[3] && st.cycles_per_tick) {
+        const double us = 1000.0 / st.cycles_per_tick, least = st.lat[2] * us;
+        R.st.lat_us += st.lat[0] * us; R.st.lat_n += st.lat[3];
+        if (!R.st.lat_least || least < R.st.lat_least) R.st.lat_least = (float)least;
+    }
     R.st.pack_cycles += (uint64_t)st.pack_cycles_hi << 32 | st.pack_cycles_lo; R.st.packed += st.samples; R.st.usb_cycles += (uint64_t)st.usb_cycles_hi << 32 | st.usb_cycles_lo;
     pthread_mutex_unlock(&R.mu);
     R.good_us = now_us();
@@ -500,7 +505,7 @@ static int stream(void) {
 
 static void *reader(void *arg) {
     (void)arg;
-    struct sched_param sp = { .sched_priority = 10 };
+    struct sched_param sp = { .sched_priority = RADIO_PRIO };
     pthread_setschedparam(pthread_self(), SCHED_FIFO, &sp);
     for (int tries = 0;; tries++) {
         const uint32_t before = R.st.frames;        /* only this thread writes it */
@@ -531,7 +536,9 @@ int radio_start(int antennas, uint32_t flags) {
     const int cp = (flags & IQP_F_CP_OFFLOAD) && (flags & IQP_F_FOUR) && antennas == RADIO_ALL;
     const int four = !cp && (flags & IQP_F_FOUR) && antennas == RADIO_ALL, raw = four || ((flags & IQP_F_COMBINE) && antennas == RADIO_ALL);
     const unsigned hdr = (unsigned)sizeof(struct iqp_frame_hdr);
-    R.urb = four ? RADIO_FRAME_MAX : raw || cp ? RADIO_FRAME_2 : RADIO_FRAME;
+    /* one packet more than a frame: the zero-length packet the radio ends every frame with then completes the frame's own
+     * transfer, not an empty one of its own (measured: half of all reaps were empty) */
+    R.urb = four ? RADIO_FRAME_MAX : (raw || cp ? RADIO_FRAME_2 : RADIO_FRAME) + 1024u;
     R.first = (req_t){ MAGIC, CMD_IQ_STREAM_PACKED, { CHUNK, (uint32_t)antennas,
         four ? (RADIO_FRAME_MAX - 1024u - hdr) / 8u : cp ? (RADIO_FRAME_2 - hdr - IQP_IQ8_MRC4_PRELUDE) / 2u :
         raw ? (RADIO_FRAME_2 - hdr - IQP_PH8X2_PRELUDE) / 2u : RADIO_FRAME - hdr, flags | IQP_F_KEEP } };

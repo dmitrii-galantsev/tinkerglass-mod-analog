@@ -31,9 +31,11 @@
 #define PACE_V_MIN   1112               /* what is tried; the panel's own 100 Hz have 1112 */
 #define PACE_V_MAX   1320
 
-#define PACE_AHEAD   1000.0             /* aim: the latest rows are written this long before they are shown. Measured: a field's latest
-                                         * rows come 0.5 ms later than the aim is counted from in 0.6 % of the fields, 0.75 ms in 0.1 %,
-                                         * 1 ms in 0.015 %; with a clock that follows, that is how many have rows shown a refresh late */
+#define PACE_AHEAD   750.0              /* aim: the latest rows are written this long before they are shown. Measured: a field's latest
+                                         * rows come 0.5 ms later than the aim is counted from in 0.4 % of the fields, 0.75 ms in 0.06 %
+                                         * (2026-12-18, v0.5.0). Since then the rows come sooner, but the radio's few late frames
+                                         * do not: 0.1 % in flight, 0.2 to 0.3 % on the bench. With a clock that follows, that is
+                                         * how many have rows shown a refresh late. A median row waits about 0.8 ms longer than the latest. Seen blind at 0.75: nothing */
 #define PACE_LATE    150.0              /* closer than this, or further than that: set it again */
 #define PACE_FAR     6000.0
 #define PACE_NEAR    2500.0             /* instead of that when a new picture begins: then a blink costs least */
@@ -52,7 +54,7 @@
 #define PACE_TRIM    ((double)TG_CLOCK_MOST_PPM)        /* ppm: how far the clock may be moved to follow */
 #define PACE_FIT     20.0               /* ppm: a timing may be this far from the camera, the clock does the rest. Within that there
                                          * is always one whose rows take the camera's time to 0.1 ms over the picture */
-#define PACE_PULL    0.1                /* ppm for a us off the aim: back in 10 s */
+#define PACE_PULL    0.3                /* ppm for a us off the aim: back in 3.3 s, a start 0.7 ms late settles in ~13 s (simulated) */
 #define PACE_LEARN   0.0025             /* the same a second, kept: what the camera's rate and the skew were measured wrong by */
 #define PACE_CLOSE   100.0              /* us from the aim: no more than that is learnt from */
 #define PACE_STEP    1.0                /* ppm a refresh: the clock is not moved faster */

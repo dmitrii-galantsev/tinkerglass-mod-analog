@@ -76,26 +76,70 @@ static void pad(uint8_t *line, const uint8_t *src, int in) {
     memset(line + PAD + in, src[in - 1], PAD);
 }
 
-static void across(const uint8_t *src, int in, uint8_t *dst, const group_t *g, int groups) {
-    uint8_t line[FIELD_W + 2 * PAD];
-    pad(line, src, in);
-    for (int i = 0; i < groups; i++, dst += GROUP) {
-        const uint8_t *s = line + PAD + g->base[i];
 #ifdef __ARM_NEON
-        const uint8x16_t v = vld1q_u8(s);
-        const uint8x16x4_t ix = { { vld1q_u8(g->idx[0][i]), vld1q_u8(g->idx[1][i]), vld1q_u8(g->idx[2][i]), vld1q_u8(g->idx[3][i]) } };
-        const uint8x16x4_t w = { { vld1q_u8(g->w[0][i]), vld1q_u8(g->w[1][i]), vld1q_u8(g->w[2][i]), vld1q_u8(g->w[3][i]) } };
-        const uint8x16_t a = vqtbl1q_u8(v, ix.val[0]), b = vqtbl1q_u8(v, ix.val[1]);
-        const uint8x16_t c = vqtbl1q_u8(v, ix.val[2]), d = vqtbl1q_u8(v, ix.val[3]);
-        uint16x8_t lo = vmlal_u8(vmull_u8(vget_low_u8(b), vget_low_u8(w.val[1])), vget_low_u8(c), vget_low_u8(w.val[2]));
-        uint16x8_t hi = vmlal_high_u8(vmull_high_u8(b, w.val[1]), c, w.val[2]);
-        lo = vqsubq_u16(lo, vmlal_u8(vmull_u8(vget_low_u8(a), vget_low_u8(w.val[0])), vget_low_u8(d), vget_low_u8(w.val[3])));
-        hi = vqsubq_u16(hi, vmlal_high_u8(vmull_high_u8(a, w.val[0]), d, w.val[3]));
-        vst1q_u8(dst, vqrshrn_high_n_u16(vqrshrn_n_u16(lo, 7), hi, 7));
+/* The compiler pairs loads of neighbouring 16 bytes into an LDP of two Q registers, which costs 6 cycles on these cores
+ * against 1 each for two single loads (llvm-mca's A55 model); a pointer it cannot see through keeps them apart */
+static inline const uint8_t *hide(const uint8_t *p) { __asm__("" : "+r"(p)); return p; }
+static inline uint8x16_t filter16w(uint8x16_t a, uint8x16_t b, uint8x16_t c, uint8x16_t d, uint8x16_t w0, uint8x16_t w1, uint8x16_t w2, uint8x16_t w3) {
+    uint16x8_t lo = vmlal_u8(vmull_u8(vget_low_u8(b), vget_low_u8(w1)), vget_low_u8(c), vget_low_u8(w2));
+    uint16x8_t hi = vmlal_high_u8(vmull_high_u8(b, w1), c, w2);
+    lo = vqsubq_u16(lo, vmlal_u8(vmull_u8(vget_low_u8(a), vget_low_u8(w0)), vget_low_u8(d), vget_low_u8(w3)));
+    hi = vqsubq_u16(hi, vmlal_high_u8(vmull_high_u8(a, w0), d, w3));
+    return vqrshrn_high_n_u16(vqrshrn_n_u16(lo, 7), hi, 7);
+}
+#endif
+
+/* Two lines through the same tables (luma two lines, or a line's Cb and Cr): their eight table loads are shared, and the
+ * second line's filter fills the first one's multiply latency, on which these in-order cores otherwise wait
+ * (llvm-mca's A55 model: 41 cycles a group for one line alone, 27 a line for two) */
+static void across2(const uint8_t *src0, const uint8_t *src1, int in, uint8_t *dst0, uint8_t *dst1, const group_t *g, int groups) {
+    uint8_t line0[FIELD_W + 2 * PAD], line1[FIELD_W + 2 * PAD];
+    pad(line0, src0, in);
+    pad(line1, src1, in);
+    for (int i = 0; i < groups; i++) {
+        const uint8_t *s0 = line0 + PAD + g->base[i], *s1 = line1 + PAD + g->base[i];
+#ifdef __ARM_NEON
+        const uint8x16_t v0 = vld1q_u8(s0), v1 = vld1q_u8(s1);
+        const uint8x16_t i0 = vld1q_u8(g->idx[0][i]), i1 = vld1q_u8(g->idx[1][i]), i2 = vld1q_u8(g->idx[2][i]), i3 = vld1q_u8(g->idx[3][i]);
+        const uint8x16_t w0 = vld1q_u8(g->w[0][i]), w1 = vld1q_u8(g->w[1][i]), w2 = vld1q_u8(g->w[2][i]), w3 = vld1q_u8(g->w[3][i]);
+        vst1q_u8(dst0 + i * GROUP, filter16w(vqtbl1q_u8(v0, i0), vqtbl1q_u8(v0, i1), vqtbl1q_u8(v0, i2), vqtbl1q_u8(v0, i3), w0, w1, w2, w3));
+        vst1q_u8(dst1 + i * GROUP, filter16w(vqtbl1q_u8(v1, i0), vqtbl1q_u8(v1, i1), vqtbl1q_u8(v1, i2), vqtbl1q_u8(v1, i3), w0, w1, w2, w3));
 #else
         for (int k = 0; k < GROUP; k++) {
             const uint8_t w[4] = { g->w[0][i][k], g->w[1][i][k], g->w[2][i][k], g->w[3][i][k] };
-            dst[k] = tap4(s[g->idx[0][i][k]], s[g->idx[1][i][k]], s[g->idx[2][i][k]], s[g->idx[3][i][k]], w);
+            dst0[i * GROUP + k] = tap4(s0[g->idx[0][i][k]], s0[g->idx[1][i][k]], s0[g->idx[2][i][k]], s0[g->idx[3][i][k]], w);
+            dst1[i * GROUP + k] = tap4(s1[g->idx[0][i][k]], s1[g->idx[1][i][k]], s1[g->idx[2][i][k]], s1[g->idx[3][i][k]], w);
+        }
+#endif
+    }
+}
+
+/* One line: two groups at a time, for the same reason (36 cycles a group) */
+static void across(const uint8_t *src, int in, uint8_t *dst, const group_t *g, int groups) {
+    uint8_t line[FIELD_W + 2 * PAD];
+    pad(line, src, in);
+    int i = 0;
+#ifdef __ARM_NEON
+    for (; i + 2 <= groups; i += 2) {
+        const uint8x16_t v0 = vld1q_u8(line + PAD + g->base[i]), v1 = vld1q_u8(line + PAD + g->base[i + 1]);
+        const uint8x16_t a0 = vqtbl1q_u8(v0, vld1q_u8(g->idx[0][i])), b0 = vqtbl1q_u8(v0, vld1q_u8(g->idx[1][i]));
+        const uint8x16_t c0 = vqtbl1q_u8(v0, vld1q_u8(g->idx[2][i])), d0 = vqtbl1q_u8(v0, vld1q_u8(g->idx[3][i]));
+        const uint8x16_t a1 = vqtbl1q_u8(v1, vld1q_u8(g->idx[0][i + 1])), b1 = vqtbl1q_u8(v1, vld1q_u8(g->idx[1][i + 1]));
+        const uint8x16_t c1 = vqtbl1q_u8(v1, vld1q_u8(g->idx[2][i + 1])), d1 = vqtbl1q_u8(v1, vld1q_u8(g->idx[3][i + 1]));
+        vst1q_u8(dst + i * GROUP, filter16w(a0, b0, c0, d0, vld1q_u8(g->w[0][i]), vld1q_u8(g->w[1][i]), vld1q_u8(g->w[2][i]), vld1q_u8(g->w[3][i])));
+        vst1q_u8(dst + (i + 1) * GROUP, filter16w(a1, b1, c1, d1, vld1q_u8(g->w[0][i + 1]), vld1q_u8(g->w[1][i + 1]), vld1q_u8(g->w[2][i + 1]), vld1q_u8(g->w[3][i + 1])));
+    }
+#endif
+    for (; i < groups; i++) {
+        const uint8_t *s = line + PAD + g->base[i];
+#ifdef __ARM_NEON
+        const uint8x16_t v = vld1q_u8(s);
+        vst1q_u8(dst + i * GROUP, filter16w(vqtbl1q_u8(v, vld1q_u8(g->idx[0][i])), vqtbl1q_u8(v, vld1q_u8(g->idx[1][i])), vqtbl1q_u8(v, vld1q_u8(g->idx[2][i])),
+                                            vqtbl1q_u8(v, vld1q_u8(g->idx[3][i])), vld1q_u8(g->w[0][i]), vld1q_u8(g->w[1][i]), vld1q_u8(g->w[2][i]), vld1q_u8(g->w[3][i])));
+#else
+        for (int k = 0; k < GROUP; k++) {
+            const uint8_t w[4] = { g->w[0][i][k], g->w[1][i][k], g->w[2][i][k], g->w[3][i][k] };
+            dst[i * GROUP + k] = tap4(s[g->idx[0][i][k]], s[g->idx[1][i][k]], s[g->idx[2][i][k]], s[g->idx[3][i][k]], w);
         }
 #endif
     }
@@ -150,7 +194,7 @@ static void across3(const uint8_t *src, int in, uint8_t *dst) {
 #define OSD_SURE  16
 
 PER_WIDTH void find_text(scaler_t *s, int l, int width) {
-    const uint8_t *p = s->across[0] + (size_t)l * width;
+    const uint8_t *p = s->across[l % RING];
     uint8_t *text = s->text[l];
     unsigned n = 0;
     int b = 0;
@@ -159,7 +203,8 @@ PER_WIDTH void find_text(scaler_t *s, int l, int width) {
      * moves to general registers cost ~40 cycles a block on an A55 */
     for (; b + 8 <= width / OSD_BLOCK; b += 8, p += 8 * OSD_BLOCK) {
         uint8x16_t x[8];
-        for (int i = 0; i < 8; i++) x[i] = vld1q_u8(p + i * OSD_BLOCK);
+        const uint8_t *odd = hide(p + OSD_BLOCK);       /* no LDP (hide()) */
+        for (int i = 0; i < 8; i++) x[i] = vld1q_u8((i & 1 ? odd : p) + (i & ~1) * OSD_BLOCK);
         const uint8x16_t h4 = vpmaxq_u8(vpmaxq_u8(vpmaxq_u8(x[0], x[1]), vpmaxq_u8(x[2], x[3])), vpmaxq_u8(vpmaxq_u8(x[4], x[5]), vpmaxq_u8(x[6], x[7])));
         const uint8x16_t l4 = vpminq_u8(vpminq_u8(vpminq_u8(x[0], x[1]), vpminq_u8(x[2], x[3])), vpminq_u8(vpminq_u8(x[4], x[5]), vpminq_u8(x[6], x[7])));
         const uint8x8_t hi = vpmax_u8(vget_low_u8(h4), vget_high_u8(h4)), lo = vpmin_u8(vget_low_u8(l4), vget_high_u8(l4));
@@ -243,20 +288,40 @@ void picture_begin(scaler_t *s, const field_t *f) {
         else if (same * 5 < higher * 4 && s->osd > -OSD_SURE) s->osd--;
     }
     memcpy(s->white[1], s->white[0], sizeof s->white[0]);
+    memset(s->ring, 0xff, sizeof s->ring);     /* another field */
     if (s->taps_h != f->h || s->taps_out_h != g_height) build_taps(s, f->h, g_height);
     s->h = f->h;
     s->lower = f->lower;
 }
 
+/* Field line l across into its place in the ring */
+PER_WIDTH void line_across(scaler_t *s, const field_t *f, int l, int width) {
+    const int i = l % RING;
+    if (width == PIC_WIDE) {
+        across3(f->y[l], FIELD_W, s->across[i]);
+        for (int p = 0; p < 2; p++) across3(f->c[p][l], FIELD_W / 2, s->across_c[p][i]);
+    } else {
+        across(f->y[l], FIELD_W, s->across[i], &g_luma, PIC_W / GROUP);
+        across2(f->c[0][l], f->c[1][l], FIELD_W / 2, s->across_c[0][i], s->across_c[1][i], &g_chroma, PIC_W / 2 / GROUP);
+    }
+    s->ring[i] = (int16_t)l;
+}
+
 PER_WIDTH void lines_across(scaler_t *s, const field_t *f, int line0, int line1, int width) {
-    for (int l = line0; l < line1; l++) {
-        const size_t at = (size_t)l * width;
-        if (width == PIC_WIDE) across3(f->y[l], FIELD_W, s->across[0] + at);
-        else across(f->y[l], FIELD_W, s->across[0] + at, &g_luma, PIC_W / GROUP);
-        find_text(s, l, width);
-        for (int p = 0; p < 2; p++)
-            if (width == PIC_WIDE) across3(f->c[p][l], FIELD_W / 2, s->across[1 + p] + at);
-            else across(f->c[p][l], FIELD_W / 2, s->across[1 + p] + at, &g_chroma, PIC_W / 2 / GROUP);
+    for (int l = line0; l < line1;) {
+        if (width == PIC_WIDE || l + 1 == line1) {
+            line_across(s, f, l, width);
+            find_text(s, l, width);
+            l++;
+            continue;
+        }
+        across2(f->y[l], f->y[l + 1], FIELD_W, s->across[l % RING], s->across[(l + 1) % RING], &g_luma, PIC_W / GROUP);
+        for (const int e = l + 2; l < e; l++) {
+            const int i = l % RING;
+            across2(f->c[0][l], f->c[1][l], FIELD_W / 2, s->across_c[0][i], s->across_c[1][i], &g_chroma, PIC_W / 2 / GROUP);
+            s->ring[i] = (int16_t)l;
+            find_text(s, l, width);
+        }
     }
 }
 ONE_WIDTH void across_43(scaler_t *s, const field_t *f, int line0, int line1) { lines_across(s, f, line0, line1, PIC_W); }
@@ -317,6 +382,38 @@ PER_WIDTH taps_t row_taps(const field_t *f, const row_tap_t *t, const uint8_t *p
     }
     taps_t k = { { t->w[0], t->w[1], t->w[2], t->w[3] } };
     return k;
+}
+
+/* The same from the ring: plane 0 Y, 1 Cb, 2 Cr. ring_lines() has made sure the lines are there. */
+PER_WIDTH taps_t ring_taps(const scaler_t *s, const field_t *f, const row_tap_t *t, int plane, const uint8_t *r[4], int *line) {
+    const int l0 = t->line;
+    if (line) *line = l0;
+    for (int j = 0; j < 4; j++) {
+        const int l = l0 - 1 + j < 0 ? 0 : l0 - 1 + j >= f->h ? f->h - 1 : l0 - 1 + j;
+        r[j] = plane ? s->across_c[plane - 1][l % RING] : s->across[l % RING];
+    }
+    taps_t k = { { t->w[0], t->w[1], t->w[2], t->w[3] } };
+    return k;
+}
+
+/* The lines rows [row0, row1) need, made again if they are not in the ring any more (a chunk of more than RING - 3 lines
+ * across, or rows that wait for many lines). Before the loops over the rows: a call there would cost them registers. */
+#define PIECE_ROWS 32                   /* at most 13 lines (PAL: 8.5 lines, the filter's 3 more, the text's 1) */
+_Static_assert(PIECE_ROWS * FIELD_H / PIC_H + 5 <= RING, "the ring holds a piece's lines");
+static __attribute__((noinline)) void ring_lines(scaler_t *s, const field_t *f, int row0, int row1, int width) {
+    const int lower = f->lower != 0, text = s->osd > 0;
+    int lo = s->luma[lower][row0].line, hi = s->luma[lower][row1 - 1].line;
+    if (s->chroma[lower][row0 / 2].line < lo) lo = s->chroma[lower][row0 / 2].line;
+    if (s->chroma[lower][(row1 - 1) / 2].line > hi) hi = s->chroma[lower][(row1 - 1) / 2].line;
+    if (text && s->text_taps[lower][row0].line < lo) lo = s->text_taps[lower][row0].line;
+    if (text && s->text_taps[lower][row1 - 1].line > hi) hi = s->text_taps[lower][row1 - 1].line;
+    lo = lo - 1 < 0 ? 0 : lo - 1;
+    hi = hi + 2 >= f->h ? f->h - 1 : hi + 2;
+    for (int l = lo; l <= hi; l++)
+        if (s->ring[l % RING] != l) {
+            if (width == PIC_WIDE) line_across(s, f, l, PIC_WIDE);
+            else line_across(s, f, l, PIC_W);
+        }
 }
 
 #ifdef __ARM_NEON
@@ -396,9 +493,9 @@ PER_WIDTH void text_blocks(const scaler_t *s, const field_t *f, int line, text_b
         if (near[b + 1] | near[b + 2] | near[b + 3] | (width == PIC_WIDE ? near[b] | near[b + 4] : 0)) t->x[t->n++] = (uint16_t)(b * OSD_BLOCK);
 }
 
-PER_WIDTH void text_row(const scaler_t *s, const field_t *f, int row, const text_blocks_t *t, uint8_t *o, int width) {
+static inline void text_row(const scaler_t *s, const field_t *f, int row, const text_blocks_t *t, uint8_t *o) {
     const uint8_t *q[4];
-    const taps_t k = row_taps(f, &s->text_taps[f->lower != 0][row], s->across[0], q, NULL, width);
+    const taps_t k = ring_taps(s, f, &s->text_taps[f->lower != 0][row], 0, q, NULL);
 #ifdef __ARM_NEON
     const vtaps_t v = vtaps(k);
 #endif
@@ -442,7 +539,7 @@ PER_WIDTH void rows_down(const scaler_t *s, const field_t *f, uint8_t *y, uint8_
         taps_t t[ROWS_MAX];
         uint8_t *o[ROWS_MAX];
         for (int j = 0; j < k; j++) {
-            t[j] = row_taps(f, &rt[j], s->across[0], r, &line, width);
+            t[j] = ring_taps(s, f, &rt[j], 0, r, &line);
             o[j] = y + (size_t)(row + j) * stride;
         }
 #ifdef __ARM_NEON
@@ -460,7 +557,7 @@ PER_WIDTH void rows_down(const scaler_t *s, const field_t *f, uint8_t *y, uint8_
         if (s->osd <= 0) continue;
         if (text.line != line) text_blocks(s, f, line, &text, width);
         if (text.n)
-            for (int j = 0; j < k; j++) text_row(s, f, row + j, &text, o[j], width);
+            for (int j = 0; j < k; j++) text_row(s, f, row + j, &text, o[j]);
     }
     for (int row = row0 / 2, k; row < row1 / 2; row += k) {
         const row_tap_t *rt = &s->chroma[lower][row];
@@ -468,8 +565,8 @@ PER_WIDTH void rows_down(const scaler_t *s, const field_t *f, uint8_t *y, uint8_
         taps_t t[2];
         uint8_t *o[2];
         for (int j = 0; j < k; j++) {
-            t[j] = row_taps(f, &rt[j], s->across[1], r, NULL, width);
-            row_taps(f, &rt[j], s->across[2], q, NULL, width);
+            t[j] = ring_taps(s, f, &rt[j], 1, r, NULL);
+            ring_taps(s, f, &rt[j], 2, q, NULL);
             o[j] = uv + (size_t)(row + j) * stride;
         }
 #ifdef __ARM_NEON
@@ -489,13 +586,20 @@ PER_WIDTH void rows_down(const scaler_t *s, const field_t *f, uint8_t *y, uint8_
     }
 }
 
-ONE_WIDTH void down_43(const scaler_t *s, const field_t *f, uint8_t *y, uint8_t *uv, int stride, int row0, int row1) {
-    rows_down(s, f, y, uv, stride, row0, row1, PIC_W);
+PER_WIDTH void pieces_down(scaler_t *s, const field_t *f, uint8_t *y, uint8_t *uv, int stride, int row0, int row1, int width) {
+    for (int a = row0, b; a < row1; a = b) {
+        b = a + PIECE_ROWS < row1 ? a + PIECE_ROWS : row1;
+        ring_lines(s, f, a, b, width);
+        rows_down(s, f, y, uv, stride, a, b, width);
+    }
 }
-ONE_WIDTH void down_169(const scaler_t *s, const field_t *f, uint8_t *y, uint8_t *uv, int stride, int row0, int row1) {
-    rows_down(s, f, y, uv, stride, row0, row1, PIC_WIDE);
+ONE_WIDTH void down_43(scaler_t *s, const field_t *f, uint8_t *y, uint8_t *uv, int stride, int row0, int row1) {
+    pieces_down(s, f, y, uv, stride, row0, row1, PIC_W);
 }
-ONE_WIDTH void down_2x(const scaler_t *s, const field_t *f, uint8_t *y, uint8_t *uv, int stride, int row0, int row1) {
+ONE_WIDTH void down_169(scaler_t *s, const field_t *f, uint8_t *y, uint8_t *uv, int stride, int row0, int row1) {
+    pieces_down(s, f, y, uv, stride, row0, row1, PIC_WIDE);
+}
+ONE_WIDTH void down_2x(scaler_t *s, const field_t *f, uint8_t *y, uint8_t *uv, int stride, int row0, int row1) {
 #define ROWS_MAX_2X 4
     const uint8_t *r[4], *q[4];
     text_blocks_t text = { .line = -FIELD_H };
@@ -557,7 +661,7 @@ ONE_WIDTH void down_2x(const scaler_t *s, const field_t *f, uint8_t *y, uint8_t 
     }
 #undef ROWS_MAX_2X
 }
-void picture_down(const scaler_t *s, const field_t *f, uint8_t *y, uint8_t *uv, int stride, int row0, int row1) {
+void picture_down(scaler_t *s, const field_t *f, uint8_t *y, uint8_t *uv, int stride, int row0, int row1) {
     (g_width == PIC_WIDE ? down_169 : g_width == PIC_2X_W ? down_2x : down_43)(s, f, y, uv, stride, row0, row1);
 }
 
@@ -624,9 +728,11 @@ static void calm(uint8_t *p, uint8_t *old, int n, int reach8) {
     int x = 0;
     const int slope = (CALM_REACH * 8 * 4 * 128) / reach8;     /* w << 7 per unit of reach8 - m; reach8 * slope <= 49152 */
 #ifdef __ARM_NEON
-    /* The differences stay in registers, a window over 16 pixels and a vector either side, the edge ones repeated
-     * (n is a multiple of 16). (e w + 128) >> 8 is SQRDMULH by w << 7: exact, as w << 7 <= CALM_MAX << 7 fits. */
+    /* The differences stay in registers, a window over 32 pixels and a vector either side, the edge ones repeated
+     * (n is a multiple of 32: two halves to overlap, and no register moves between steps). (e w + 128) >> 8 is SQRDMULH
+     * by w << 7: exact, as w << 7 <= CALM_MAX << 7 fits. */
     const uint16x8_t reach = vdupq_n_u16((uint16_t)reach8), top = vdupq_n_u16(CALM_MAX << 7), sl = vdupq_n_u16((uint16_t)slope);
+    const uint8_t *p16 = hide(p + 16), *o16 = hide(old + 16);
     uint8x16_t pv = vld1q_u8(p), ov = vld1q_u8(old);
     int16x8_t c0 = vreinterpretq_s16_u16(vsubl_u8(vget_low_u8(ov), vget_low_u8(pv)));
     int16x8_t c1 = vreinterpretq_s16_u16(vsubl_high_u8(ov, pv));
@@ -636,24 +742,30 @@ static void calm(uint8_t *p, uint8_t *old, int n, int reach8) {
                                                  vaddq_s16(vextq_s16(l, c, 6), vextq_s16(c, r, 2)))); \
         const uint16x8_t w_ = vminq_u16(vmulq_u16(vqsubq_u16(reach, vreinterpretq_u16_s16(m_)), sl), top); \
         out = vaddw_u8(vreinterpretq_u16_s16(vqrdmulhq_s16(c, vreinterpretq_s16_u16(w_))), pb); } while (0)
-    for (;; x += 16) {
+    for (;; x += 32) {
+        const uint8x16_t pb = vld1q_u8(p16 + x), ob = vld1q_u8(o16 + x);
+        const int16x8_t d0 = vreinterpretq_s16_u16(vsubl_u8(vget_low_u8(ob), vget_low_u8(pb)));
+        const int16x8_t d1 = vreinterpretq_s16_u16(vsubl_high_u8(ob, pb));
         int16x8_t r0, r1;
-        uint8x16_t pn = pv, on = ov;
-        const int last = x + 16 >= n;
+        uint8x16_t pn = pv;
+        const int last = x + 32 >= n;
         if (!last) {
-            pn = vld1q_u8(p + x + 16);
-            on = vld1q_u8(old + x + 16);
+            const uint8x16_t on = vld1q_u8(old + x + 32);
+            pn = vld1q_u8(p + x + 32);
             r0 = vreinterpretq_s16_u16(vsubl_u8(vget_low_u8(on), vget_low_u8(pn)));
             r1 = vreinterpretq_s16_u16(vsubl_high_u8(on, pn));
-        } else r0 = r1 = vdupq_laneq_s16(c1, 7);
-        uint16x8_t o0, o1;
+        } else r0 = r1 = vdupq_laneq_s16(d1, 7);
+        uint16x8_t o0, o1, o2, o3;
         CALM8(l, c0, c1, vget_low_u8(pv), o0);
-        CALM8(c0, c1, r0, vget_high_u8(pv), o1);
-        const uint8x16_t o = vqmovun_high_s16(vqmovun_s16(vreinterpretq_s16_u16(o0)), vreinterpretq_s16_u16(o1));
-        vst1q_u8(p + x, o);
-        vst1q_u8(old + x, o);
+        CALM8(c0, c1, d0, vget_high_u8(pv), o1);
+        CALM8(c1, d0, d1, vget_low_u8(pb), o2);
+        CALM8(d0, d1, r0, vget_high_u8(pb), o3);
+        const uint8x16_t oa = vqmovun_high_s16(vqmovun_s16(vreinterpretq_s16_u16(o0)), vreinterpretq_s16_u16(o1));
+        const uint8x16_t oz = vqmovun_high_s16(vqmovun_s16(vreinterpretq_s16_u16(o2)), vreinterpretq_s16_u16(o3));
+        vst1q_u8(p + x, oa); vst1q_u8(p + x + 16, oz);
+        vst1q_u8(old + x, oa); vst1q_u8(old + x + 16, oz);
         if (last) break;
-        l = c1; c0 = r0; c1 = r1; pv = pn; ov = on;
+        l = d1; c0 = r0; c1 = r1; pv = pn;
     }
 #undef CALM8
 #else
@@ -805,7 +917,7 @@ static void text_line(const uint8_t *p, uint8_t *text) {
  * next to it in the three lines. */
 #define RING_GATE 20            /* levels beyond the pair this far apart and less: no step */
 #define RING_RAMP 16            /* the correction's share grows by 16 / 256 a code beyond */
-static void ring_line(uint8_t *out, const uint8_t *y, const uint8_t *o2, const uint8_t *o1, const uint8_t *d1, const uint8_t *d2,
+static void dering_line(uint8_t *out, const uint8_t *y, const uint8_t *o2, const uint8_t *o1, const uint8_t *d1, const uint8_t *d2,
                       const uint8_t *skip) {
     int x = 0;
 #ifdef __ARM_NEON
@@ -848,8 +960,8 @@ static void ring_line(uint8_t *out, const uint8_t *y, const uint8_t *o2, const u
     }
 }
 
-/* Lines that have two calmed lines below them, [m->shaped, end), through ring_line */
-static void ring_lines(calm_t *m, field_t *f, int end) {
+/* Lines that have two calmed lines below them, [m->shaped, end), through dering_line */
+static void dering_lines(calm_t *m, field_t *f, int end) {
     for (int l = m->shaped; l < end; l++) {
         uint8_t *was = m->was[l & 1];   /* holds line l - 2 as it was, then line l */
         if (l >= 2 && l + 2 < f->h) {
@@ -858,7 +970,7 @@ static void ring_lines(calm_t *m, field_t *f, int end) {
                 for (int b = 0; b < TEXT_N; b++) near[b + 1] = m->text[l - 1][b] | m->text[l][b] | m->text[l + 1][b];
                 for (int b = 0; b < TEXT_N; b++) skip[b] = near[b] | near[b + 1] | near[b + 2];
             }
-            ring_line(out, f->y[l], was, m->was[(l - 1) & 1], f->y[l + 1], f->y[l + 2], skip);
+            dering_line(out, f->y[l], was, m->was[(l - 1) & 1], f->y[l + 1], f->y[l + 2], skip);
             memcpy(was, f->y[l], FIELD_W);
             memcpy(f->y[l], out, FIELD_W);
         } else memcpy(was, f->y[l], FIELD_W);
@@ -938,6 +1050,6 @@ int field_calm(calm_t *m, field_t *f, int line0, int line1) {
         for (int b = 0; b < TEXT_N; b++) any |= m->text[l][b];
         m->text_any[l] = any;
     }
-    ring_lines(m, f, line1 >= f->h ? f->h : line1 - 2);
+    dering_lines(m, f, line1 >= f->h ? f->h : line1 - 2);
     return m->shaped;
 }

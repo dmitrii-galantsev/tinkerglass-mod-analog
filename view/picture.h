@@ -79,8 +79,13 @@ extern int g_hold_lost;                 /* the setting hold_lost_lines */
  * Whether it applies is seen from the white pixels per line of successive fields. */
 #define OSD_BLOCK 16
 typedef struct { int16_t line; uint8_t w[4]; } row_tap_t;    /* the filter's top line but one, weights */
+/* The lines across are kept for the last RING field lines only: written for all of a field they went through the
+ * cache to memory and back. A row's four lines and a chunk of eight fit; one that is gone is made again. */
+#define RING 16
 typedef struct {
-    uint8_t across[3][FIELD_H * PIC_WIDE];  /* Y, Cb, Cr; a line every `width` bytes */
+    _Alignas(64) uint8_t across[RING][PIC_WIDE];        /* Y, by field line % RING */
+    _Alignas(64) uint8_t across_c[2][RING][PIC_WIDE / 2];   /* Cb, Cr */
+    int16_t ring[RING];                     /* the field line in each, -1: none */
     uint8_t text[FIELD_H][PIC_WIDE / OSD_BLOCK];
     uint16_t white[2][FIELD_H];             /* per line: this field's and the one before */
     int h, lower, osd;                      /* osd > 0: the rule applies */
@@ -96,5 +101,5 @@ void picture_begin(scaler_t *s, const field_t *f);
 void picture_across(scaler_t *s, const field_t *f, int line0, int line1);
 /* With the field's first `lines` lines there: the picture's rows before this one can be made (from: some are known to be) */
 int picture_ready(const scaler_t *s, const field_t *f, int from, int lines);
-void picture_down(const scaler_t *s, const field_t *f, uint8_t *y, uint8_t *uv, int stride, int row0, int row1);
+void picture_down(scaler_t *s, const field_t *f, uint8_t *y, uint8_t *uv, int stride, int row0, int row1);
 #endif

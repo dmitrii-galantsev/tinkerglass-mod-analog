@@ -28,10 +28,11 @@ static inline uint8_t phase_of(int32_t yi, int32_t yq, const uint8_t *lut)
     const uint32_t big = (uint32_t)(fi < 0 ? -fi : fi) | (uint32_t)fq;
     uint32_t sh = 0;
     if (big > 63u) sh = 32u - (uint32_t)__builtin_clz(big) - 6u;
-    return (uint8_t)iqp_phase_byte(((uint32_t)yi & 0xffffu) | ((uint32_t)yq << 16), sh, lut);
+    /* not iqp_phase_byte: at -32768 the shift is 10, and I's sign would come from the half word above it */
+    return (uint8_t)(lut[((uint32_t)(fi >> sh) & 127u) << 6 | ((uint32_t)(fq >> sh) & 63u)] ^ ((uint32_t)sg & 128u));
 }
 
-#if defined(__aarch64__)
+#if defined(__aarch64__) && !defined(CVBS_NO_NEON)
 #include <arm_neon.h>
 static inline int16x8_t fir8(const int16_t *x)
 {
@@ -42,48 +43,71 @@ static inline int16x8_t fir8(const int16_t *x)
     y = vqaddq_s16(y, vqrdmulhq_n_s16(vhaddq_s16(vld1q_s16(x - 3), vld1q_s16(x + 3)), TAP[3]));
     return y;
 }
-/* as mrc4.c's combine forms the bytes */
-static inline uint8x8_t phase8(int16x8_t yi, int16x8_t yq, const uint8_t *lut)
+/* 16 phase bytes, as phase_of forms them, for the filtered (or bare) I and Q of samples 0-7 and 8-15. The table index
+ * takes SLI (the bits above its 13 dropped by the gather); the 16 table loads go into two general registers, not into
+ * vector lanes: an LD1 to a lane waits for the one before it, and the A55 is in order (llvm-mca, cortex-a55: 14 cycles
+ * a sample for the old 8 a turn with lane loads, 9 for this). */
+static inline uint16x8_t index8(int16x8_t yi, int16x8_t yq, int16x8_t sg)
 {
-    const int16x8_t sg = vshrq_n_s16(yq, 15);
     const int16x8_t fi = veorq_s16(yi, sg), fq = veorq_s16(yq, sg);
     const uint16x8_t big = vorrq_u16(vreinterpretq_u16_s16(vabsq_s16(fi)), vreinterpretq_u16_s16(fq));
-    const int16x8_t sh = vnegq_s16(vmaxq_s16(vsubq_s16(vdupq_n_s16(10), vreinterpretq_s16_u16(vclzq_u16(big))), vdupq_n_s16(0)));
-    const uint16x8_t ri = vreinterpretq_u16_s16(vshlq_s16(fi, sh)), rq = vreinterpretq_u16_s16(vshlq_s16(fq, sh));
-    const uint16x8_t idx = vorrq_u16(vshlq_n_u16(vandq_u16(ri, vdupq_n_u16(127)), 6), vandq_u16(rq, vdupq_n_u16(63)));
-    const uint8x8_t neg = vmovn_u16(vandq_u16(vreinterpretq_u16_s16(sg), vdupq_n_u16(128)));
-    uint8x8_t out = vdup_n_u8(0);
-    out = vset_lane_u8(lut[vgetq_lane_u16(idx, 0)], out, 0); out = vset_lane_u8(lut[vgetq_lane_u16(idx, 1)], out, 1);
-    out = vset_lane_u8(lut[vgetq_lane_u16(idx, 2)], out, 2); out = vset_lane_u8(lut[vgetq_lane_u16(idx, 3)], out, 3);
-    out = vset_lane_u8(lut[vgetq_lane_u16(idx, 4)], out, 4); out = vset_lane_u8(lut[vgetq_lane_u16(idx, 5)], out, 5);
-    out = vset_lane_u8(lut[vgetq_lane_u16(idx, 6)], out, 6); out = vset_lane_u8(lut[vgetq_lane_u16(idx, 7)], out, 7);
-    return veor_u8(out, neg);
+    const int16x8_t sh = vminq_s16(vsubq_s16(vreinterpretq_s16_u16(vclzq_u16(big)), vdupq_n_s16(10)), vdupq_n_s16(0));
+    return vsliq_n_u16(vreinterpretq_u16_s16(vshlq_s16(fq, sh)), vreinterpretq_u16_s16(vshlq_s16(fi, sh)), 6);
+}
+static inline uint64_t gather8(uint64x2_t idx, const uint8_t *lut)
+{
+    const uint64_t w = vgetq_lane_u64(idx, 0), z = vgetq_lane_u64(idx, 1);
+    uint64_t r = (uint64_t)lut[w & 0x1fff] | (uint64_t)lut[(w >> 16) & 0x1fff] << 8 | (uint64_t)lut[(w >> 32) & 0x1fff] << 16
+               | (uint64_t)lut[(w >> 48) & 0x1fff] << 24 | (uint64_t)lut[z & 0x1fff] << 32 | (uint64_t)lut[(z >> 16) & 0x1fff] << 40
+               | (uint64_t)lut[(z >> 32) & 0x1fff] << 48 | (uint64_t)lut[(z >> 48) & 0x1fff] << 56;
+    __asm__("" : "+r"(r));      /* else clang turns it back into lane loads */
+    return r;
+}
+static inline void phase16(int16x8_t i0, int16x8_t q0, int16x8_t i1, int16x8_t q1, const uint8_t *lut, uint8_t *ph)
+{
+    const int16x8_t s0 = vshrq_n_s16(q0, 15), s1 = vshrq_n_s16(q1, 15);
+    const uint64x2_t a = vreinterpretq_u64_u16(index8(i0, q0, s0)), b = vreinterpretq_u64_u16(index8(i1, q1, s1));
+    const uint64x2_t neg = vreinterpretq_u64_u8(vandq_u8(vreinterpretq_u8_s8(vcombine_s8(vshrn_n_s16(s0, 8), vshrn_n_s16(s1, 8))), vdupq_n_u8(128)));
+    const uint64_t lo = gather8(a, lut) ^ vgetq_lane_u64(neg, 0), hi = gather8(b, lut) ^ vgetq_lane_u64(neg, 1);
+    memcpy(ph, &lo, 8);
+    memcpy(ph + 8, &hi, 8);
 }
 #endif
 
-void iqlp_phase(iqlp_t *s, int n, const uint8_t *lut, uint8_t *ph)
+void iqlp_phase_part(iqlp_t *s, int from, int to, const uint8_t *lut, uint8_t *ph)
 {
-    if (n <= 0) return;
+    if (to <= from) return;
     if (!s->have) {             /* the stream begins: as if its first sample had come before */
         for (int k = 0; k < 8; k++) { s->i[k] = s->i[8]; s->q[k] = s->q[8]; }
         s->have = 1;
     }
     /* output k: sample k - 3, which is at [k + 5], from [k + 2 .. k + 8] */
     const int16_t *xi = s->i + 5, *xq = s->q + 5;
-    int k = 0;
-#if defined(__aarch64__)
-    for (; k + 8 <= n; k += 8) vst1_u8(ph + k, phase8(fir8(xi + k), fir8(xq + k), lut));
+    int k = from;
+#if defined(__aarch64__) && !defined(CVBS_NO_NEON)
+    for (; k + 16 <= to; k += 16) phase16(fir8(xi + k), fir8(xq + k), fir8(xi + k + 8), fir8(xq + k + 8), lut, ph + k);
 #endif
-    for (; k < n; k++) ph[k] = phase_of(fir(xi + k), fir(xq + k), lut);
+    for (; k < to; k++) ph[k] = phase_of(fir(xi + k), fir(xq + k), lut);
+}
+
+void iqlp_kept(iqlp_t *s, int n)
+{
+    if (n <= 0) return;
     memmove(s->i, s->i + n, 8 * sizeof *s->i);
     memmove(s->q, s->q + n, 8 * sizeof *s->q);
+}
+
+void iqlp_phase(iqlp_t *s, int n, const uint8_t *lut, uint8_t *ph)
+{
+    iqlp_phase_part(s, 0, n, lut, ph);
+    iqlp_kept(s, n);
 }
 
 void iqlp_load8(iqlp_t *s, const int8_t *iq, int n, int up)
 {
     int16_t *i = iqlp_i(s), *q = iqlp_q(s);
     int k = 0;
-#if defined(__aarch64__)
+#if defined(__aarch64__) && !defined(CVBS_NO_NEON)
     const int16x8_t by = vdupq_n_s16((int16_t)(7 - up));
     for (; k + 16 <= n; k += 16) {
         const int8x16x2_t v = vld2q_s8(iq + 2 * k);
@@ -94,12 +118,14 @@ void iqlp_load8(iqlp_t *s, const int8_t *iq, int n, int up)
     for (; k < n; k++) { i[k] = (int16_t)(iq[2 * k] * (128 >> up)); q[k] = (int16_t)(iq[2 * k + 1] * (128 >> up)); }
 }
 
-void iqlp_bare(const iqlp_t *s, int n, const uint8_t *lut, uint8_t *ph)
+void iqlp_bare_part(const iqlp_t *s, int from, int to, const uint8_t *lut, uint8_t *ph)
 {
     const int16_t *i = s->i + 8, *q = s->q + 8;
-    int k = 0;
-#if defined(__aarch64__)
-    for (; k + 8 <= n; k += 8) vst1_u8(ph + k, phase8(vld1q_s16(i + k), vld1q_s16(q + k), lut));
+    int k = from;
+#if defined(__aarch64__) && !defined(CVBS_NO_NEON)
+    for (; k + 16 <= to; k += 16) phase16(vld1q_s16(i + k), vld1q_s16(q + k), vld1q_s16(i + k + 8), vld1q_s16(q + k + 8), lut, ph + k);
 #endif
-    for (; k < n; k++) ph[k] = phase_of(i[k], q[k], lut);
+    for (; k < to; k++) ph[k] = phase_of(i[k], q[k], lut);
 }
+
+void iqlp_bare(const iqlp_t *s, int n, const uint8_t *lut, uint8_t *ph) { iqlp_bare_part(s, 0, n, lut, ph); }

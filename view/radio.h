@@ -8,6 +8,7 @@
 #include "iq_pack.h"
 
 #define RADIO_RATE      15360000u
+#define RADIO_PRIO      40              /* its thread, real-time: above those its frames go to (view.c, first_in_line) */
 #define RADIO_FRAME_2   16384u          /* two antennas (IQP_FMT_PH8X2), 8182 samples, or four combined on the radio (IQP_FMT_IQ8_MRC4), 8176, 0.53 ms like a phase frame */
 #define RADIO_FRAME_MAX 32768u          /* four antennas (IQP_FMT_IQ8X4): 3966 samples (31 KiB: a frame of the radio pool's whole 32 KiB lost 78 %); half that took 7500 frames a second,
                                            and their overhead left the radio's core 22 % short at 20 MHz */
@@ -31,6 +32,7 @@ typedef struct {
     /* from the radio's reports: samples lost to its ring and to its pauses, pauses, gain changes, the packer's
      * cycles, and how long the stream had been silent when it last broke */
     uint64_t ring_lost, paused, pack_cycles, packed, usb_cycles;
+    double lat_us; uint32_t lat_n; float lat_least;    /* the radio's own delay, ring to USB (iqp_stats.lat): sum, frames, least */
     uint32_t pauses, gains, silent_ms;
 } radio_stats_t;
 

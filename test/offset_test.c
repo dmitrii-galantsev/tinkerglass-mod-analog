@@ -47,5 +47,19 @@ int main(void) {
     CHECK(with < 0.03, "16 blocks after offset_regain still %.3f off", with);
     CHECK(without > 0.15, "without offset_regain only %.3f off: the test no longer shows anything", without);
     printf("16 blocks after a jump: %.3f off with offset_regain, %.3f without\n", with, without);
+
+    /* view.c asks offset_known before it corrects a block and measures it after: an antenna away for long is not known then,
+     * one that is in use is, and one asked about is none the older for it */
+    float d[2];
+    static uint8_t other[N];
+    offset_forget(0); offset_forget(1);
+    for (int b = 0; b < 40; b++) block(0.15, -0.05, d);
+    CHECK(offset_known(0), "not known after 40 blocks");
+    for (int b = 0; b < AWAY - 1; b++) offset_measure(other, N, 1, 0, d);
+    for (int b = 0; b < 1000; b++) CHECK(offset_known(0), "forgotten after %d blocks of another antenna", AWAY - 1);
+    offset_measure(other, N, 1, 0, d);
+    CHECK(!offset_known(0), "still known after %d blocks of another antenna", AWAY);
+    block(0.15, -0.05, d);
+    CHECK(!offset_known(0), "known again after one block");
     return fails != 0;
 }

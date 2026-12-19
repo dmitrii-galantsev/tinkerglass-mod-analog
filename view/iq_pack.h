@@ -31,8 +31,9 @@
 #endif
 
 /* What the hook answers a ping with: which requests it knows. 0: those before the fields in a stream request (headband.h),
- * which it would take for a frame count. A reader that finds another number has the radio loaded anew */
-#define IQP_PROTO        1u
+ * which it would take for a frame count. 1: answers whose iqp_stats ends before `lat`. A reader that finds another number
+ * has the radio loaded anew */
+#define IQP_PROTO        2u
 
 #define IQP_MAGIC        0x31505149u   /* "IQP1" little-endian: start of every frame */
 #define IQP_FMT_PHASE8   1u
@@ -120,7 +121,8 @@ struct iqp_stats {
     uint32_t samples;
     uint32_t lost;              /* samples skipped because the ring overran the reader */
     uint32_t ticks;             /* RTOS ticks from start to end */
-    uint32_t pack_cycles_lo;    /* core cycles spent in the packer (0 if the cycle counter is stuck) */
+    uint32_t pack_cycles_lo;    /* core cycles spent in the packer (0 if the cycle counter is stuck); for the CP stream
+                                   with its wait for a frame's second half, so no measure of the load there */
     uint32_t pack_cycles_hi;
     uint32_t cycles_per_tick;   /* core cycles in one RTOS tick */
     uint32_t ccr;               /* SCB CCR: bit 16 = D-cache enabled */
@@ -129,6 +131,8 @@ struct iqp_stats {
     uint32_t usb_cycles_hi;
     uint32_t paused;            /* samples not received because the receiver paused */
     uint32_t pauses;            /* how many pauses */
+    uint32_t lat[4];            /* a sent frame's last sample, written how long before its sending ended, in core cycles: sum, most,
+                                   least, count. The radio's own delay, from the ring to USB (CP stream only) */
 };
 
 #define IQP_PROBE_MAGIC 0x52505149u   /* "IQPR" */

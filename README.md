@@ -96,7 +96,8 @@ On, `contrast`, `brightness` and `gamma` are hidden too and keep their values fo
 | `cp_offload` | on | All four antennas: the radio's idle second core (CP, `hook/cp_hook.c`) combines them instead of the goggles, and sends the combined I/Q (31 MB/s instead of 123 MB/s). The goggles still run `channel_filter` and take the phase. Without that core the goggles combine as before. The picture starts again within a second when it changes. |
 
 Every picture also writes `radio.log` beside `analog.status`: every 10 s the fields, sync, noise, the weak-picture level (`weak`, 0 off), signal, gain and
-the samples lost to the ring and to pauses, and each break of the stream with how long it was silent.
+the samples lost to the ring and to pauses, the fields with rows that came too late for the panel (clear and noisy
+ones apart), and each break of the stream with how long it was silent.
 
 ### Gain
 
@@ -136,8 +137,8 @@ Not tried: several transmitters on the air (with the amplifiers always on, a str
   picture after that takes some 0.3 s more: changes of bandwidth, receivers and antenna modes count from the second receive
   window on, and the hook waits for it. Before 2026-12-12 it did not, and a first picture could run on two antennas only.
 - PAL is tested with synthetic signals only.
-- From the camera to the eye it takes about 27 ms, about 6 ms more than a Skyzone 04X Pro with the same camera (NTSC; filmed
-  at 240 fps).
+- From the camera to the eye it took about 27 ms, about 6 ms more than a Skyzone 04X Pro with the same camera (NTSC; filmed
+  at 240 fps before 2026-12-18; the goggles' own part has become about a millisecond shorter since, by its own clocks).
 - Three to four seconds after a picture begins the panel blinks, sometimes a few times: it is set to the camera's rate.
 
 ## How it works
@@ -170,12 +171,13 @@ its phase: `channel_filter` only helps before the phase is taken, and its 7 taps
 budget. A weak signal is a step or two of those 8 bits, so the sum is sent up to 8 times finer, by the last frame's peak
 (`cp_up`): whole steps would cost it 1 to 2 dB (simulated). The frames (`IQP_FMT_IQ8_MRC4`: the four antennas' powers,
 then 2 bytes a sample) go out as soon as the CP is done with them. They are double-buffered: when the AP is behind, it
-sends one while the CP works on the next. Measured on a G3 at 20 MHz, all four antennas (budget 40.6 cycles a sample):
+sends one while the CP works on the next. The CP combines a frame's first half while the second is still being received, so
+that only the second stands before the sending. Measured on a G3 at 20 MHz, all four antennas (budget 40.6 cycles a sample):
 
 | | `cp_offload` off | on |
 |---|---|---|
-| radio, cycles a sample | 30.9, then 5.8 for USB | 30.1, then 6.1 for USB |
-| from a frame's last sample to its last byte on USB | 0.28 ms | 0.46 ms |
+| radio, cycles a sample | 30.9, then 5.8 for USB | 30.1, then 6.1 for USB (before the halves; radio.log's figure now has the wait for the second one in it) |
+| from a frame's last sample to its last byte on USB | 0.28 ms | 0.29 ms |
 | samples lost | 0.02 to 0.09 % | 0 % |
 | goggles idle, with a picture | 15 % | 33 % |
 | USB | 123 MB/s | 31 MB/s |
@@ -208,11 +210,11 @@ demodulates, decodes line by line and scales every line as it comes in. It is sh
 A single-sample spike in the demodulated video, which is what a click of the receiver is, is replaced by the mean of its two
 neighbours (and only if it lies outside their range by more than 1.3 rad: edges are left as they are).
 
-**The panel.** The lines are written into the picture that is on the panel, 1 ms before it draws them, instead of
+**The panel.** The lines are written into the picture that is on the panel, 0.75 ms before it draws them, instead of
 collecting a field first. For that the panel has to run exactly as fast as the camera: its timing is set once per picture,
 to the camera's field rate (NTSC 59.94 Hz, PAL 50 Hz) within 20 millionths, and from then on its pixel clock follows the
 camera: the fraction of the PLL it comes from is moved by a few millionths, so that the lines stay that far ahead for the
-whole flight ([view/pace.h](view/pace.h), [view/trim.c](view/trim.c)). About one field in several thousand has a strip of rows
+whole flight ([view/pace.h](view/pace.h), [view/trim.c](view/trim.c)). One to three fields in a thousand have a strip of rows
 that comes too late for that and is shown one refresh later. Where the PLL is not the one known, the timing alone is set,
 within a few millionths, and the lines are 1 to 6 ms ahead. Every field goes to the panel this way, also in noise: only the
 pacer's measurements wait for a clear picture. Before the timing is set, and if setting it fails three times, whole fields are

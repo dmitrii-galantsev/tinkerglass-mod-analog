@@ -23,7 +23,7 @@ static uint8_t phase_of(int32_t yi, int32_t yq) {
     const uint32_t big = (uint32_t)(fi < 0 ? -fi : fi) | (uint32_t)fq;
     uint32_t sh = 0;
     if (big > 63u) sh = 32u - (uint32_t)__builtin_clz(big) - 6u;
-    return (uint8_t)iqp_phase_byte(((uint32_t)yi & 0xffffu) | ((uint32_t)yq << 16), sh, lut);
+    return (uint8_t)(lut[((uint32_t)(fi >> sh) & 127u) << 6 | ((uint32_t)(fq >> sh) & 63u)] ^ ((uint32_t)sg & 128u));
 }
 
 #define N 60000
@@ -120,6 +120,25 @@ int main(void) {
         }
         CHECK(bad == 0, "%d samples have another phase without the filter", bad);
         CHECK(!memcmp(a, b, N), "int8 frames through the filter give another stream than int16 ones");
+    }
+
+    /* at full scale, where the filter's sums saturate: a phase byte does not depend on where a part begins, with the filter
+     * or without (the vector code takes 16 samples, the rest go one by one; the checksum compares the two) */
+    {
+        static uint8_t whole[48], parts[48];
+        int bad[2] = { 0, 0 };
+        for (int t = 0; t < 2000; t++) {
+            iqlp_reset(&lp);
+            for (int k = 0; k < 48; k++) { const uint32_t r = rnd() >> 16; iqlp_i(&lp)[k] = r & 1 ? -32768 : 32767; iqlp_q(&lp)[k] = (int16_t)(-(int)(r >> 1 & 1)); }
+            for (int bare = 0; bare < 2; bare++) {
+                if (bare) iqlp_bare_part(&lp, 0, 48, lut, whole); else iqlp_phase_part(&lp, 0, 48, lut, whole);
+                for (int k = 0; k < 48; k += 8)
+                    if (bare) iqlp_bare_part(&lp, k, k + 8, lut, parts); else iqlp_phase_part(&lp, k, k + 8, lut, parts);
+                bad[bare] += memcmp(whole, parts, sizeof whole) != 0;
+                for (int k = 0; k < 48; k++) sum = sum * 31u + whole[k];
+            }
+        }
+        CHECK(!bad[0] && !bad[1], "at full scale %d filtered and %d bare blocks have other phases in parts", bad[0], bad[1]);
     }
 
     printf("checksum %08x\n", sum);

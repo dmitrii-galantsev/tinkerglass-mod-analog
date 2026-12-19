@@ -60,18 +60,21 @@ static void bursts(void) {
     CHECK(white() == 240, "and then all of it: %d", white());
 }
 
-/* Every pixel across by the rule itself: 2x pixel doubling for Native 2x, cubic filter elsewhere */
+/* Every pixel across by the rule itself: cubic filter (not Native 2x), lines two at a time and one alone */
 static void across_by_rule(void) {
     int bad = 0;
-    for (int p = 0; p < 3; p++) for (int l = 0; l < f.h; l++) for (int x = 0, out_w = p ? width / 2 : width, in = p ? FIELD_W / 2 : FIELD_W; x < out_w; x++) {
-        const uint8_t *src = p ? f.c[p - 1][l] : f.y[l];
-        if (width == PIC_2X_W) { bad += s.across[p][l * width + x] != src[x / 2]; continue; }
-        const double at = (x + 0.5) * in / out_w - 0.5;
-        const int x0 = (int)floor(at);
-        const taps_t t = cubic(at - x0);
-        int v[4];
-        for (int j = 0; j < 4; j++) { const int k = x0 - 1 + j; v[j] = src[k < 0 ? 0 : k >= in ? in - 1 : k]; }
-        bad += s.across[p][l * width + x] != tap4(v[0], v[1], v[2], v[3], t.w);
+    for (int l0 = 0; l0 < f.h; l0 += 3) {
+        picture_across(&s, &f, l0, l0 + 2 < f.h ? l0 + 2 : f.h);
+        picture_across(&s, &f, l0 + 2 < f.h ? l0 + 2 : f.h, l0 + 3 < f.h ? l0 + 3 : f.h);
+        for (int l = l0; l < l0 + 3 && l < f.h; l++) for (int p = 0; p < 3; p++) for (int x = 0, out_w = p ? width / 2 : width, in = p ? FIELD_W / 2 : FIELD_W; x < out_w; x++) {
+            const uint8_t *src = p ? f.c[p - 1][l] : f.y[l], *got = p ? s.across_c[p - 1][l % RING] : s.across[l % RING];
+            const double at = (x + 0.5) * in / out_w - 0.5;
+            const int x0 = (int)floor(at);
+            const taps_t t = cubic(at - x0);
+            int v[4];
+            for (int j = 0; j < 4; j++) { const int k = x0 - 1 + j; v[j] = src[k < 0 ? 0 : k >= in ? in - 1 : k]; }
+            bad += got[x] != tap4(v[0], v[1], v[2], v[3], t.w);
+        }
     }
     CHECK(!bad, "%d wide: %d pixels not by the rule", width, bad);
 }
@@ -163,8 +166,8 @@ static void pictures(int w, int h_out, uint32_t want_sum) {
         }
         picture_begin(&s, &f);
         s.osd = text ? OSD_SURE : -OSD_SURE;
-        picture_across(&s, &f, 0, h);
         if (width != PIC_2X_W) across_by_rule();
+        picture_across(&s, &f, 0, h);
         picture_down(&s, &f, out, out + STRIDE * height, STRIDE, 0, height);
         int ok = 1;
         for (int r = 0; r < height * 3 / 2; r++) for (int x = width; x < STRIDE; x++) ok &= out[r * STRIDE + x] == 7;

@@ -97,6 +97,7 @@
         ],
         "cflags": [
           "-O3",
+          "-mtune=cortex-a55",
           "-DCVBS_OUT_YUV"
         ]
       }
