@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 /* The audience child against a paced pretended radio: frames arrive at the radio's 15.36 Msps, each tune costs the
- * 41.6 ms measured on 13b7 (aud-hw), and radio_stop takes a fixed part of the visit so that a 60 ms noise visit lasts
+ * 41.6 ms measured on the test goggles (aud-hw), and radio_stop takes a fixed part of the visit so that a 60 ms noise visit lasts
  * the 177.4 ms measured there (aud-hw). Scenarios: all noise, two live channels among eight, all eight live (NTSC
  * fixtures). Prints visits/s, ms/visit, live refresh, process CPU % and CPU per visit.
  * Usage: audience_bench [noise8] [live2_6] [live8] [window_ms] */
@@ -13,7 +13,7 @@
 #define FS 15360000.0
 static const double PL = FS / 15734.2657;
 static const double US = FS / 1e6;
-/* 13b7 numbers (aud-hw): visit 177.4 ms on noise with hop (tune + start) 41.6 ms and 60 ms of samples. The rest is
+/* Test goggles numbers (aud-hw): visit 177.4 ms on noise with hop (tune + start) 41.6 ms and 60 ms of samples. The rest is
  * stream start and teardown (fixed, 23.8 ms) plus what radio_stop waits out: the request in flight (half a request on
  * average) and the one sent ahead (a whole one), 1.5 * chunk frames. A 64-frame chunk gives the measured 75 ms. */
 static const double HOP_MS = 41.6, STOP_FIXED_MS = 23.8;
@@ -62,7 +62,7 @@ static void fixture_init(void) {
     for (int i = 0; i < (int)sizeof g_noise; i++) g_noise[i] = (uint8_t)(urand() * 256);
 }
 
-/* ---- the pretended radio, paced like 13b7 ---- */
+/* ---- the pretended radio, paced like the test goggles ---- */
 static _Atomic int g_mhz, g_streaming, g_starts;
 static unsigned g_chunk = 64;                              /* frames per stream request */
 static double g_frame_start;
