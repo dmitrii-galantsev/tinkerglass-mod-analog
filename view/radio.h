@@ -34,6 +34,7 @@ typedef struct {
     uint64_t ring_lost, paused, pack_cycles, packed, usb_cycles;
     double lat_us; uint32_t lat_n; float lat_least;    /* the radio's own delay, ring to USB (iqp_stats.lat): sum, frames, least */
     uint32_t pauses, gains, silent_ms;
+    uint32_t tune_ms;                   /* the hook's wait for the radio to reach the channel in the tune before this start (0: no tune ran) */
 } radio_stats_t;
 
 int  radio_open(void);                  /* 0, or -1: no radio, or no hook in it */

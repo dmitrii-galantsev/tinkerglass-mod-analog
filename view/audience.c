@@ -331,6 +331,7 @@ typedef struct {
     int good, std;                      /* clear fields seen; 1 NTSC, 2 PAL */
     double level;                       /* the peaks' median on scan.c's scale; 0 when there were none */
     int hop_ms, visit_ms;               /* tune + start; the whole visit */
+    int tune_ms;                        /* of hop_ms, the hook's wait for L1C to move the radio (radio_stats_t.tune_ms) */
     unsigned restarts;
 } visit_t;
 
@@ -432,6 +433,7 @@ static visit_t visit(const aud_tile_t *t, int gain, int want, uint32_t dwell_ms,
     radio_stats_t rs;
     radio_stats(&rs);
     v.restarts = rs.restarts;
+    v.tune_ms = (int)rs.tune_ms;
     radio_stop();
     if (np) {
         qsort(peaks, (size_t)np, sizeof *peaks, cmp_int);
@@ -550,7 +552,7 @@ int audience_run(const char *dir, const char *run, const volatile int *stop) {
     aud_slot_t head[AUD_TILES_MAX];             /* each tile's head as the writer last wrote it */
     for (int i = 0; i < A.tiles; i++) memcpy(&head[i], aud_slot(A.map, i), sizeof head[i]);
 
-    struct { unsigned hops, fields, misses, restarts; uint64_t hop_sum, visit_sum; unsigned hop_max; } S = { 0 };
+    struct { unsigned hops, fields, misses, restarts; uint64_t hop_sum, visit_sum, tune_sum; unsigned hop_max; } S = { 0 };
     int64_t log_at = mono_ms();
     int round_hops = 0, round_sum = 0, visited = 0;     /* visited: this sweep had a tile due (cycle counts those) */
     while (!*stop && !atomic_load(&A.end)) {
@@ -575,6 +577,7 @@ int audience_run(const char *dir, const char *run, const volatile int *stop) {
         S.restarts += v.restarts;
         if (!v.failed) {
             S.hop_sum += (uint64_t)v.hop_ms;
+            S.tune_sum += (uint64_t)v.tune_ms;
             if ((unsigned)v.hop_ms > S.hop_max) S.hop_max = (unsigned)v.hop_ms;
             round_hops++;
             round_sum += v.hop_ms;
@@ -622,8 +625,8 @@ int audience_run(const char *dir, const char *run, const volatile int *stop) {
         }
         const int64_t now = mono_ms();
         if (now - log_at >= LOG_MS) {
-            fprintf(stderr, "audience: t=%lld %d tiles, %u hops, hop ms mean %.0f max %u, visit ms mean %.0f, %u fields, %u misses, %u radio restarts\n",
-                    (long long)now, A.tiles, S.hops, S.hops ? (double)S.hop_sum / S.hops : 0.0, S.hop_max, S.hops ? (double)S.visit_sum / S.hops : 0.0,
+            fprintf(stderr, "audience: t=%lld %d tiles, %u hops, hop ms mean %.0f (radio wait %.0f) max %u, visit ms mean %.0f, %u fields, %u misses, %u radio restarts\n",
+                    (long long)now, A.tiles, S.hops, S.hops ? (double)S.hop_sum / S.hops : 0.0, S.hops ? (double)S.tune_sum / S.hops : 0.0, S.hop_max, S.hops ? (double)S.visit_sum / S.hops : 0.0,
                     S.fields, S.misses, S.restarts);
             memset(&S, 0, sizeof S);
             log_at = now;
