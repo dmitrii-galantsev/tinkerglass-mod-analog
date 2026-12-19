@@ -8,10 +8,11 @@ VTX ))) the goggles' O4 radio ─ receive hook ─USB─► analog_view ─ FM, 
 ```
 
 Status: **experimental picture controls**, the clean picture for Screen Cast (30 or 60 fps), recording by Back
-twice or at sync lock, and the Audience (with a scan of every channel that puts the live ones on tiles), on upstream Analog 0.6.0, as
-0.6.0+tg.13. Recording by itself has not yet made a real recording on hardware. The Audience tiles with a real
-picture were seen by the owner on 2026-12-19; the scan's own numbers are from host simulation, not yet measured on
-hardware. Keep the controls neutral outside bench tests. Goggles 3 with firmware 01.00.1600 (build 38460) only. On anything else the mod changes
+twice or at sync lock, and the Audience (with a scan of every channel that puts the live ones on tiles, and a speed pass: a sweep that
+backs off, a dwell cut to what the radio allows, no radio reload on opening, a 3-tile layout), on upstream Analog
+0.6.0, as 0.6.0+tg.14. Recording by itself has not yet made a real recording on hardware. The Audience tiles with a
+real picture were seen by the owner on 2026-12-19; every Audience speed number (visits a second, time to find a
+pilot, open and pick times) is from host simulation, not measured on the goggles. Keep the controls neutral outside bench tests. Goggles 3 with firmware 01.00.1600 (build 38460) only. On anything else the mod changes
 nothing. For upstream validation without these controls, see
 [docs/safety.md](https://github.com/tinkerglass-org/tinkerglass/blob/main/docs/safety.md).
 
@@ -38,6 +39,9 @@ is also sent to Screen Cast.
   a tile is a snapshot, refreshed once a round, not live video; more tiles make a longer round. A tile whose
   channel gave no picture keeps its last one, marked stale; an empty channel shows as none.
 - While it runs, your own picture is gone: the Audience has the radio, as a search has. Nothing is transmitted.
+- The Audience receives at the picture's bandwidth (the `bandwidth` setting, 20 MHz by default), so opening it needs no
+  radio reload; a `10 MHz` setting keeps the old path, with a reload when the radio was last used at 20 MHz.
+- With 3 tiles the goggles show one big tile and two small ones beside it; Screen Cast's mosaic has the same layout.
 - Opening it needs analog on and no O4 aircraft armed, like a search. Without a remembered channel, closing it starts a
   search.
 - Settings (section **Audience**, read when it opens): `audience_channels` (`Live`: a sweep of every channel, the ones

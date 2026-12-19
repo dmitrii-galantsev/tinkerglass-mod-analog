@@ -269,17 +269,19 @@ static void scale(void) {
 
 /* ---- mosaic ---- */
 static void mosaic_layout(void) {
-    /* contract.md: tiles <= 4: (i % 2) * 320, (i / 2) * 240, 320x240; else (i % 4) * 160, (i / 4) * 240, 160x240 */
+    /* tiles 1, 2, 4: (i % 2) * 320, (i / 2) * 240, 320x240; 3: 428x320 at (0, 80), two 212x160 at (428, 80) and (428, 240);
+     * 5..8: (i % 4) * 160, (i / 4) * 240, 160x240 (Screen Cast's tileRect must give the same) */
     for (int tiles = 1; tiles <= 8; tiles++)
         for (int i = 0; i < tiles; i++) {
             int x, y, w, h;
             aud_rect(tiles, i, &x, &y, &w, &h);
-            if (tiles <= 4) CHECK(x == (i % 2) * 320 && y == (i / 2) * 240 && w == 320 && h == 240);
+            if (tiles == 3) CHECK(i == 0 ? (x == 0 && y == 80 && w == 428 && h == 320) : (x == 428 && y == 80 + (i - 1) * 160 && w == 212 && h == 160));
+            else if (tiles <= 4) CHECK(x == (i % 2) * 320 && y == (i / 2) * 240 && w == 320 && h == 240);
             else CHECK(x == (i % 4) * 160 && y == (i / 4) * 240 && w == 160 && h == 240);
             CHECK(x + w <= 640 && y + h <= 480);
         }
     static uint8_t fy[AUD_FIELD_W * AUD_FIELD_H], fcb[320 * AUD_FIELD_H], fcr[320 * AUD_FIELD_H], px[AUD_TILE_BYTES];
-    for (int tiles = 4; tiles <= 8; tiles += 4) {
+    for (int tiles = 3; tiles <= 8; tiles += tiles == 3 ? 1 : 4) {
         aud_mosaic_clear(fy, fcb, fcr);
         for (int i = 0; i < tiles; i++) {
             memset(px, 40 + 20 * i, AUD_W * AUD_H);
@@ -294,7 +296,8 @@ static void mosaic_layout(void) {
                 aud_rect(tiles, i, &x, &y, &w, &h);
                 if (col >= x && col < x + w && row >= y && row < y + h) slot = i;
             }
-            wrong += slot < 0 || fy[(row / 2) * AUD_FIELD_W + col] != 40 + 20 * slot || fcb[(row / 2) * 320 + col / 2] != 60 + 10 * slot;
+            if (slot < 0) wrong += fy[(row / 2) * AUD_FIELD_W + col] != 16;                  /* outside the tiles: black (3 tiles) */
+            else wrong += fy[(row / 2) * AUD_FIELD_W + col] != 40 + 20 * slot || fcb[(row / 2) * 320 + col / 2] != 60 + 10 * slot;
         }
         CHECK(wrong == 0);
         aud_mosaic_frame(fy, fcb, fcr, tiles, 1);
@@ -1205,7 +1208,8 @@ static void live_speed(void) {
         printf("live: SIMULATED first sweep of %d channels, %d live: %.1f s\n", n, k, t / 1000.0);
         CHECK(s.swept && t <= (k ? 7500 : 5500));
     }
-    /* settled with one live: at least 5 visits a second (the first sweep and the warm visits behind it are over) */
+    /* settled with one live (1 sweep visit in 5): at least 4.5 visits a second; 1 in 7 gave 5.1 and a pilot found after
+     * 6.2 s on average, 1 in 5 gives about 4.75 and 5.1 s (the first sweep and the warm visits behind it are over) */
     aud_sched_init(&s, c, n, rem, 4);
     g_nlive = 1;
     int64_t now = sim(&s, air_set, 0, 20000, NULL);
@@ -1213,7 +1217,7 @@ static void live_speed(void) {
     sim(&s, air_set, now, now + 60000, NULL);
     const double hz = g_visits[idx_of(&s, 5658)] / 60.0;
     printf("live: SIMULATED 1 live: %.2f visits/s on its tile\n", hz);
-    CHECK(hz >= 5.0);
+    CHECK(hz >= 4.5 && hz <= 5.0);
 
     /* a new pilot on each of the likely channels (Raceband) and on a rare one: the time until it has a tile */
     double sum = 0, worst = 0;
@@ -1237,7 +1241,7 @@ static void live_speed(void) {
         }
     }
     printf("live: SIMULATED a new pilot on a likely channel (%d of them): on a tile after mean %.1f s, worst %.1f s\n", s.prio, sum / cnt / 1000.0, worst / 1000.0);
-    CHECK(sum / cnt <= 8000 && worst <= 15000);
+    CHECK(sum / cnt <= 6000 && worst <= 11000);
 
     /* a lost pilot: sweeping speeds up for a few seconds, so the lost one or a successor is found again */
     aud_sched_init(&s, c, n, rem, 4);

@@ -553,12 +553,38 @@ static inline int aud_dbm(double level_norm)
 
 /* ---- scaling ---- */
 
-/* A box filter: a sw x sh plane (pixels sstep apart, rows sstride) to dw x dh, sw a multiple of dw. Each output row
- * averages the source rows it covers, by overlap, in exact integers (rows in units of 1/dh). */
+/* A box filter: a sw x sh plane (pixels sstep apart, rows sstride) to dw x dh. Each output row averages the source
+ * rows it covers, by overlap, in exact integers (rows in units of 1/dh). When sw is a multiple of dw the columns are
+ * a plain average of sw / dw pixels; otherwise (the 3-tile mosaic) they are averaged by overlap too, in units of 1/dw,
+ * and sw may be smaller than dw (a stretch). That case needs sw <= AUD_W. */
 static inline void aud_box(const uint8_t *s, int sstep, int sstride, int sw, int sh,
                            uint8_t *d, int dstep, int dstride, int dw, int dh)
 {
     uint32_t acc[AUD_W];
+    if (sw % dw) {
+        uint32_t col[AUD_W];
+        for (int r = 0; r < dh; r++) {
+            const int lo = r * sh, hi = (r + 1) * sh;
+            memset(col, 0, (size_t)sw * sizeof *col);
+            for (int k = lo / dh; k <= (hi - 1) / dh; k++) {
+                const int a = k * dh > lo ? k * dh : lo, b = (k + 1) * dh < hi ? (k + 1) * dh : hi;
+                const uint32_t w = (uint32_t)(b - a);
+                const uint8_t *row = s + (size_t)k * (size_t)sstride;
+                for (int j = 0; j < sw; j++) col[j] += (uint32_t)row[(size_t)j * (size_t)sstep] * w;
+            }
+            const uint32_t div = (uint32_t)sh * (uint32_t)sw;
+            for (int x = 0; x < dw; x++) {
+                const int xlo = x * sw, xhi = (x + 1) * sw;
+                uint32_t sum = 0;
+                for (int j = xlo / dw; j <= (xhi - 1) / dw; j++) {
+                    const int a = j * dw > xlo ? j * dw : xlo, b = (j + 1) * dw < xhi ? (j + 1) * dw : xhi;
+                    sum += col[j] * (uint32_t)(b - a);
+                }
+                d[(size_t)r * (size_t)dstride + (size_t)x * (size_t)dstep] = (uint8_t)((sum + div / 2) / div);
+            }
+        }
+        return;
+    }
     const int hf = sw / dw;
     for (int r = 0; r < dh; r++) {
         const int lo = r * sh, hi = (r + 1) * sh;
@@ -646,10 +672,15 @@ static inline int aud_blend_field(aud_blend_t *b, const uint8_t *px, uint8_t *ou
 
 /* ---- the mosaic ---- */
 
-/* The tile's rectangle in the 640x480 frame Screen Cast shows (contract "Mosaic on cast.sock") */
+/* The tile's rectangle in the 640x480 frame Screen Cast shows (contract "Mosaic on cast.sock"): 1..2 and 4 tiles
+ * 2 columns of 320x240 (4:3 each); 3 tiles as on the goggles, one 428x320 and two 212x160 beside it, centred in the
+ * frame (the same layout is Screen Cast's tileRect); 5..8 four columns of 160x240. */
 static inline void aud_rect(int tiles, int i, int *x, int *y, int *w, int *h)
 {
-    if (tiles <= 4) { *x = (i % 2) * 320; *y = (i / 2) * 240; *w = 320; *h = 240; }
+    if (tiles == 3) {
+        if (i == 0) { *x = 0; *y = 80; *w = 428; *h = 320; }
+        else { *x = 428; *y = 80 + (i - 1) * 160; *w = 212; *h = 160; }
+    } else if (tiles <= 4) { *x = (i % 2) * 320; *y = (i / 2) * 240; *w = 320; *h = 240; }
     else { *x = (i % 4) * 160; *y = (i / 4) * 240; *w = 160; *h = 240; }
 }
 
