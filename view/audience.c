@@ -151,14 +151,16 @@ static void control(const char *line) {
     case AUD_CTL_PICK:
         aud_pick_line(&A.tile[slot], cmd, sizeof cmd);
         if (cmd_append(A.cmd, cmd) == 0) {
-            fprintf(stderr, "audience: picked %c%d %d MHz\n", A.tile[slot].band, A.tile[slot].ch, A.tile[slot].mhz);
+            fprintf(stderr, "audience: t=%lld picked %c%d %d MHz\n", (long long)mono_ms(), A.tile[slot].band, A.tile[slot].ch, A.tile[slot].mhz);
             if (remember(&A.tile[slot]) != 0) fprintf(stderr, "audience: %c%d was not saved\n", A.tile[slot].band, A.tile[slot].ch);
             atomic_store(&A.end, 1);
         } else fprintf(stderr, "audience: pick: %s was not written\n", A.cmd);
         break;
     case AUD_CTL_STOP:
-        if (cmd_append(A.cmd, "audience stop") == 0) atomic_store(&A.end, 1);
-        else fprintf(stderr, "audience: stop: %s was not written\n", A.cmd);
+        if (cmd_append(A.cmd, "audience stop") == 0) {
+            fprintf(stderr, "audience: t=%lld stop\n", (long long)mono_ms());
+            atomic_store(&A.end, 1);
+        } else fprintf(stderr, "audience: stop: %s was not written\n", A.cmd);
         break;
     default:
         break;
@@ -468,8 +470,8 @@ int audience_run(const char *dir, const char *run, const volatile int *stop) {
         return 1;
     }
     first_in_line(PRIO_WORK);
-    fprintf(stderr, "audience: %d tiles, %s, %s, %u ms a visit at most\n", A.tiles, conf.smooth ? "smooth" : "snapshot",
-            conf.colour ? "colour" : "luma", dwell);
+    fprintf(stderr, "audience: t=%lld %d tiles, %s, %s, %u ms a visit at most\n", (long long)mono_ms(), A.tiles,
+            conf.smooth ? "smooth" : "snapshot", conf.colour ? "colour" : "luma", dwell);
 
     int gain[AUD_TILES_MAX], have[AUD_TILES_MAX] = { 0 }, slot = 0, rc = 0, empty = 0;
     for (int i = 0; i < A.tiles; i++) gain[i] = clamp_gain(A.tile[i].level > 0 ? aud_gain_for(A.tile[i].level) : AUD_SCAN_GAIN);
@@ -495,7 +497,7 @@ int audience_run(const char *dir, const char *run, const volatile int *stop) {
         /* a radio that gave nothing for a whole round needs a new load, as for a search that measures nothing */
         empty = v.failed || !v.frames ? empty + 1 : 0;
         if (empty >= (A.tiles > 2 ? A.tiles : 2)) {
-            fprintf(stderr, "audience: the radio gave nothing\n");
+            fprintf(stderr, "audience: t=%lld the radio gave nothing\n", (long long)mono_ms());
             rc = SCAN_DEAF;
             break;
         }
@@ -525,14 +527,16 @@ int audience_run(const char *dir, const char *run, const volatile int *stop) {
         }
         const int64_t now = mono_ms();
         if (now - log_at >= LOG_MS) {
-            fprintf(stderr, "audience: %d tiles, %u hops, hop ms mean %.0f max %u, visit ms mean %.0f, %u fields, %u misses, %u radio restarts\n",
-                    A.tiles, S.hops, S.hops ? (double)S.hop_sum / S.hops : 0.0, S.hop_max, S.hops ? (double)S.visit_sum / S.hops : 0.0,
+            fprintf(stderr, "audience: t=%lld %d tiles, %u hops, hop ms mean %.0f max %u, visit ms mean %.0f, %u fields, %u misses, %u radio restarts\n",
+                    (long long)now, A.tiles, S.hops, S.hops ? (double)S.hop_sum / S.hops : 0.0, S.hop_max, S.hops ? (double)S.visit_sum / S.hops : 0.0,
                     S.fields, S.misses, S.restarts);
             memset(&S, 0, sizeof S);
             log_at = now;
         }
     }
+    fprintf(stderr, "audience: t=%lld end\n", (long long)mono_ms());
     teardown(1);
     radio_close();
+    fprintf(stderr, "audience: t=%lld ended\n", (long long)mono_ms());
     return rc;
 }

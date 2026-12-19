@@ -30,6 +30,13 @@ after(() => rmSync(BIN, { recursive: true, force: true }));
 test("tiles, scale, mosaic, status, ring, hops, stale tiles, cast mosaic, pick, stop, a deaf radio", () => {
   const r = spawnSync(join(BIN, "audience_test"), { encoding: "utf8", timeout: 120_000 });
   assert.equal(r.status, 0, `the C test failed:\n${r.stdout ?? ""}${r.stderr ?? ""}`);
+  // The pick path's steps carry one clock (CLOCK_MONOTONIC ms) so the service's and the child's lines can be lined up.
+  const st = r.stderr ?? "";
+  const pick = st.match(/audience: t=(\d+) picked R7 5880 MHz/);
+  const end = st.match(/audience: t=(\d+) end$/m);
+  const ended = st.match(/audience: t=(\d+) ended$/m);
+  assert.ok(pick && end && ended, `stamped pick path lines missing:\n${st}`);
+  assert.ok(Number(pick[1]) <= Number(end[1]) && Number(end[1]) <= Number(ended[1]), "pick path stamps go backwards");
 });
 
 test("audience.c takes the contract's values from the generated header, with no defaults of its own", () => {

@@ -54,7 +54,7 @@ static int64_t mono_ms(void) {
 static void say(const char *f, ...) {
     va_list a;
     va_start(a, f);
-    fprintf(stderr, "service: ");
+    fprintf(stderr, "service: t=%lld ", (long long)mono_ms());
     vfprintf(stderr, f, a);
     fputc('\n', stderr);
     va_end(a);

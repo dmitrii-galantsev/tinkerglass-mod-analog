@@ -215,6 +215,7 @@ static const char *shape_name(int shape) {
     return shape == PIC_SHAPE_169 ? "16:9" : shape == PIC_SHAPE_2X ? "Native 2x" : "4:3";
 }
 
+static void flight_log(const char *f, ...);
 static void show_black(void) {
     screen_buf_t *b = screen_get();
     if (!b) return;
@@ -343,7 +344,10 @@ static void *scaler(void *arg) {
         } else if (b && state == SHOW) {
             const int ok = screen_push(b) == 0;
             const uint64_t lat = now_us() - f->t_us;
-            if (ok) { g_out.shown++; g_out.lat_sum += lat; if (lat > g_out.lat_max) g_out.lat_max = lat; }
+            if (ok) {
+                if (!g_out.shown) flight_log("first picture shown, t=%llu", (unsigned long long)(now_us() / 1000));
+                g_out.shown++; g_out.lat_sum += lat; if (lat > g_out.lat_max) g_out.lat_max = lat;
+            }
             g_out.scale_us += busy;
         } else if (b) screen_put_back(b);
         if (state == SHOW) cast_hand(f);
@@ -1128,7 +1132,7 @@ int main(int argc, char **argv) {
         if (iqcap_start(&iq) < 0) fprintf(stderr, "iqcap: not available\n");
     }
     if (!file && g_status) hud_start(hud_sample, TG_PATH_CONFIG "/" SETTINGS_FILE);   /* before first_in_line: not real-time */
-    if (!file && g_status) flight_log("picture starts: %s, %d MHz, %s MHz wide, gain %d, %s", g_name, mhz, (flags & IQP_F_BW(15)) == IQP_F_BW(5) ? "20" : "10", g_gain, shape_name(set.shape));
+    if (!file && g_status) flight_log("picture starts: %s, %d MHz, %s MHz wide, gain %d, %s, t=%llu", g_name, mhz, (flags & IQP_F_BW(15)) == IQP_F_BW(5) ? "20" : "10", g_gain, shape_name(set.shape), (unsigned long long)(now_us() / 1000));
     if (!file && g_status && (flags & (IQP_F_COMBINE | IQP_F_FOUR)))
         flight_log("antennas: %s combined%s", (flags & IQP_F_FOUR) ? "all four" : "the best two",
                    (flags & IQP_F_CP_OFFLOAD) ? " (CP offload)" : "");
