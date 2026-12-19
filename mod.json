@@ -3,7 +3,7 @@
   "sdk": "^1.0.0",
   "id": "analog",
   "name": "Analog FPV",
-  "version": "0.6.0+tg.8",
+  "version": "0.6.0+tg.9",
   "summary": "Analog 5.8 GHz video, received by the goggles' own radio.",
   "description": "Analog video via the goggles' own O4 radio, no receiver module. Combines all four antennas for a steadier picture on weak links. Adds ANALOG to the Select Aircraft menu. Experimental picture controls. Goggles 3, firmware 01.00.1600 only.",
   "authors": [
@@ -161,7 +161,7 @@
         "On"
       ],
       "live": true,
-      "help": "Your own picture adjustments: saturation, contrast, brightness, gamma and picture calm, shown below while this is On. Off: the stock picture, whatever they are set to (they keep their values)."
+      "help": "Your own picture adjustments, shown below while this is On. Film look hides Contrast, Brightness and Gamma while it is On. Off: the stock picture, whatever they are set to (they keep their values)."
     },
     "saturation": {
       "type": "int",
@@ -196,6 +196,9 @@
       "when": {
         "picture_tuning": [
           "On"
+        ],
+        "film": [
+          "Off"
         ]
       }
     },
@@ -214,6 +217,9 @@
       "when": {
         "picture_tuning": [
           "On"
+        ],
+        "film": [
+          "Off"
         ]
       }
     },
@@ -229,6 +235,28 @@
       "unit": "%",
       "live": true,
       "help": "Redistributes midtones while keeping black and white fixed. 100 is unchanged, higher brightens midtones and lower darkens them. The fixed-point map includes highlight headroom, but cannot recover detail clipped at the camera, radio or earlier decoder stages. Applies at once.",
+      "when": {
+        "picture_tuning": [
+          "On"
+        ],
+        "film": [
+          "Off"
+        ]
+      }
+    },
+    "film": {
+      "type": "enum",
+      "label": "Film look",
+      "section": "picture",
+      "glyph": "film",
+      "default": "Off",
+      "options": [
+        "Off",
+        "Soft",
+        "Strong"
+      ],
+      "live": true,
+      "help": "Soft or Strong applies a film-like S curve and hue-preserving chroma roll-off. While either is on, Contrast, Brightness and Gamma are hidden and keep their values for Off. Saturation and Picture calm still apply. Applies at once.",
       "when": {
         "picture_tuning": [
           "On"
@@ -377,8 +405,8 @@
     "picture": {
       "label": "Picture tuning",
       "glyph": "picture",
-      "summary": "Colour, contrast, brightness, gamma, calm",
-      "hint": "On to adjust colour, contrast, brightness, gamma, calm"
+      "summary": "Colour, tone, film and calm",
+      "hint": "On to adjust the picture"
     },
     "hud": {
       "label": "Reception HUD",

@@ -52,10 +52,15 @@ typedef enum {
 #define CVBS_CLICK_SPIKES   1   /* one sample of frequency far outside both neighbours: their mean */
 #define CVBS_CLICK_IMPULSES 2   /* one sample of phase whose steps in and out disagree: midway */
 
+/* Film look: Off, Soft or Strong. On replaces the legacy tone curve with an S curve and
+ * hue-preserving chroma roll-off; saturation still applies. */
+enum { CVBS_FILM_OFF = 0, CVBS_FILM_SOFT = 1, CVBS_FILM_STRONG = 2 };
+
 /* The picture grade of every decoder in the process, before the 8-bit pixel pack; percent, clamped
- * to the settings' ranges. Not reentrant: one caller at a time (startup, then the settings thread).
- * 100 % saturation, contrast and gamma with 0 brightness keep the decoder's ungraded output bit for bit. */
-void fm_cvbs_grade_set(int saturation, int contrast, int brightness, int gamma);
+ * to the settings' ranges; film is CVBS_FILM_*. Not reentrant: one caller at a time (startup, then
+ * the settings thread). 100 % saturation, contrast and gamma with 0 brightness and film Off keep the
+ * decoder's ungraded output bit for bit. */
+void fm_cvbs_grade_set(int saturation, int contrast, int brightness, int gamma, int film);
 
 typedef struct {
     /* Configuration */

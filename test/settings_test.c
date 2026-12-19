@@ -94,7 +94,7 @@ static void grade_pixel(int saturation, int contrast, int brightness, int gamma,
     const px_cfg_t c = line_cfg(0, 0);
     for (int i = 0; i < CVBS_LINE_MAX; i++) line_y[i] = (int16_t)y;
     for (int i = 0; i < CVBS_CHROMA_MAX; i++) line_r[i] = (int16_t)r, line_g[i] = (int16_t)g, line_b[i] = (int16_t)b;
-    fm_cvbs_grade_set(saturation, contrast, brightness, gamma);
+    fm_cvbs_grade_set(saturation, contrast, brightness, gamma, CVBS_FILM_OFF);
     pixels_line(line_y, &c, line_r, line_g, line_b, out_of(&o));
     out[0] = o.y[0]; out[1] = o.cb[0]; out[2] = o.cr[0];
 }
@@ -186,15 +186,15 @@ static void grade_neutral(void) {
         const px_cfg_t c = line_cfg(simd, 1);
         for (int round = 0; round < 20; round++) {
             random_line(-32768, 32767, 32767);
-            fm_cvbs_grade_set(rnd(0, 200), rnd(0, 200), rnd(-100, 100), rnd(50, 200));
-            fm_cvbs_grade_set(100, 100, 0, 100);
+            fm_cvbs_grade_set(rnd(0, 200), rnd(0, 200), rnd(-100, 100), rnd(50, 200), CVBS_FILM_OFF);
+            fm_cvbs_grade_set(100, 100, 0, 100, CVBS_FILM_OFF);
             pixels_line(line_y, &c, line_r, line_g, line_b, out_of(&got));
             pixels_line_neutral(line_y, &c, line_r, line_g, line_b, out_of(&want));
             CHECK_GRADE(same_line(&got, &want), "neutral colour line differs from the ungraded path (simd %d)", simd);
             pixels_line(line_y, &c, 0, 0, 0, out_of(&got));
             pixels_line_neutral(line_y, &c, 0, 0, 0, out_of(&want));
             CHECK_GRADE(same_line(&got, &want), "neutral grey line differs from the ungraded path (simd %d)", simd);
-            fm_cvbs_grade_set(0, 100, 0, 100);
+            fm_cvbs_grade_set(0, 100, 0, 100, CVBS_FILM_OFF);
             pixels_line(line_y, &c, line_r, line_g, line_b, out_of(&got));
             CHECK_GRADE(same_line(&got, &want), "zero saturation is not the ungraded grey line (simd %d)", simd);
         }
@@ -204,7 +204,7 @@ static void grade_neutral(void) {
         random_line(40 * 64, 215 * 64, 30 * 64);
         static grade_colour_t col;
         grade_t g;
-        fm_cvbs_grade_set(100, 100, 0, 100);
+        fm_cvbs_grade_set(100, 100, 0, 100, CVBS_FILM_OFF);
         grade_read(&g);
         grade_colour(&c, line_r, line_g, line_b, &g, &col);
         pixels_line_graded(line_y, &c, &col, &g, out_of(&got));
@@ -225,22 +225,22 @@ static void grade_publish(void) {
     static line_out_t a, b;
     const px_cfg_t c = line_cfg(0, 0);
     for (int i = 0; i < CVBS_LINE_MAX; i++) line_y[i] = (int16_t)(i * 23 - 4500);
-    fm_cvbs_grade_set(100, 70, 10, 140);
+    fm_cvbs_grade_set(100, 70, 10, 140, CVBS_FILM_OFF);
     const unsigned seq = g_grade.seq;
-    fm_cvbs_grade_set(100, 70, 10, 140);
+    fm_cvbs_grade_set(100, 70, 10, 140, CVBS_FILM_OFF);
     CHECK_GRADE(g_grade.seq == seq, "an unchanged grade was published again");
     pixels_line(line_y, &c, 0, 0, 0, out_of(&a));
-    fm_cvbs_grade_set(40, 70, 10, 140);
+    fm_cvbs_grade_set(40, 70, 10, 140, CVBS_FILM_OFF);
     CHECK_GRADE(g_grade.seq == seq + 2 && g_grade.g.chroma == (int)lround(40 * GRADE_UNIT / 100.0), "a saturation change was not published");
     pixels_line(line_y, &c, 0, 0, 0, out_of(&b));
     CHECK_GRADE(same_line(&a, &b), "a saturation change altered the tone curve");
-    fm_cvbs_grade_set(100, 70, 10, 140);
+    fm_cvbs_grade_set(100, 70, 10, 140, CVBS_FILM_OFF);
     pixels_line(line_y, &c, 0, 0, 0, out_of(&b));
     CHECK_GRADE(same_line(&a, &b), "a saturation change back altered the tone curve");
 
     /* Every path to the same curve gives the same line: through a neutral tone, and A -> B -> A */
     static line_out_t neutral, t2;
-    fm_cvbs_grade_set(100, 100, 0, 100);
+    fm_cvbs_grade_set(100, 100, 0, 100, CVBS_FILM_OFF);
     pixels_line(line_y, &c, 0, 0, 0, out_of(&neutral));
     pixels_line_neutral(line_y, &c, 0, 0, 0, out_of(&b));
     CHECK_GRADE(same_line(&neutral, &b), "a neutral tone after a curve still graded the line");
@@ -250,11 +250,11 @@ static void grade_publish(void) {
         { 150, 100, 0, 100 }, { 0, 50, -20, 80 }, { 100, 50, -20, 80 }, { 100, 70, 10, 140 }, { 100, 100, 0, 100 },
         { 100, 100, 0, 100 }, { 100, 70, 10, 140 },
     };
-    fm_cvbs_grade_set(100, 50, -20, 80);
+    fm_cvbs_grade_set(100, 50, -20, 80, CVBS_FILM_OFF);
     pixels_line(line_y, &c, 0, 0, 0, out_of(&t2));
     for (unsigned i = 0; i < sizeof path / sizeof *path; i++) {
         const int *s = path[i];
-        fm_cvbs_grade_set(s[0], s[1], s[2], s[3]);
+        fm_cvbs_grade_set(s[0], s[1], s[2], s[3], CVBS_FILM_OFF);
         pixels_line(line_y, &c, 0, 0, 0, out_of(&b));
         const line_out_t *want = &neutral;
         if (s[1] == 70) want = &a;
@@ -262,11 +262,11 @@ static void grade_publish(void) {
         CHECK_GRADE(same_line(&b, want), "step %u of the reuse path gave the wrong tone curve", i);
     }
     for (int s = 0; s <= 200; s += 5) {
-        fm_cvbs_grade_set(s, 100, 0, 100);
+        fm_cvbs_grade_set(s, 100, 0, 100, CVBS_FILM_OFF);
         const int want = (int)lround(s * GRADE_UNIT / 100.0);
         CHECK_GRADE(g_grade.g.chroma == want, "saturation %d: chroma gain %d, not %d", s, g_grade.g.chroma, want);
     }
-    fm_cvbs_grade_set(100, 100, 0, 100);
+    fm_cvbs_grade_set(100, 100, 0, 100, CVBS_FILM_OFF);
 }
 
 /* Lines decoded while another thread changes the grade are each exactly one of the grades: a change
@@ -282,7 +282,7 @@ static void *stress_writer(void *arg) {
     const int updates = *(const int *)arg;
     for (int i = 1; i <= updates; i++) {
         const int *s = stress_grades[i % STRESS_N];
-        fm_cvbs_grade_set(s[0], s[1], s[2], s[3]);
+        fm_cvbs_grade_set(s[0], s[1], s[2], s[3], CVBS_FILM_OFF);
     }
     __atomic_store_n(&stress_done, 1, __ATOMIC_RELEASE);
     return NULL;
@@ -295,11 +295,11 @@ static void grade_concurrent(void) {
     for (int i = 0; i < CVBS_CHROMA_MAX; i++)
         line_r[i] = (int16_t)(i * 97 % 6000 - 3000), line_g[i] = (int16_t)(i * 61 % 4000 - 2000), line_b[i] = (int16_t)(i * 37 % 7000 - 3500);
     for (int k = 0; k < STRESS_N; k++) {
-        fm_cvbs_grade_set(stress_grades[k][0], stress_grades[k][1], stress_grades[k][2], stress_grades[k][3]);
+        fm_cvbs_grade_set(stress_grades[k][0], stress_grades[k][1], stress_grades[k][2], stress_grades[k][3], CVBS_FILM_OFF);
         pixels_line(line_y, &c, line_r, line_g, line_b, out_of(&want[k]));
         for (int j = 0; j < k; j++) CHECK_GRADE(!same_line(&want[j], &want[k]), "stress grades %d and %d look the same", j, k);
     }
-    fm_cvbs_grade_set(stress_grades[0][0], stress_grades[0][1], stress_grades[0][2], stress_grades[0][3]);
+    fm_cvbs_grade_set(stress_grades[0][0], stress_grades[0][1], stress_grades[0][2], stress_grades[0][3], CVBS_FILM_OFF);
 
     int updates = 5003, lines = 0, torn = 0;
     stress_done = 0;
@@ -319,7 +319,7 @@ static void grade_concurrent(void) {
     pixels_line(line_y, &c, line_r, line_g, line_b, out_of(&got));
     CHECK_GRADE(updates % STRESS_N != 0 && same_line(&got, &want[updates % STRESS_N]),
                 "the line after the writer finished is not its last grade");
-    fm_cvbs_grade_set(100, 100, 0, 100);
+    fm_cvbs_grade_set(100, 100, 0, 100, CVBS_FILM_OFF);
 }
 
 /* The settings this file checks at the edges, with the realistic one beside them */
@@ -349,7 +349,7 @@ static double tone_truth(int y, const int *s) {
 static void grade_edges(void) {
     for (int e = 0; e < EDGE_N; e++) {
         const int *s = edge_grades[e];
-        fm_cvbs_grade_set(s[0], s[1], s[2], s[3]);
+        fm_cvbs_grade_set(s[0], s[1], s[2], s[3], CVBS_FILM_OFF);
         grade_t g;
         grade_read(&g);
         double worst = 0;
@@ -398,7 +398,7 @@ static void grade_edges(void) {
     for (int s2 = 0; s2 <= 2; s2++) {
         const int gain = s2 * GRADE_UNIT;
         grade_t gr;
-        fm_cvbs_grade_set(100 * s2, 100, 0, 100);
+        fm_cvbs_grade_set(100 * s2, 100, 0, 100, CVBS_FILM_OFF);
         grade_read(&gr);
         grade_colour(&c, dr, dg, db, &gr, &col);
         for (int i = 0; i < 2 * CVBS_PX_GROUPS + 8; i++) {
@@ -416,7 +416,7 @@ static void grade_edges(void) {
     }
     CHECK_GRADE(!bad, "colour coefficients up to 200 %% off by more than a step or wrapped in %d samples", bad);
     CHECK_GRADE(!bits, "the colour coefficients' loop differs from their formula in %d samples", bits);
-    fm_cvbs_grade_set(100, 100, 0, 100);
+    fm_cvbs_grade_set(100, 100, 0, 100, CVBS_FILM_OFF);
 }
 
 #if CVBS_NEON
@@ -426,8 +426,8 @@ static void grade_neon(void) {
     static line_out_t got, want;
     int diffs = 0, lines = 0;
     for (int round = 0; round < 400; round++) {
-        if (round < 2 * EDGE_N) fm_cvbs_grade_set(edge_grades[round / 2][0], edge_grades[round / 2][1], edge_grades[round / 2][2], edge_grades[round / 2][3]);
-        else fm_cvbs_grade_set(rnd(0, 200), rnd(0, 200), rnd(-100, 100), rnd(50, 200));
+        if (round < 2 * EDGE_N) fm_cvbs_grade_set(edge_grades[round / 2][0], edge_grades[round / 2][1], edge_grades[round / 2][2], edge_grades[round / 2][3], CVBS_FILM_OFF);
+        else fm_cvbs_grade_set(rnd(0, 200), rnd(0, 200), rnd(-100, 100), rnd(50, 200), CVBS_FILM_OFF);
         grade_t g;
         grade_read(&g);
         if (round & 1) random_line(-32768, 32767, 32767);
@@ -445,7 +445,7 @@ static void grade_neon(void) {
     }
     printf("NEON grade kernel: %d of %d lines differ from the C reference\n", diffs, lines);
     CHECK_GRADE(!diffs, "the NEON grade kernel differs from the C reference in %d of %d lines", diffs, lines);
-    fm_cvbs_grade_set(100, 100, 0, 100);
+    fm_cvbs_grade_set(100, 100, 0, 100, CVBS_FILM_OFF);
 }
 #endif
 
@@ -464,12 +464,20 @@ static void early_grading(void) {
 int main(void) {
     analog_settings_t s;
     settings_read("/nonexistent/analog.conf", &s);
-    CHECK(s.saturation == 100 && s.contrast == 100 && s.brightness == 0 && s.gamma == 100);
+    CHECK(s.saturation == 100 && s.contrast == 100 && s.brightness == 0 && s.gamma == 100 && s.film == FILM_OFF);
     CHECK(s.wide == 1 && s.combine == 2 && s.click_filter == CVBS_CLICK_IMPULSES && s.temporal == 1 && s.shape == PIC_SHAPE_43);
     CHECK(s.channel_filter == 1 && s.steady_black == 1 && s.flywheel == 1 && s.hold_lost == 1 && s.weak_picture == 1);
     CHECK(s.hud_side == 3 && s.hud_vpos == 2 && s.hud_size == 1);
     CHECK(s.cp_offload == 1);
     CHECK(s.picture_calm == 0);
+    s = from("picture_tuning=On\nfilm=Soft\n");
+    CHECK(s.film == FILM_SOFT);
+    s = from("picture_tuning=On\nfilm=Strong\n");
+    CHECK(s.film == FILM_STRONG);
+    s = from("picture_tuning=On\nfilm=Off\n");
+    CHECK(s.film == FILM_OFF);
+    s = from("picture_tuning=On\nfilm=something else\n");
+    CHECK(s.film == FILM_OFF);
     s = from("picture_tuning=On\npicture_calm=Colour\n");
     CHECK(s.picture_calm == PICTURE_CALM_COLOUR);
     s = from("picture_tuning=On\npicture_calm=Colour + edges\n");
@@ -501,15 +509,15 @@ int main(void) {
     s = from("picture_tuning=On\nsaturation=999\ncontrast=-1\nbrightness=999\ngamma=1\n");
     CHECK(s.saturation == 200 && s.contrast == 0 && s.brightness == 100 && s.gamma == 50);
     s = from("picture_tuning=On\nsaturation=x\ncontrast=\nbrightness=1.5\ngamma=\n");
-    CHECK(s.saturation == 100 && s.contrast == 100 && s.brightness == 0 && s.gamma == 100);
+    CHECK(s.saturation == 100 && s.contrast == 100 && s.brightness == 0 && s.gamma == 100 && s.film == FILM_OFF);
     /* picture tuning off (the default, or anything but On): the stock picture whatever the five hold, which keep their values in the file */
     CHECK(s.tuning == 1);
     for (int i = 0; i < 3; i++) {
         static const char *const off[] = { "", "picture_tuning=Off\n", "picture_tuning=maybe\n" };
         char conf[256];
-        snprintf(conf, sizeof conf, "%ssaturation=55\ncontrast=145\nbrightness=-35\ngamma=175\npicture_calm=Colour + edges\n", off[i]);
+        snprintf(conf, sizeof conf, "%ssaturation=55\ncontrast=145\nbrightness=-35\ngamma=175\nfilm=Strong\npicture_calm=Colour + edges\n", off[i]);
         s = from(conf);
-        CHECK(s.tuning == 0 && s.saturation == 100 && s.contrast == 100 && s.brightness == 0 && s.gamma == 100 && s.picture_calm == 0);
+        CHECK(s.tuning == 0 && s.saturation == 100 && s.contrast == 100 && s.brightness == 0 && s.gamma == 100 && s.film == FILM_OFF && s.picture_calm == 0);
         int despike, steady, calm, lowpass, fly, hold;
         settings_apply(&s, &despike, &steady, &calm, &lowpass, &fly, &hold, &picture, &chroma_lp);
         CHECK(picture == PICTURE_CALM_OFF && chroma_lp == 0);

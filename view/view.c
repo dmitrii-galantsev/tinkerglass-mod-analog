@@ -833,7 +833,7 @@ static void settings_fetch(void) {
     if (__atomic_load_n(&g_set_read, __ATOMIC_ACQUIRE)) return;
     settings_read(TG_PATH_CONFIG "/" SETTINGS_FILE, &g_set_next);
     /* Keep the gamma fit off the decoder thread. */
-    fm_cvbs_grade_set(g_set_next.saturation, g_set_next.contrast, g_set_next.brightness, g_set_next.gamma);
+    fm_cvbs_grade_set(g_set_next.saturation, g_set_next.contrast, g_set_next.brightness, g_set_next.gamma, g_set_next.film);
     __atomic_store_n(&g_set_read, 1, __ATOMIC_RELEASE);
 }
 
@@ -949,7 +949,7 @@ int main(int argc, char **argv) {
     fm_cvbs_init(&D, RADIO_RATE, 1);
     settings_apply(&set, &D.despike, &D.steady_black, &g_calm, &g_lowpass, &D.flywheel, &g_hold_lost, &g_picture_calm, &D.chroma_lp);
     D.no_weak = !set.weak_picture;
-    fm_cvbs_grade_set(set.saturation, set.contrast, set.brightness, set.gamma);
+    fm_cvbs_grade_set(set.saturation, set.contrast, set.brightness, set.gamma, set.film);
     if (screen_open(g_width, g_height, still_wanted) < 0) goto out;
     show_black();
     int h, v;

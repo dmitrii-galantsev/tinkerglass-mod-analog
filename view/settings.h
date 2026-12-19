@@ -7,15 +7,17 @@
 #define SETTINGS_FILE "analog.conf"     /* in TG_PATH_CONFIG, as for every mod's config */
 
 enum { PIC_SHAPE_43 = 0, PIC_SHAPE_169 = 1, PIC_SHAPE_2X = 2 };
+enum { FILM_OFF = 0, FILM_SOFT = 1, FILM_STRONG = 2 };    /* fm_cvbs_demod.h's CVBS_FILM_* */
 
 typedef struct {
     int wide;           /* bandwidth: 20 MHz instead of 10 */
     int shape;          /* picture_shape: PIC_SHAPE_43 (1440x1080), PIC_SHAPE_169 (1920x1080), PIC_SHAPE_2X (1280x960) */
-    int tuning;         /* picture_tuning: the five settings below apply; off, the stock picture whatever they hold */
+    int tuning;         /* picture_tuning: the picture settings below apply; off, the stock picture whatever they hold */
     int saturation;     /* fixed-point chroma offset gain before the pixel pack, percent; 100 leaves it alone */
     int contrast;       /* fixed-point luma contrast around mid-range, percent; 100 leaves it alone */
     int brightness;     /* fixed-point luma offset, percent of a quarter of the range; 0 leaves it alone */
     int gamma;          /* fixed-point midtone curve with headroom, percent; 100 leaves it alone, higher is brighter */
+    int film;           /* FILM_*: film toe/shoulder tone curve and chroma roll-off; FILM_OFF leaves it alone */
     int combine;        /* antennas: 0 the best one, 1 the best two combined, 2 all four combined */
     int click_filter;   /* fm_cvbs_demod's CVBS_CLICK_*: off, single samples (despike), phase impulses */
     int channel_filter; /* four antennas: a low-pass on the combined I/Q before its phase (iqlp.h) */

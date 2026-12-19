@@ -31,6 +31,7 @@ static int choice(const char *v, const char *const *labels, int dflt) {
 }
 static const char *const OFF_ON[] = { "Off", "On", NULL };
 static const char *const PICTURE_CALM[] = { "Off", "Colour", "Colour + edges", NULL };   /* picture.h's PICTURE_CALM_* */
+static const char *const FILM[] = { "Off", "Soft", "Strong", NULL };                     /* fm_cvbs_demod.h's CVBS_FILM_* */
 static const char *const HUD_SIDE[] = { "Off", "Left", "Right", "Center", NULL };
 static const char *const HUD_VPOS[] = { "Bottom", "Middle", "Top", NULL };
 static const char *const HUD_SIZE[] = { "Small", "Medium", "Large", "Extra large", NULL };
@@ -44,6 +45,7 @@ void settings_read(const char *path, analog_settings_t *s) {
     s->contrast = 100;
     s->brightness = 0;
     s->gamma = 100;
+    s->film = FILM_OFF;
     s->click_filter = 2;
     s->temporal = 1;
     s->picture_calm = 0;
@@ -73,6 +75,7 @@ void settings_read(const char *path, analog_settings_t *s) {
         if (!strcmp(line, "contrast")) s->contrast = setting_int(v, 100, 0, 200);
         if (!strcmp(line, "brightness")) s->brightness = setting_int(v, 0, -100, 100);
         if (!strcmp(line, "gamma")) s->gamma = setting_int(v, 100, 50, 200);
+        if (!strcmp(line, "film")) s->film = choice(v, FILM, 0);
         if (!strcmp(line, "click_filter")) s->click_filter = click_choice(v, 2);
         if (!strcmp(line, "channel_filter")) s->channel_filter = on(v, 1);
         if (!strcmp(line, "steady_black")) s->steady_black = on(v, 1);
@@ -92,6 +95,7 @@ void settings_read(const char *path, analog_settings_t *s) {
         s->contrast = 100;
         s->brightness = 0;
         s->gamma = 100;
+        s->film = FILM_OFF;
         s->picture_calm = 0;
     }
 }
