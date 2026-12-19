@@ -405,6 +405,15 @@ int main(void)
     CHECK(rec.state == RECORDING, "asked while the UI takes nothing: posted at the next round");
     auto_step(1, locked, 0, REC_ASK_STOP); run_queued();
     auto_step(0, NULL, 1, 0);
+    rec.state = IDLE;
+    ui_missing = 1; auto_step(1, locked, 0, REC_ASK_OTHER);
+    CHECK(g_owed == WANT_OTHER, "toggle asked while the UI takes nothing: held for the next round");
+    ui_missing = 0; auto_step(1, locked, 0, 0); run_queued();
+    CHECK(rec.state == RECORDING, "toggle asked while the UI takes nothing: posted at the next round");
+    posted = -1; auto_step(1, locked, 0, 0);
+    CHECK(posted == -1 && rec.state == RECORDING, "and asked once");
+    auto_step(1, locked, 0, REC_ASK_STOP); run_queued();
+    auto_step(0, NULL, 1, 0);
 
     rec.state = STOPPING;
     posted = -1; auto_step(1, locked, 1, 0);

@@ -453,7 +453,7 @@ static void auto_step(int analog, const char *status, int auto_on, int ask)
         g_owed = -1;
         /* a press while the recorder stops drops a start: it waits */
         const int held = want == ASKED_START && state_of(manager()) == STOPPING;
-        if (held || (stock_ui_post(apply_want, (void *)(intptr_t)want) < 0 && want != WANT_OTHER)) g_owed = want;
+        if (held || stock_ui_post(apply_want, (void *)(intptr_t)want) < 0) g_owed = want;
         return;
     }
     if (g_owed >= 0) {
