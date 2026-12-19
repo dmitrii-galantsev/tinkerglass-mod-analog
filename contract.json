@@ -1,5 +1,11 @@
 {
   "$comment": "The analog mod's own values; docs/mods.md \"A mod's own contract\".",
+  "rec_auto": {
+    "$comment": "Back pushed twice within double_ms over the picture starts or stops a recording (view/quickkey.c), through the request file toggle_file in the mod's data directory; \"on\" or \"off\" in it (the ELRS Backpack mod) start or stop. With the setting auto_rec one starts at sync lock and stops after lost_ms without it (record.c).",
+    "double_ms": 500,
+    "lost_ms": 5000,
+    "toggle_file": "rec-toggle"
+  },
   "record": {
     "$comment": "DJI's recordings (record.c, movtime.c): DJI_nnnn.MOV in DCIM's folders on the SD card, as DJI's media service names them. After a recording of ours stops, its files get frame times that add up to the time it took: they are looked for until settle_ms after the stop, and one of fewer than min_frames frames, or whose frames do not last the time between the presses within slack_ms for a whole number of fields (frames lost), is left as it is.",
     "dcim": "/mnt/media_rw/sdcard0/DCIM",

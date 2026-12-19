@@ -38,7 +38,7 @@
     "restarts the goggles' O4 radio with a small receive program in its RAM while analog is on, and with DJI's firmware afterwards",
     "switches off the goggles' 2.4 GHz link to DJI's remotes while analog is on",
     "adds an ANALOG row to the stock Select Aircraft menu",
-    "records what the goggles show with their own recorder while analog is on",
+    "records what the goggles show with their own recorder while analog is on, on two pushes of Back or, if set, by itself",
     "sets DJI's recorder to the camera's frame rate for each analog recording and gives it back after, and rewrites the frame times of its own analog recordings on the SD card in place",
     "changes one instruction in the memory of DJI's media service during an analog recording, so that it records every field (60 or 50 a second), and puts it back after",
     "hides the O4 link, what the OSD shows of an aircraft and the connection messages while analog is on",
@@ -116,6 +116,13 @@
     }
   },
   "config": {
+    "auto_rec": {
+      "type": "bool",
+      "label": "Auto REC",
+      "default": false,
+      "live": true,
+      "help": "Records by itself: from the moment the picture locks until it has been lost for 5 seconds. Back pushed twice stops it until the signal has been gone."
+    },
     "bandwidth": {
       "type": "enum",
       "label": "Bandwidth",

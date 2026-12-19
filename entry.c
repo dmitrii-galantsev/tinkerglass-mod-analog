@@ -23,6 +23,7 @@
 #ifndef _GNU_SOURCE
 #define _GNU_SOURCE
 #endif
+#include <errno.h>
 #include <fcntl.h>
 #include <pthread.h>
 #include <stdint.h>
@@ -43,6 +44,7 @@
 #include "record.h"
 #include "see_through.h"
 #include "stock_ui.h"
+#include "tg_analog_contract.h"
 
 #define ENTER_FRESH_MS 5000
 #define POLL_MS 250
@@ -245,7 +247,7 @@ static int64_t wall_ms(void)
 
 static const tg_host *H;
 static char g_dir[96], g_cmd[192], g_conf[192], g_status[192];
-static char g_enter[192], g_menu[192], g_launch[192], g_leave[192];
+static char g_enter[192], g_menu[192], g_launch[192], g_leave[192], g_rec_toggle[192];
 static char g_flying[192];
 static char g_lock[192], g_radio[192], g_view[300], g_hook[300], g_out[300], g_home[300];
 
@@ -461,6 +463,30 @@ static void no_signal(const char *status, char *out, size_t n)
  * left, in case it never does. */
 static int g_coming;
 
+/* The request file, consumed: "on" and "off" (the ELRS Backpack mod), anything else the other of what the recorder does
+ * (Back twice, view/quickkey.c) */
+static int rec_request(void)
+{
+    char v[8], taken[sizeof g_rec_toggle + 8];
+    /* taken before it is read: a request that replaces it meanwhile is the next round's */
+    snprintf(taken, sizeof taken, "%s.taken", g_rec_toggle);
+    if (rename(g_rec_toggle, taken) && errno != ENOENT) return REC_ASK_NONE;
+    const int fd = open(taken, O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return REC_ASK_NONE;    /* none, or one that cannot be read yet: kept, unless a newer replaces it */
+    const ssize_t n = read(fd, v, sizeof v - 1);
+    close(fd);
+    unlink(taken);
+    v[n > 0 ? n : 0] = 0;
+    return !strcmp(v, "on") ? REC_ASK_START : !strcmp(v, "off") ? REC_ASK_STOP : REC_ASK_OTHER;
+}
+
+/* The mod's setting, which is not in the file the channel is remembered in */
+static int auto_rec_on(void)
+{
+    char v[8];
+    return H->cfg_get(NULL, "auto_rec", v, sizeof v) > 0 && v[0] == '1';
+}
+
 static void stock_ui_step(void)
 {
     char status[512], msg[STOCK_UI_MESSAGE] = "";
@@ -474,7 +500,7 @@ static void stock_ui_step(void)
     }
     if (g_coming > 0) g_coming--;
     stock_ui_set(on || g_coming > 0, connecting, battery, msg);
-    record_step(on, have ? status : NULL);
+    record_step(on, have ? status : NULL, auto_rec_on(), rec_request());
 }
 
 static void home_step(void)
@@ -574,6 +600,7 @@ int analog_entry_start(const tg_host *host)
     snprintf(g_enter, sizeof g_enter, "%s/analog-enter", g_dir);
     snprintf(g_menu, sizeof g_menu, "%s/menu.cmd", g_dir);
     snprintf(g_leave, sizeof g_leave, "%s/analog-leave", g_dir);
+    snprintf(g_rec_toggle, sizeof g_rec_toggle, "%s/" TG_REC_AUTO_TOGGLE_FILE, g_dir);
     snprintf(g_launch, sizeof g_launch, "%s/%s", TG_PATH_RUN, TG_FILE_LAUNCH);
     snprintf(g_lock, sizeof g_lock, "%s/service.lock", g_dir);      /* view/service.h */
     snprintf(g_radio, sizeof g_radio, "%s/radio", g_dir);
@@ -585,6 +612,10 @@ int analog_entry_start(const tg_host *host)
     snprintf(g_flying, sizeof g_flying, "%s/" FILES_FLYING, g_dir);
     unlink(g_flying);
     unlink(g_leave);      /* a marker from a UI that died unclaimed is stale */
+    unlink(g_rec_toggle);
+    char taken[sizeof g_rec_toggle + 8];
+    snprintf(taken, sizeof taken, "%s.taken", g_rec_toggle);
+    unlink(taken);
     pthread_t th;
     pthread_attr_t a;
     pthread_attr_init(&a);

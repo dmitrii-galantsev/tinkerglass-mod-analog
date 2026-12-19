@@ -496,6 +496,8 @@ static void apply(void *arg)
     __atomic_store_n(&g_pending, 0, __ATOMIC_RELEASE);
 }
 
+int stock_ui_post(void (*fn)(void *), void *arg) { return g_display ? g_display->ui_post(fn, arg) : -1; }
+
 void stock_ui_set(int analog, int connecting, int hud_battery, const char *message)
 {
     static int digital;

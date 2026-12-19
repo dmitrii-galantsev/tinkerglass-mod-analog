@@ -33,4 +33,7 @@ void *stock_ui_icon(void);
 /* aircraft_switch.c: an aircraft was chosen. 1 = the entry worker will see it */
 int request_digital(void);
 
+/* Runs fn on the UI thread; -1: it cannot */
+int stock_ui_post(void (*fn)(void *), void *arg);
+
 #endif
