@@ -26,6 +26,7 @@ static long g_fed;
 static uint64_t g_rs = 88172645463325252ull;
 static _Atomic int g_bright[1000];      /* per MHz - 5000: picture brightness in 1/100 of the range; 0: nothing there */
 static long g_last_fed[1000];           /* samples handed over in the last visit on that MHz */
+static _Atomic int g_visit_count[1000]; /* visits started on that MHz */
 static int g_noise_peak = 80;
 
 static double urand(void) { g_rs ^= g_rs << 13; g_rs ^= g_rs >> 7; g_rs ^= g_rs << 17; return (double)(g_rs >> 11) / 9007199254740992.0; }
@@ -58,6 +59,7 @@ int radio_start(int antennas, uint32_t flags) {
     g_rs = 88172645463325252ull ^ ((uint64_t)g_mhz * 2654435761u);
     g_n0 = 1000.0 + (g_mhz % 97) * 977.3;
     g_starts++;
+    if (g_mhz >= 5000 && g_mhz < 6000) g_visit_count[g_mhz - 5000]++;
     return 0;
 }
 void radio_stop(void) { g_streaming = 0; if (g_mhz >= 5000 && g_mhz < 6000) g_last_fed[g_mhz - 5000] = g_fed; }
@@ -624,6 +626,41 @@ static void early(void) {
     rm_rf(g_dir);
 }
 
+/* empty tiles are looked at less often than a tile with a picture: every 4th sweep once it has missed twice */
+static void adapt(void) {
+    snprintf(g_dir, sizeof g_dir, "/tmp/tg-aud-XXXXXX");
+    assert(mkdtemp(g_dir));
+    snprintf(g_run, sizeof g_run, "%s/run", g_dir);
+    assert(mkdir(g_run, 0755) == 0);
+    char p[300];
+    snprintf(p, sizeof p, "%s/analog.conf", g_dir);
+    put(p, "mode=1\naudience_channels=Raceband\n");
+    memset((void *)g_bright, 0, sizeof g_bright);
+    memset((void *)g_visit_count, 0, sizeof g_visit_count);
+    g_bright[5658 - 5000] = 75;                         /* R1 only */
+    g_mute = g_stuck = 0;
+    pthread_t th;
+    start_child(&th);
+    usleep(600000);
+    g_stop = 1;
+    for (int i = 0; i < 500 && !g_done; i++) usleep(10000);
+    CHECK(g_done);
+    pthread_join(th, NULL);
+    g_stop = 0;
+    const int live = g_visit_count[5658 - 5000];
+    int empties = 0, least = 1 << 30;
+    for (int i = 1; i < 8; i++) {
+        const int c = g_visit_count[5658 - 5000 + i * 37];
+        empties += c;
+        if (c < least) least = c;
+    }
+    printf("adapt: live R1 %d visits, empties %d total, least %d\n", live, empties, least);
+    CHECK(live >= 4);
+    CHECK(live > 2 * least);
+    CHECK(live < 4 * 8 + 20);                           /* but it does not spin */
+    rm_rf(g_dir);
+}
+
 /* what service.c watches: analog.status is touched while the hop loop goes round, and not once it hangs */
 static int64_t mtime_ms(const char *path) {
     struct stat st;
@@ -676,6 +713,7 @@ int main(void) {
     ring();
     end_to_end();
     early();
+    adapt();
     watchdog();
     if (fails) { printf("%d checks failed\n", fails); return 1; }
     puts("ok");

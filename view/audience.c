@@ -480,6 +480,9 @@ int audience_run(const char *dir, const char *run, const volatile int *stop) {
 
     int gain[AUD_TILES_MAX], have[AUD_TILES_MAX] = { 0 }, slot = 0, rc = 0, empty = 0;
     for (int i = 0; i < A.tiles; i++) gain[i] = clamp_gain(A.tile[i].level > 0 ? aud_gain_for(A.tile[i].level) : AUD_SCAN_GAIN);
+    /* A tile that misses backs off to every 2nd, then 4th sweep; a tile with a picture is looked at every sweep. */
+    int streak[AUD_TILES_MAX] = { 0 };
+    unsigned due[AUD_TILES_MAX] = { 0 }, sweep = 0;
     aud_slot_t head[AUD_TILES_MAX];             /* each tile's head as the writer last wrote it */
     for (int i = 0; i < A.tiles; i++) memcpy(&head[i], aud_slot(A.map, i), sizeof head[i]);
 
@@ -487,6 +490,10 @@ int audience_run(const char *dir, const char *run, const volatile int *stop) {
     int64_t log_at = mono_ms();
     int round_hops = 0, round_sum = 0;
     while (!*stop && !atomic_load(&A.end)) {
+        if (due[slot] > sweep) {                    /* skipped this sweep: no time passes here */
+            if (++slot == A.tiles) { slot = 0; sweep++; }
+            continue;
+        }
         const visit_t v = visit(&A.tile[slot], gain[slot], want, dwell, stop);
         if (*stop || atomic_load(&A.end)) break;
         atomic_fetch_add_explicit(&A.visits, 1, memory_order_relaxed);
@@ -524,8 +531,12 @@ int audience_run(const char *dir, const char *run, const volatile int *stop) {
             m->state = have[slot] ? AUD_STALE : AUD_NONE;
             aud_ring_write(A.map, slot, m, NULL);
         }
-        slot = aud_next(slot, A.tiles);
-        if (slot == 0) {
+        if (v.good) streak[slot] = 0;
+        else if (!v.failed && streak[slot] < 2) streak[slot]++;
+        due[slot] = sweep + (1u << streak[slot]);
+        if (++slot == A.tiles) {
+            slot = 0;
+            sweep++;
             if (round_hops) atomic_store(&A.round_hop_ms, round_sum / round_hops);
             round_hops = round_sum = 0;
             atomic_fetch_add_explicit(&aud_hdr(A.map)->cycle, 1, memory_order_release);
