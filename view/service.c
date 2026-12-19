@@ -213,19 +213,19 @@ static void clock_back(void) {
 /* A picture that ends like this has put the panel's clock back itself */
 static int ended_well(int st) { return WIFEXITED(st) && (WEXITSTATUS(st) == 0 || WEXITSTATUS(st) == VIEW_RESTART); }
 
-static void finish(pid_t p) {
+static void finish(pid_t p, int picture) {
     if (p <= 0) return;
     kill(p, SIGTERM);
     for (int64_t end = mono_ms() + QUIT_MS; mono_ms() < end; usleep(10000)) {
         int st;
         if (waitpid(p, &st, WNOHANG) != p) continue;
-        if (!ended_well(st)) clock_back();      /* it died on its way out */
+        if (picture && !ended_well(st)) clock_back();      /* it died on its way out */
         return;
     }
     say("pid %d does not stop; killing it", (int)p);
     kill(p, SIGKILL);
     waitpid(p, NULL, 0);
-    clock_back();                       /* a picture that was killed left the panel's clock as it had it */
+    if (picture) clock_back();          /* a picture that was killed left the panel's clock as it had it */
 }
 
 static int64_t status_age(int64_t since) {      /* ms since the child wrote it, or since it started */
@@ -292,19 +292,20 @@ int service(const char *dir, const char *self, const char *hook, volatile int *s
     spent = taken;                      /* how a killed service's child streamed is not known */
 
     while (!*stop) {
+        int moved = 0;
         log_cap(STDERR_FILENO, TG_LIMIT_LOG_BYTES);
         if (take(&want, &seen)) { fails = 0; say("asked for %s", want.what == W_VIEW ? want.name : want.what == W_SCAN ? (want.live ? "live spectrum" : "a search") : want.what == W_AUDIENCE ? "the audience" : "digital"); now.what = W_NOTHING; }
         if (want.what == W_DIGITAL || want.what == W_NOTHING) break;
 
         if (want.what == W_VIEW && list_open()) {
-            if (child || !paused) { finish(child); child = 0; now.what = W_NOTHING; state("paused"); }
+            if (child || !paused) { finish(child, now.what == W_VIEW); child = 0; now.what = W_NOTHING; state("paused"); }
             paused = 1;
             usleep(POLL_MS * 1000);
             continue;
         }
         paused = 0;
         if (now.what == W_NOTHING) {
-            finish(child);
+            finish(child, 1);
             child = 0;
             state("starting");
             const int stock = !taken;
@@ -344,6 +345,7 @@ int service(const char *dir, const char *self, const char *hook, volatile int *s
         int st;
         if (child && waitpid(child, &st, WNOHANG) == child) {
             child = 0;
+            moved = 1;
             if (now.what == W_VIEW && !ended_well(st)) clock_back();    /* it died */
             if (now.what == W_SCAN && WIFEXITED(st) && WEXITSTATUS(st) == 0) state("searched");     /* and wait for the choice */
             else if (now.what == W_SCAN && now.live && WIFEXITED(st) && WEXITSTATUS(st) == SCAN_NO_IPC) {
@@ -371,7 +373,7 @@ int service(const char *dir, const char *self, const char *hook, volatile int *s
             if (!list_open()) {
                 if (++live_lost >= 2) {
                     say("live spectrum requester gone: stopping sweep");
-                    finish(child);
+                    finish(child, 0);
                     child = 0;
                     state("searched");
                 }
@@ -382,11 +384,11 @@ int service(const char *dir, const char *self, const char *hook, volatile int *s
             say(now.what == W_VIEW ? "the picture hangs" : "the audience hangs");
             kill(child, SIGKILL);       /* seen as died in the next round */
         }
-        usleep(POLL_MS * 1000);
+        if (!moved) usleep((now.what == W_AUDIENCE ? SERVICE_MS(20) : POLL_MS) * 1000);
     }
     if (taken) gfsk_back();             /* first: it takes no time, and tgd may not leave us any */
     if (capture_full(0) == CAPTURE_CHANGED) say("DJI's screen capture is as it was");      /* the UI ended while recording */
-    finish(child);
+    finish(child, 1);
     if (taken) clock_back();            /* digital gets the panel's clock as it was, whatever became of the picture */
     if (taken && unfit && access(F.flying, F_OK) == 0) say("the radio is put back once the aircraft is disarmed");    /* entry.c sees to it */
     else if (taken) {
