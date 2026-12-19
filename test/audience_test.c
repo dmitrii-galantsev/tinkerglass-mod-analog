@@ -43,6 +43,7 @@ static uint64_t g_rs = 88172645463325252ull;
 static _Atomic int g_bright[1000];      /* per MHz - 5000: picture brightness in 1/100 of the range; 0: nothing there */
 static long g_last_fed[1000];           /* samples handed over in the last visit on that MHz */
 static _Atomic int g_visit_count[1000]; /* visits started on that MHz */
+static _Atomic uint32_t g_flags_seen;   /* the flags of the last stream asked for */
 static unsigned g_chunk_frames;         /* frames the last stream asked for in a request */
 static int g_noise_peak = 80;
 static double g_noise_amp = 0.08;       /* phase noise a sample */
@@ -76,7 +77,8 @@ int radio_tune(int mhz) {
     g_mhz = mhz; g_tunes++; return 0;
 }
 int radio_start_chunks(int antennas, uint32_t flags, unsigned frames) {
-    (void)antennas; (void)flags;
+    (void)antennas;
+    atomic_store(&g_flags_seen, flags);
     g_chunk_frames = frames;
     g_streaming = !g_mute;
     /* the same stream of a channel on every visit (so a tile's picture is the same each time it is made), a line phase of
@@ -221,6 +223,11 @@ static void tile_set(void) {
     aud_conf_parse_settings("audience_tiles=5\n", &c);
     CHECK(c.tiles == 4);
     CHECK(c.src == AUD_SRC_LIVE && !c.smooth && c.colour);
+    CHECK(c.wide == 1);                                 /* the picture's bandwidth: 20 MHz unless the setting says 10 */
+    aud_conf_parse_settings("bandwidth=10 MHz\n", &c);
+    CHECK(c.wide == 0);
+    aud_conf_parse_settings("bandwidth=20 MHz\n", &c);
+    CHECK(c.wide == 1);
 }
 
 /* ---- scale ---- */
@@ -1378,6 +1385,59 @@ static void live_tiles(void) {
     const unsigned def = live_count(NULL), one = live_count("audience_tiles=1\n"), eight = live_count("audience_tiles=8\n");
     printf("live tiles: default %u, Tiles 1: %u, Tiles 8: %u (5 on air)\n", def, one, eight);
     CHECK(def == 4 && one == 1 && eight == 5);
+    CHECK(atomic_load(&g_flags_seen) == RADIO_FLAGS_20);        /* the picture's 20 MHz: the radio needs no load for it */
+    live_count("bandwidth=10 MHz\n");
+    CHECK(atomic_load(&g_flags_seen) == RADIO_FLAGS);
+}
+
+/* The ring moves, and the pilot will pick: the radio stays near the selected channel, so a pick finds it tuned */
+static double hold_share(void) {
+    snprintf(g_dir, sizeof g_dir, "/tmp/tg-aud-XXXXXX");
+    assert(mkdtemp(g_dir));
+    snprintf(g_run, sizeof g_run, "%s/run", g_dir);
+    assert(mkdir(g_run, 0755) == 0);
+    char p[300];
+    snprintf(p, sizeof p, "%s/analog.conf", g_dir);
+    put(p, "mode=1\nband=R\nchannel=0\n");
+    g_settings[0] = 0;
+    memset((void *)g_bright, 0, sizeof g_bright);
+    static const int ON[] = { 5658, 5732, 5806, 5880 };
+    for (unsigned i = 0; i < 4; i++) g_bright[ON[i] - 5000] = 70;
+    g_mute = g_stuck = 0;
+    pthread_t th;
+    start_child(&th);
+    snprintf(p, sizeof p, "%s/%s", g_run, TG_AUDIENCE_SOCKET);
+    int ring = -1;
+    const int s = connect_to(p, &ring);
+    uint8_t *map = mmap(NULL, AUD_MAP_SIZE, PROT_READ, MAP_SHARED, ring, 0);
+    assert(map != MAP_FAILED);
+    for (int i = 0; i < 1000 && aud_hdr(map)->tiles < 4; i++) usleep(10000);
+    CHECK(aud_hdr(map)->tiles == 4);
+    usleep(300000);
+    aud_slot_t h;
+    int sel = 3, mhz = 0;
+    for (int k = 0; k < 3 && aud_ring_read(map, sel, &h, NULL) != 0; k++) usleep(1000);
+    mhz = h.mhz;
+    unsigned before[1000], total0 = 0, total1 = 0;
+    for (int i = 0; i < 1000; i++) { before[i] = (unsigned)g_visit_count[i]; total0 += before[i]; }
+    CHECK(send(s, "sel 3\n", 6, 0) == 6);
+    usleep(1200000);
+    for (int i = 0; i < 1000; i++) total1 += (unsigned)g_visit_count[i];
+    const unsigned mine = (unsigned)g_visit_count[mhz - 5000] - before[mhz - 5000], all = total1 - total0;
+    CHECK(send(s, "stop\n", 5, 0) == 5);
+    end_child(th);
+    close(s);
+    munmap(map, AUD_MAP_SIZE);
+    close(ring);
+    memset((void *)g_bright, 0, sizeof g_bright);
+    rm_rf(g_dir);
+    CHECK(all >= 6);
+    return all ? (double)mine / all : 0;
+}
+static void live_hold(void) {
+    const double held = hold_share();
+    printf("live hold: %.2f of the visits on the selected channel after a ring move\n", held);
+    CHECK(held >= 0.6);
 }
 
 int main(void) {
@@ -1401,6 +1461,7 @@ int main(void) {
     settings_files();
     live_child();
     live_tiles();
+    live_hold();
     rm_rf(g_fixed_dir);
     if (fails) { printf("%d checks failed\n", fails); return 1; }
     puts("ok");

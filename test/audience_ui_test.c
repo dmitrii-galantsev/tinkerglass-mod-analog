@@ -161,6 +161,18 @@ static uint8_t *ring(int slots)
 
 static aud_slot_t *slot_at(uint8_t *m, int i) { return (aud_slot_t *)(m + sizeof(aud_hdr_t) + (size_t)i * SLOT); }
 
+static void keys_in_starting(void)
+{
+    keyq_t q = { { 0 }, 0 };
+    CHECK(keyq_next(&q, TG_UI_RIGHT, 0) == TG_UI_NONE && keyq_next(&q, TG_UI_DOWN, 0) == TG_UI_NONE &&
+          keyq_next(&q, TG_UI_NONE, 0) == TG_UI_NONE && q.n == 2, "keys wait while the grid is not up, %d kept", q.n);
+    CHECK(keyq_next(&q, TG_UI_OK, 1) == TG_UI_RIGHT, "the oldest comes first");
+    CHECK(keyq_next(&q, TG_UI_NONE, 1) == TG_UI_DOWN && keyq_next(&q, TG_UI_NONE, 1) == TG_UI_OK && q.n == 0, "then in order");
+    CHECK(keyq_next(&q, TG_UI_LEFT, 1) == TG_UI_LEFT && keyq_next(&q, TG_UI_NONE, 1) == TG_UI_NONE, "no queue: the key at once");
+    for (int i = 0; i < 12; i++) keyq_next(&q, TG_UI_UP, 0);
+    CHECK(q.n == KEYQ_MAX, "a full queue stops at %d", q.n);
+}
+
 static void fill(aud_slot_t *s, uint8_t v, uint32_t seq)
 {
     s->band = 'R'; s->ch = (uint8_t)(seq & 7); s->mhz = (uint16_t)(5600 + (seq & 255)); s->state = AUD_LIVE; s->dbm = -60;
@@ -231,6 +243,7 @@ int main(void)
     age_dot();
     moves();
     lines();
+    keys_in_starting();
     reads();
     torn();
     if (fails) { printf("%d failed\n", fails); return 1; }

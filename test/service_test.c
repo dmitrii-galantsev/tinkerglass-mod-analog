@@ -584,12 +584,25 @@ static void audience_runs_on_the_radio(void) {
     file("analog.cmd", "audience start\n");
     CHECK(until("analog.status", "state=audience") && spawned(1));
     CHECK(has("audience.spawns", g_dir) && has("audience.spawns", "/analog\n"));         /* analog_view audience <dir> <run> */
-    CHECK(g_loads == 2 && g_stocks == 0);                   /* the picture's 20 MHz left the radio spent for a 10 MHz stream */
+    CHECK(g_loads == 1 && g_stocks == 0);                   /* the audience streams the picture's 20 MHz: no load before it */
     file("analog.cmd", "audience stop\n");
     CHECK(until("analog.status", "freq=5806 name=R5"));     /* the picture it left */
-    CHECK(spawns() == 1 && g_loads == 2 && g_stocks == 0);
+    CHECK(spawns() == 1 && g_loads == 1 && g_stocks == 0);
     end();
     CHECK(g_rc == 0 && g_stocks == 1 && has("analog.conf", "mode=1"));
+}
+/* ... but a 10 MHz audience after a 20 MHz picture needs the radio loaded again, as a 10 MHz picture does */
+static void narrow_audience_after_wide_gets_a_fresh_radio(void) {
+    start(R5, "good");
+    CHECK(until("analog.status", "name=R5") && g_loads == 1);
+    file("settings.conf", "bandwidth=10 MHz\n");
+    for (int i = 0; i < 400 && g_loads < 2; i++) usleep(5000);      /* the picture starts again at 10 MHz */
+    CHECK(g_loads == 2 && until("analog.status", "name=R5"));
+    file("analog.cmd", "audience start\n");
+    CHECK(until("analog.status", "state=audience") && spawned(1));
+    CHECK(g_loads == 2);                                    /* 10 MHz after 10 MHz: the same radio */
+    end();
+    gone("settings.conf");
 }
 static void audience_is_refused_without_analog_or_while_flying(void) {
     g_conf = "locked=1\nband=R\nmode=0\n";
@@ -640,7 +653,7 @@ static void a_new_channel_ends_the_audience(void) {
     CHECK(until("analog.status", "state=audience"));
     file("analog.cmd", R6);
     CHECK(until("analog.status", "freq=5843 name=R6"));
-    CHECK(g_loads == 2 && g_stocks == 0 && spawns() == 1);  /* the same radio, 20 MHz again after 10 */
+    CHECK(g_loads == 1 && g_stocks == 0 && spawns() == 1);  /* the same radio: the audience was 20 MHz too */
     end();
 }
 static void audience_returns_to_the_remembered_channel(void) {
@@ -709,7 +722,7 @@ int main(int argc, char **argv) {
     narrow_after_wide_gets_a_fresh_radio(); search_without_samples_gets_a_fresh_radio();
     module_is_quiet_while_analog_is_on(); module_is_left_to_the_updater_at_the_start(); module_comes_back_after_a_killed_service();
     module_comes_back_for_an_armed_aircraft(); module_that_stays_is_no_reason_to_stop();
-    audience_runs_on_the_radio(); audience_is_refused_without_analog_or_while_flying(); audience_that_ends_returns_to_the_picture();
+    audience_runs_on_the_radio(); narrow_audience_after_wide_gets_a_fresh_radio(); audience_is_refused_without_analog_or_while_flying(); audience_that_ends_returns_to_the_picture();
     audience_picks_a_channel(); a_new_channel_ends_the_audience(); audience_returns_to_the_remembered_channel();
     audience_without_samples_gets_a_fresh_radio(); audience_that_dies_is_a_failure();
     audience_that_hangs_is_restarted(); audience_that_keeps_alive_is_left_alone();

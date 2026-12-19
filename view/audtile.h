@@ -169,7 +169,8 @@ static inline int aud_tiles_build(aud_source_t src, const char *scan_text, int r
 #define AUD_BLANK_MS    3000                /* a tile without a picture this long gives its place up */
 #define AUD_FRESH_MS    10000               /* a channel seen live this recently may take a blank tile's place */
 #define AUD_SAME_MHZ    3
-#define AUD_SCAN_OPEN   6                   /* settled: live visits between two sweep visits while a tile is free */
+#define AUD_HOLD_MS     1500                /* after the ring moves, most visits stay on the selected channel this long */
+#define AUD_SCAN_OPEN   4                   /* settled: live visits between two sweep visits while a tile is free (1 sweep in 5) */
 #define AUD_SCAN_FULL   9                   /* the same once every tile has a channel */
 #define AUD_SCAN_WARM   1                   /* the same for AUD_WARM_VISITS visits after the first sweep or a lost pilot */
 #define AUD_WARM_VISITS 36                  /* about 6 s of visits */
@@ -410,10 +411,19 @@ static inline uint32_t aud_dwell_cap(uint32_t cap, uint32_t max, int visit_ms, i
     return cap;
 }
 
+/* A pick leaves the radio tuned to the last channel visited, and the picture child takes it as it is: a pick on the
+ * channel the ring just moved to costs no tune. So while the pilot is choosing (`hold_until`), three visits in four
+ * go to the selected channel; `n` counts the visits since the ring moved. */
+static inline int aud_hold_visit(int64_t now, int64_t hold_until, unsigned *n)
+{
+    if (now >= hold_until) return 0;
+    return (*n)++ % 4 != 3;
+}
+
 /* Two files share the name analog.conf: the mod's settings in TG_PATH_CONFIG (audience_channels, audience_dwell,
  * audience_colour; written by the console and `tg config analog`) and the state file in the mod's data directory
  * (mode, band, channel, locked: the remembered channel, as channels.c reads it). */
-typedef struct { aud_source_t src; int smooth, colour, rem_band, rem_ch0, tiles; } aud_conf_t;
+typedef struct { aud_source_t src; int smooth, colour, rem_band, rem_ch0, tiles, wide; } aud_conf_t;
 
 static inline const char *aud_kv(const char *text, const char *key)
 {
@@ -428,7 +438,7 @@ static inline const char *aud_kv(const char *text, const char *key)
 
 static inline void aud_conf_reset(aud_conf_t *c)
 {
-    *c = (aud_conf_t){ .src = AUD_SRC_LIVE, .smooth = 0, .colour = 1, .rem_band = -1, .rem_ch0 = 0, .tiles = 4 };
+    *c = (aud_conf_t){ .src = AUD_SRC_LIVE, .smooth = 0, .colour = 1, .rem_band = -1, .rem_ch0 = 0, .tiles = 4, .wide = 1 };
 }
 
 /* the settings file: keys not there keep what c holds */
@@ -445,6 +455,9 @@ static inline void aud_conf_parse_settings(const char *text, aud_conf_t *c)
         const int t = atoi(s);
         c->tiles = t == 1 || t == 2 || t == 8 ? t : 4;
     }
+    /* the picture's bandwidth (settings.c): the radio streams it at the audience too, so that a 20 MHz picture leaves
+     * the radio fit for the audience without a reload */
+    if ((s = AUD_VALUE("bandwidth"))) c->wide = !strncmp(s, "20", 2) ? 1 : !strncmp(s, "10", 2) ? 0 : c->wide;
     if ((s = AUD_VALUE("audience_colour"))) c->colour = s[0] == '1' ? 1 : s[0] == '0' ? 0 : 1;
 #undef AUD_VALUE
 }
