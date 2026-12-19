@@ -213,6 +213,13 @@ static void tile_set(void) {
     aud_conf_parse_settings("audience_channels=Detected\n", &c);
     CHECK(c.src == AUD_SRC_DETECTED);
     aud_conf_parse_settings("audience_channels=Live\n", &c);
+    CHECK(c.tiles == 4);                                /* four tiles unless the setting says otherwise */
+    aud_conf_parse_settings("audience_tiles=2\n", &c);
+    CHECK(c.tiles == 2);
+    aud_conf_parse_settings("audience_tiles=8\n", &c);
+    CHECK(c.tiles == 8);
+    aud_conf_parse_settings("audience_tiles=5\n", &c);
+    CHECK(c.tiles == 4);
     CHECK(c.src == AUD_SRC_LIVE && !c.smooth && c.colour);
 }
 
@@ -1205,6 +1212,8 @@ static void live_child(void) {
     const int r3 = rows[0].mhz == 5732 ? 0 : 1;
     CHECK(rows[r3].band == 'R' && rows[r3].ch == 3 && rows[1 - r3].band == 'E' && rows[1 - r3].ch == 6);
     printf("live child: tiles %c%d %c%d\n", rows[0].band, rows[0].ch, rows[1].band, rows[1].ch);
+    usleep(300000);
+    CHECK(aud_hdr(map)->tiles == 2);                    /* no third: the rest of the sweep is empty */
     char line[32];
     snprintf(line, sizeof line, "pick %d\n", 1 - r3);
     CHECK(send(s, line, strlen(line), 0) == (ssize_t)strlen(line));
@@ -1218,6 +1227,52 @@ static void live_child(void) {
     close(ring);
     memset((void *)g_bright, 0, sizeof g_bright);
     rm_rf(g_dir);
+}
+
+/* five pictures on air: four tiles by default, the Tiles setting's count when it says otherwise */
+static unsigned live_count(const char *settings) {
+    snprintf(g_dir, sizeof g_dir, "/tmp/tg-aud-XXXXXX");
+    assert(mkdtemp(g_dir));
+    snprintf(g_run, sizeof g_run, "%s/run", g_dir);
+    assert(mkdir(g_run, 0755) == 0);
+    char p[300];
+    snprintf(p, sizeof p, "%s/analog.conf", g_dir);
+    put(p, "mode=1\nband=R\nchannel=0\n");
+    if (settings) {
+        snprintf(g_settings, sizeof g_settings, "%s/settings.conf", g_dir);
+        put(g_settings, settings);
+    } else g_settings[0] = 0;
+    memset((void *)g_bright, 0, sizeof g_bright);
+    static const int ON[] = { 5658, 5732, 5806, 5880, 5905 };
+    for (unsigned i = 0; i < 5; i++) g_bright[ON[i] - 5000] = 70;
+    g_mute = g_stuck = 0;
+    pthread_t th;
+    start_child(&th);
+    snprintf(p, sizeof p, "%s/%s", g_run, TG_AUDIENCE_SOCKET);
+    int ring = -1;
+    const int s = connect_to(p, &ring);
+    uint8_t *map = mmap(NULL, AUD_MAP_SIZE, PROT_READ, MAP_SHARED, ring, 0);
+    assert(map != MAP_FAILED);
+    unsigned most = 0;
+    for (int i = 0; i < 500; i++) {                     /* 5 s: the first sweep and more */
+        const unsigned n = aud_hdr(map)->tiles;
+        if (n > most) most = n;
+        usleep(10000);
+    }
+    CHECK(send(s, "stop\n", 5, 0) == 5);
+    end_child(th);
+    close(s);
+    munmap(map, AUD_MAP_SIZE);
+    close(ring);
+    memset((void *)g_bright, 0, sizeof g_bright);
+    g_settings[0] = 0;
+    rm_rf(g_dir);
+    return most;
+}
+static void live_tiles(void) {
+    const unsigned def = live_count(NULL), one = live_count("audience_tiles=1\n"), eight = live_count("audience_tiles=8\n");
+    printf("live tiles: default %u, Tiles 1: %u, Tiles 8: %u (5 on air)\n", def, one, eight);
+    CHECK(def == 4 && one == 1 && eight == 5);
 }
 
 int main(void) {
@@ -1238,6 +1293,7 @@ int main(void) {
     watchdog();
     settings_files();
     live_child();
+    live_tiles();
     rm_rf(g_fixed_dir);
     if (fails) { printf("%d checks failed\n", fails); return 1; }
     puts("ok");

@@ -74,7 +74,6 @@ _Static_assert(AUD_W == TG_AUDIENCE_WIDTH && AUD_H == TG_AUDIENCE_HEIGHT, "audti
 /* L1C takes a tune on a ~169 ms step: a visit whose work after the settle passes ~135 ms waits a whole further step
  * (hop120: ~300 ms). The dwell stays inside; a visit past this is counted in the log. */
 #define SLOW_VISIT_MS 250
-#define AUD_LIVE_TILES 4               /* tiles Live fills at most */
 #define CHUNK_FRAMES  4                 /* frames a stream request: radio_stop waits out two requests, so keep them short */
 
 static struct {
@@ -771,7 +770,7 @@ int audience_run(const char *dir, const char *run, const volatile int *stop) {
     aud_conf_parse(conf_text, &conf);
     aud_conf_parse_settings(set_text, &conf);
     static aud_tile_t cands[AUD_CANDS_MAX];
-    const int live = conf.src == AUD_SRC_LIVE, live_max = AUD_LIVE_TILES;
+    const int live = conf.src == AUD_SRC_LIVE, live_max = conf.tiles;
     int rem = -1, ncands = 0;
     if (live) {
         ncands = aud_cands_build(scan_text, conf.rem_band, conf.rem_ch0, cands, &rem);

@@ -433,6 +433,19 @@
       ],
       "help": "Live: the Audience sweeps every channel and shows the ones with a picture, and keeps looking. Detected: those the last search found, and your own channel. Or one whole band. Applies when the Audience opens."
     },
+    "audience_tiles": {
+      "type": "enum",
+      "label": "Tiles",
+      "section": "audience",
+      "default": "4",
+      "options": [
+        "1",
+        "2",
+        "4",
+        "8"
+      ],
+      "help": "Live: at most this many channels on the grid, so each one refreshes more often. Applies when the Audience opens."
+    },
     "audience_dwell": {
       "type": "enum",
       "label": "Tile rate",

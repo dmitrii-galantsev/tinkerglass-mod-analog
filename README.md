@@ -39,7 +39,7 @@ is also sent to Screen Cast.
 - Opening it needs analog on and no O4 aircraft armed, like a search. Without a remembered channel, closing it starts a
   search.
 - Settings (section **Audience**, read when it opens): `audience_channels` (`Live`: a sweep of every channel, the ones
-  with a picture on the tiles; `Detected`: the last search's hits and your channel, else Raceband; or one band), `audience_dwell` (`Snapshot` or `Smooth`), `audience_colour`.
+  with a picture on the tiles; `Detected`: the last search's hits and your channel, else Raceband; or one band), `audience_tiles` (4), `audience_dwell` (`Snapshot` or `Smooth`), `audience_colour`.
 
 ### Quick bar
 
@@ -83,7 +83,7 @@ use the original decoder. Lower contrast can recover levels the final pack would
 clip, but not detail already lost in the camera or receiver. On the goggles the mod page has a
 row per group: **Picture tuning** (`picture_tuning` first, then the six controls with their own
 icons), **Reception HUD** (`hud_side`, `hud_vpos`, `hud_size`, its row showing the side),
-**Audience** (`audience_channels`, `audience_dwell`, `audience_colour`),
+**Audience** (`audience_channels`, `audience_tiles`, `audience_dwell`, `audience_colour`),
 **Signal filters** (`click_filter`, `channel_filter`, `steady_black`, `weak_picture`,
 `sync_flywheel`, `hold_lost_lines`, `temporal_filter`, `search_on_open`, `cp_offload`, its row
 showing how many are active); `auto_rec`, `bandwidth`, `antennas` and `picture_shape` stay on
@@ -114,6 +114,7 @@ On, `contrast`, `brightness` and `gamma` are hidden too and keep their values fo
 | `picture_calm` | Off | Experimental. `Colour`: a narrower colour filter, colour mixed with the frame before where luma stands still, and colour faded below Y 64. On recordings of a clean link, colour noise drops by about half, and in dark areas by about 60%. `Colour + edges` also takes off the bright and dark line that a camera's sharpening puts on either side of a horizontal edge, which the scaler stretches into bands. Thin lines and OSD text stay. `Off` is the picture as before, bit for bit. Applies from the next field. |
 | `audience_channels` | Live | The channels of the Audience. `Live`: it sweeps Raceband and Boscam A, B, E and Fatshark (one channel per frequency, your own channel and the last search's hits first) and puts the ones with a picture on the tiles, your own first; it keeps sweeping between looks at the tiles (one visit in 3 while a tile is free, one in 7 when none is), a tile without a picture for 3 s goes to the next live channel or away, and empty channels are not visited between sweeps, so the live tiles refresh faster. At most 8 tiles: `Detected` (hits of the last search and your own channel; Raceband when there are none), or `Raceband`, `Fatshark`, `Boscam A`, `Boscam B`, `Boscam E`. Read when the Audience opens. |
 | `audience_dwell` | Snapshot | `Snapshot`: a short look at each tile (`dwell_ms` in [contract.json](contract.json)); every clear field of the look is averaged into the tile, and with the last ones while the scene holds. `Smooth`: a longer one, a slower round. Read when the Audience opens. |
+| `audience_tiles` | 4 | `Live`: at most this many tiles (`1`, `2`, `4`, `8`); fewer tiles, a faster refresh each. Read when the Audience opens. |
 | `audience_colour` | on | Colour tiles. Off: grey, a little quicker. Read when the Audience opens. |
 | `search_on_open` | off | Off by default: opening the channel picker goes straight to the matrix on your last channel without scanning. When on, opening in analog mode searches automatically if the last search is older than 10 minutes or found no video (never while a picture is on air or an O4 aircraft is armed). |
 | `cp_offload` | on | All four antennas: the radio's idle second core (CP, `hook/cp_hook.c`) combines them instead of the goggles, and sends the combined I/Q (31 MB/s instead of 123 MB/s). The goggles still run `channel_filter` and take the phase. Without that core the goggles combine as before. The picture starts again within a second when it changes. |

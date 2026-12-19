@@ -50,11 +50,13 @@ test("the Audience is declared: bin, menu entry after the ones C code counts, se
   const c = mod.config;
   assert.deepEqual(c.audience_channels.options, ["Live", "Detected", "Raceband", "Fatshark", "Boscam A", "Boscam B", "Boscam E"]);
   assert.equal(c.audience_channels.default, "Live");
+  assert.deepEqual(c.audience_tiles.options, ["1", "2", "4", "8"]);
+  assert.equal(c.audience_tiles.default, "4");
   assert.deepEqual(c.audience_dwell.options, ["Snapshot", "Smooth"]);
   assert.equal(c.audience_dwell.default, "Snapshot");
   assert.equal(c.audience_colour.type, "bool");
   assert.equal(c.audience_colour.default, true);
-  for (const k of ["audience_channels", "audience_dwell", "audience_colour"]) assert.equal(c[k].section, "audience", k);
+  for (const k of ["audience_channels", "audience_tiles", "audience_dwell", "audience_colour"]) assert.equal(c[k].section, "audience", k);
   assert.equal(mod.version, "0.6.0+tg.12");
   assert.deepEqual(contract, {
     $comment: contract.$comment, socket: "audience.sock", status: "audience.status", magic: 0x54474155, version: 1,
