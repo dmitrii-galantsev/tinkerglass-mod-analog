@@ -12,6 +12,7 @@
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/un.h>
+#include <time.h>
 #include <unistd.h>
 #include "cast.h"
 #include "../gen/tg_analog_contract.h"
@@ -139,7 +140,13 @@ int main(void) {
     close(ring);
     close(s);
     wait_for(cast_wanted, 0);
+    struct timespec t0, t1;
+    clock_gettime(CLOCK_MONOTONIC, &t0);
     cast_close();
+    clock_gettime(CLOCK_MONOTONIC, &t1);
+    const double close_ms = (double)(t1.tv_sec - t0.tv_sec) * 1000.0 + (double)(t1.tv_nsec - t0.tv_nsec) / 1e6;
+    printf("cast_close: %.1f ms\n", close_ms);
+    assert(close_ms < 10.0);                    /* it wakes the thread instead of waiting out its 200 ms poll */
     assert(access(path, F_OK) != 0);
     assert(fds_open() == before);
     rmdir(dir);

@@ -183,6 +183,9 @@ static int home_text(char *out, size_t n, const char *self, const char *conf, co
     } else if (!strncmp(status, "state=searched\n", 15)) {
         tone = BLUE; value = "Pick a channel"; shortv = "Pick";
         snprintf(detail, sizeof detail, "Search done");
+    } else if (!strncmp(status, "state=audience\n", 15)) {
+        tone = BLUE; value = "Audience"; shortv = "Audience";
+        snprintf(detail, sizeof detail, "Several channels");
     } else if (!strncmp(status, "state=paused\n", 13)) {
         tone = BLUE; value = chan; shortv = name;
         snprintf(detail, sizeof detail, "Paused");

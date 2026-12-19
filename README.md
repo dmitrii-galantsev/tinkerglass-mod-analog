@@ -24,6 +24,22 @@ nothing. For upstream validation without these controls, see
    shows whether analog is on, the channel and the picture's state.
 3. Back to O4: choose the aircraft in the same menu. The radio restarts with DJI's firmware.
 
+### Audience
+
+**More > tinkerglass > Mods > Analog FPV > Audience** shows several channels at once as a grid of small pictures, to see
+who else is flying and on which channel. OK on a tile watches it: the full picture on that channel, as from the channel
+list, and it becomes the channel Analog remembers. Back closes the grid and returns to the channel you were on. The grid
+is also sent to Screen Cast.
+
+- The radio receives one channel at a time. The Audience hops over at most 8 channels, stopping a moment on each, so
+  a tile is a snapshot, refreshed once a round, not live video; more tiles make a longer round. A tile whose
+  channel gave no picture keeps its last one, marked stale; an empty channel shows as none.
+- While it runs, your own picture is gone: the Audience has the radio, as a search has. Nothing is transmitted.
+- Opening it needs analog on and no O4 aircraft armed, like a search. Without a remembered channel, closing it starts a
+  search.
+- Settings (section **Audience**, read when it opens): `audience_channels` (`Detected`: the last search's hits and your
+  channel, else Raceband; or one band), `audience_dwell` (`Snapshot` or `Smooth`), `audience_colour`.
+
 ### Quick bar
 
 Over the analog picture, push the joystick **up**: a bar opens at the foot of the screen, where DJI's camera
@@ -66,6 +82,7 @@ use the original decoder. Lower contrast can recover levels the final pack would
 clip, but not detail already lost in the camera or receiver. On the goggles the mod page has a
 row per group: **Picture tuning** (`picture_tuning` first, then the six controls with their own
 icons), **Reception HUD** (`hud_side`, `hud_vpos`, `hud_size`, its row showing the side),
+**Audience** (`audience_channels`, `audience_dwell`, `audience_colour`),
 **Signal filters** (`click_filter`, `channel_filter`, `steady_black`, `weak_picture`,
 `sync_flywheel`, `hold_lost_lines`, `temporal_filter`, `search_on_open`, `cp_offload`, its row
 showing how many are active); `auto_rec`, `bandwidth`, `antennas` and `picture_shape` stay on
@@ -94,6 +111,9 @@ On, `contrast`, `brightness` and `gamma` are hidden too and keep their values fo
 | `hold_lost_lines` | on | Lines with nothing of the picture left (the signal gone for a moment) show the frame before's, up to two frames in a row; a weak picture is still shown as it is. Applies at once. |
 | `temporal_filter` | on | Mixes still parts of the picture with the frame before, for less grain; how much follows the noise the decoder measures on the sync pulses, and on a weak link it also mends the dots that clicks leave. Applies at once. |
 | `picture_calm` | Off | Experimental. `Colour`: a narrower colour filter, colour mixed with the frame before where luma stands still, and colour faded below Y 64. On recordings of a clean link, colour noise drops by about half, and in dark areas by about 60%. `Colour + edges` also takes off the bright and dark line that a camera's sharpening puts on either side of a horizontal edge, which the scaler stretches into bands. Thin lines and OSD text stay. `Off` is the picture as before, bit for bit. Applies from the next field. |
+| `audience_channels` | Detected | The channels of the Audience, at most 8: `Detected` (hits of the last search and your own channel; Raceband when there are none), or `Raceband`, `Fatshark`, `Boscam A`, `Boscam B`, `Boscam E`. Read when the Audience opens. |
+| `audience_dwell` | Snapshot | `Snapshot`: a short look at each tile (`dwell_ms` in [contract.json](contract.json)), one picture. `Smooth`: a longer one, a slower round. Read when the Audience opens. |
+| `audience_colour` | on | Colour tiles. Off: grey, a little quicker. Read when the Audience opens. |
 | `search_on_open` | off | Off by default: opening the channel picker goes straight to the matrix on your last channel without scanning. When on, opening in analog mode searches automatically if the last search is older than 10 minutes or found no video (never while a picture is on air or an O4 aircraft is armed). |
 | `cp_offload` | on | All four antennas: the radio's idle second core (CP, `hook/cp_hook.c`) combines them instead of the goggles, and sends the combined I/Q (31 MB/s instead of 123 MB/s). The goggles still run `channel_filter` and take the phase. Without that core the goggles combine as before. The picture starts again within a second when it changes. |
 
@@ -223,8 +243,13 @@ pacer's measurements wait for a clear picture. Before the timing is set, and if 
 shown instead.
 
 **The service.** `analog_view serve` owns the radio from the moment it leaves O4 until it is back there. It runs the
-picture or a search as a child process; one that dies or hangs is started again, the second time with a freshly loaded
-radio. After four failures, and on every way out, the radio is restarted with the stock firmware.
+picture, a search or the audience as a child process (`analog_view audience <analog_dir> <run_dir>`, `state=audience`);
+one that dies or hangs is started again, the second time with a freshly loaded radio (the picture and the audience
+touch `analog.status` while they run; the audience only while its hop loop goes round). A child that ends the audience (exit
+0) or `audience stop` returns to the picture last shown, else to the channel in `analog.conf`; a new `set-mode analog`
+ends the audience and tunes. The grid app sends `audience stop` on every exit that is not a pick, and the audience ends
+itself (exit 0) after 5 s with no grid client and no Screen Cast viewer. After four failures the audience falls back to
+the picture; four failures of anything else, and every way out, restart the radio with the stock firmware.
 
 **The stock UI.** The preload adds the ANALOG row (below), hides what belongs to O4, and passes the Record button to
 DJI's recorder. After boot the recorder can still be listening to the wireless feed. In analog that leaves the
@@ -259,8 +284,8 @@ In the mod's data folder (`analog_dir` in [contract/device.json](https://github.
 
 | File | Who writes | What |
 |---|---|---|
-| `analog.cmd` | UI, channel list | appended commands: `set-mode analog band R ch 5 freq 5806`, `set-mode digital`, `search [live] all\|common [id]` |
-| `analog.conf` | UI, channel list, service | `key=value`, atomic: `mode`, the remembered channel, `scan_bands` (1: a first search only of the common bands) |
+| `analog.cmd` | UI, channel list | appended commands: `set-mode analog band R ch 5 freq 5806`, `set-mode digital`, `search [live] all\|common [id]`, `audience start`, `audience stop` (ignored unless `mode=1` and no `flying`) |
+| `analog.conf` | UI, channel list, audience (on a pick), service | `key=value`, atomic: `mode`, the remembered channel, `scan_bands` (1: a first search only of the common bands) |
 | `analog.status` | service, picture | `state`, `link`, `video`, `noise`, `sync`, `lines` (% of lines whose sync came on time; from 50 there is a `link`, and after two seconds `video`, also where the transmitter measures as noisy), `signal_db`, `channel`, `freq_mhz`, `standard` |
 | `scan-results.txt` | search | `band ch freq nf level est_dbm hit` |
 | `radio-clock` | picture | how far the radio's clock is off the goggles', in ppm |
@@ -276,7 +301,8 @@ In the mod's run folder (`run/analog/`):
 |---|---|---|
 | `status` | the preload's entry worker | Home's row, card, LIVE line and pill ([docs/mods.md](https://github.com/tinkerglass-org/tinkerglass/blob/main/docs/mods.md), Home): off (grey, the remembered channel), starting or searching (amber), a search done or the list open (blue), a picture (green: channel, standard, signal), no video (amber), the service gave up (red) |
 | `service.log` | service and its children | what they print, emptied at 256 KiB; the console's Logs shows it as Analog |
-| `cast.sock` | picture | Screen Cast's way to the picture ([view/cast.c](view/cast.c), contract `cast`): a viewer gets a shared-memory ring of NV12 frames, each one decoded field without the UI or HUD at 640x480 (4:3) or 640x360 (16:9), 30 a second, or every field at 60 when the viewer sends the byte 60 (10 with no signal), written only while a viewer is connected |
+| `audience.sock`, `audience.status` | audience | the Audience's tile ring (a memfd, up to 4 clients; `sel <slot>`, `pick <slot>`, `stop` as lines back) and its tile list, one line a tile, replaced once a round; absent while no audience runs (contract `audience`) |
+| `cast.sock` | picture, audience | Screen Cast's way to the picture ([view/cast.c](view/cast.c), contract `cast`): a viewer gets a shared-memory ring of NV12 frames, each one decoded field without the UI or HUD at 640x480 (4:3) or 640x360 (16:9), 30 a second, or every field at 60 when the viewer sends the byte 60 (10 with no signal), written only while a viewer is connected |
 
 Live Spectrum snapshots travel over a RAM-only abstract-namespace `AF_UNIX` `SOCK_DGRAM` socket bound by `channels` (no files written in `run/analog/` during continuous sweeps).
 

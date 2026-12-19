@@ -49,7 +49,8 @@
     "adds an Analog FPV page to the tinkerglass console's Mods, the channel list first, and a row on its Home",
     "takes the joystick pushed up over the analog picture for a quick bar of band, channel, frequency and signal",
     "shows a reception HUD of antennas, signal bars and channel over the analog picture, through core.display's overlay card",
-    "on request (a file in /mnt/tg-analog-iq), copies up to 3 s of the receive stream the picture decodes to RAM, and optionally to TINKERGLASS/IQ on the SD card, for offline work"
+    "on request (a file in /mnt/tg-analog-iq), copies up to 3 s of the receive stream the picture decodes to RAM, and optionally to TINKERGLASS/IQ on the SD card, for offline work",
+    "adds an Audience page that takes the radio from the picture to hop over several analog channels, receive only, one at a time, and shows a snapshot of each; it publishes that mosaic to Screen Cast"
   ],
   "assets": [
     "assets/icon.rgba",
@@ -81,6 +82,14 @@
       "quickbar": {
         "src": [
           "quickbar.c"
+        ],
+        "use": [
+          "ui"
+        ]
+      },
+      "audience": {
+        "src": [
+          "audience_ui.c"
         ],
         "use": [
           "ui"
@@ -407,6 +416,39 @@
       "default": true,
       "live": true,
       "help": "All four antennas: offloads 4-antenna combining onto the radio's idle 624 MHz CP core, which leaves the goggles' own cores more idle. The picture has the same quality and comes a little later (estimated under 1 ms). Falls back automatically if unavailable. Off: the antennas in the headband are not used. The picture starts again within a second."
+    },
+    "audience_channels": {
+      "type": "enum",
+      "label": "Channels",
+      "section": "audience",
+      "default": "Detected",
+      "options": [
+        "Detected",
+        "Raceband",
+        "Fatshark",
+        "Boscam A",
+        "Boscam B",
+        "Boscam E"
+      ],
+      "help": "Which channels the Audience shows, at most 8. Detected: those the last search found, and your own channel. Or one whole band. Applies when the Audience opens."
+    },
+    "audience_dwell": {
+      "type": "enum",
+      "label": "Tile rate",
+      "section": "audience",
+      "default": "Snapshot",
+      "options": [
+        "Snapshot",
+        "Smooth"
+      ],
+      "help": "Snapshot: each tile is one picture, refreshed once a round. Smooth: a longer look at each tile, so a round takes longer. Applies when the Audience opens."
+    },
+    "audience_colour": {
+      "type": "bool",
+      "label": "Colour tiles",
+      "section": "audience",
+      "default": true,
+      "help": "Off: grey tiles, which is a little quicker. Applies when the Audience opens."
     }
   },
   "sections": {
@@ -420,6 +462,11 @@
       "label": "Reception HUD",
       "glyph": "display",
       "summary": "Place, position and size"
+    },
+    "audience": {
+      "label": "Audience",
+      "glyph": "display",
+      "summary": "Channels, tile rate and colour"
     },
     "signal": {
       "label": "Signal filters",
@@ -442,6 +489,12 @@
       "subtitle": "Band and channel at the foot of the picture",
       "run": "quickbar",
       "kind": "hidden"
+    },
+    {
+      "label": "Audience",
+      "subtitle": "Watch other pilots' channels",
+      "run": "audience",
+      "priority": 210
     }
   ],
   "home": {

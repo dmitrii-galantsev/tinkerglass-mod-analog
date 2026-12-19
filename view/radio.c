@@ -26,7 +26,7 @@ typedef struct { uint32_t magic, cmd, status, len; } rsp_t;
 /* The kernel keeps receiving into these while the thread is not scheduled (70 ms) */
 #define PARK (2284u + 5633u - 5470u)    /* no analog channel, and away from O4's (5746 and 5200 MHz) */
 #define URBS 128
-#define CHUNK 64u                       /* frames per request, 34 ms; the next one is sent ahead */
+#define CHUNK 64u                       /* frames per request, 34 ms; the next one is sent ahead (radio_start) */
 #define APPLIED 8u                      /* frames after a gapless change's write by which its gain is in the samples (2 to 7 measured) */
 #define RING 128u                       /* frames the decoder may lag behind */
 
@@ -46,6 +46,7 @@ static struct {
     pthread_mutex_t mu; pthread_cond_t cv;
     radio_frame_t *ring; unsigned wr, rd;
     int gain_want, gain_now, gain_ok;
+    int tuned;                          /* nf the radio is on now, 0: not known */
     uint32_t epoch, epoch_wait;         /* radio_frame_t.gain_epoch; frames until it counts the last change */
     int gain_in;                        /* radio_frame_t.gain */
     int hasty;                          /* only looking: the stock firmware never answers */
@@ -221,6 +222,8 @@ int radio_open(void) {
     R.gain_ok = gain_known();
     if (!R.gain_ok) fprintf(stderr, "radio: unknown firmware, the gain stays automatic\n");
     else R.gain_want = 0;
+    uint32_t v = 0;
+    R.tuned = read_word(TUNED, &v) == 0 ? (int)(v & 0xffffu) : 0;
     if (R.buf && R.ring) return 0;
     release();
     return -1;
@@ -229,12 +232,22 @@ int radio_open(void) {
 int radio_tune(int mhz) {
     uint32_t st = 1;
     if (mhz < 5470 || mhz > 5969) return -1;
+    const uint32_t nf = 2284u + (uint32_t)(mhz - 5470);
+    /* the gain tables are written while the search is held; radio_start's pk_start releases the search and opens the
+     * new window, so it takes the new gain */
     if (R.gain_ok && gain_set_idle(R.gain_want) < 0) return -1;     /* tuning opens a window with it */
     R.gain_now = R.gain_want;
+    /* an audience child left the radio here: no tune, no CUR_NF wait, no 35 ms. Only where the word is known to mean
+     * that (the addresses are this firmware's) */
+    if (R.gain_ok && R.tuned == (int)nf) {
+        fprintf(stderr, "radio: %d MHz was already tuned\n", mhz);
+        return 0;
+    }
+    R.tuned = 0;                        /* a tune that fails may still have moved the radio */
     /* just after the radio's start its search takes a second or two to begin */
     for (int i = 0; i < 5; i++) {
-        if (command(CMD_TUNE, 2284u + (uint32_t)(mhz - 5470), &st) < 0) return -1;
-        if (st == 0) return 0;
+        if (command(CMD_TUNE, nf, &st) < 0) return -1;
+        if (st == 0) { R.tuned = (int)nf; return 0; }
     }
     return -1;
 }
@@ -530,7 +543,8 @@ static void *reader(void *arg) {
     return NULL;
 }
 
-int radio_start(int antennas, uint32_t flags) {
+int radio_start_chunks(int antennas, uint32_t flags, unsigned frames) {
+    if (frames < 1u || frames > 256u) return -1;
     /* IQP_FMT_PH8X2, IQP_FMT_IQ8_MRC4: 2 bytes a sample in frames (and transfers) twice as long: as many samples a frame, so the hook's cost
      * per frame stays spread as thin (raw frames of a quarter of the samples took it to 50 core cycles a sample) */
     const int cp = (flags & IQP_F_CP_OFFLOAD) && (flags & IQP_F_FOUR) && antennas == RADIO_ALL;
@@ -539,7 +553,7 @@ int radio_start(int antennas, uint32_t flags) {
     /* one packet more than a frame: the zero-length packet the radio ends every frame with then completes the frame's own
      * transfer, not an empty one of its own (measured: half of all reaps were empty) */
     R.urb = four ? RADIO_FRAME_MAX : (raw || cp ? RADIO_FRAME_2 : RADIO_FRAME) + 1024u;
-    R.first = (req_t){ MAGIC, CMD_IQ_STREAM_PACKED, { CHUNK, (uint32_t)antennas,
+    R.first = (req_t){ MAGIC, CMD_IQ_STREAM_PACKED, { frames, (uint32_t)antennas,
         four ? (RADIO_FRAME_MAX - 1024u - hdr) / 8u : cp ? (RADIO_FRAME_2 - hdr - IQP_IQ8_MRC4_PRELUDE) / 2u :
         raw ? (RADIO_FRAME_2 - hdr - IQP_PH8X2_PRELUDE) / 2u : RADIO_FRAME - hdr, flags | IQP_F_KEEP } };
     __atomic_store_n(&R.stop, 0, __ATOMIC_RELEASE); R.wr = R.rd = 0; R.carry = 0;
@@ -549,6 +563,10 @@ int radio_start(int antennas, uint32_t flags) {
     if (pthread_create(&R.th, NULL, reader, NULL) != 0) return -1;
     R.running = 1;
     return 0;
+}
+
+int radio_start(int antennas, uint32_t flags) {
+    return radio_start_chunks(antennas, flags, CHUNK);
 }
 
 radio_frame_t *radio_next(int ms) {
@@ -585,5 +603,11 @@ void radio_close(void) {
     if (R.gain_ok && gain_set_idle(RADIO_GAIN_NONE) < 0) fprintf(stderr, "radio: the stock gains were not restored\n");
     /* not back to O4's channels: it would link with an aircraft. Leaving analog restarts the radio anyway. */
     if (command(CMD_TUNE, PARK, NULL) < 0) fprintf(stderr, "radio: its search did not leave the channel\n");
+    release();
+}
+
+void radio_close_tuned(void) {
+    if (R.fd < 0) return;
+    radio_stop();
     release();
 }
