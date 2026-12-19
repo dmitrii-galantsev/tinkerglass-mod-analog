@@ -265,6 +265,7 @@ In the mod's run folder (`run/analog/`):
 |---|---|---|
 | `status` | the preload's entry worker | Home's row, card, LIVE line and pill ([docs/mods.md](https://github.com/tinkerglass-org/tinkerglass/blob/main/docs/mods.md), Home): off (grey, the remembered channel), starting or searching (amber), a search done or the list open (blue), a picture (green: channel, standard, signal), no video (amber), the service gave up (red) |
 | `service.log` | service and its children | what they print, emptied at 256 KiB; the console's Logs shows it as Analog |
+| `cast.sock` | picture | Screen Cast's way to the picture ([view/cast.c](view/cast.c), contract `cast`): a viewer gets a shared-memory ring of NV12 frames, each one decoded field without the UI or HUD at 640x480 (4:3) or 640x360 (16:9), 30 a second (10 with no signal), written only while a viewer is connected |
 
 Live Spectrum snapshots travel over a RAM-only abstract-namespace `AF_UNIX` `SOCK_DGRAM` socket bound by `channels` (no files written in `run/analog/` during continuous sweeps).
 
