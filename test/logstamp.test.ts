@@ -41,3 +41,11 @@ test("the file is opened for appending, and whole lines go out in one write", ()
   assert.match(readFileSync(join(DIR, "../entry.c"), "utf8"), /g_out, O_WRONLY \| O_CREAT \| O_TRUNC \| O_APPEND/);
   for (const f of ["service.c", "load.c"]) assert.doesNotMatch(readFileSync(join(DIR, "../view", f), "utf8"), /fputc\('\\n', stderr\)/);
 });
+
+test("DJI's lines have their own file from the contract; the Logs screen keeps showing ours", () => {
+  const c = JSON.parse(readFileSync(join(DIR, "../contract.json"), "utf8")).service_log;
+  const m = JSON.parse(readFileSync(join(DIR, "../mod.json"), "utf8"));
+  assert.deepEqual(JSON.stringify(m).match(/"file": ?"service[^"]*"/g)?.map((x) => x.replace(/.*: ?"|"/g, "")), [c.file]);
+  assert.notEqual(c.dji_file, c.file);
+  assert.ok(c.dji_bytes < 262144);
+});

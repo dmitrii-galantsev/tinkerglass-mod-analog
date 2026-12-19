@@ -33,6 +33,16 @@ static int child(const char *what) {
         if (write(STDOUT_FILENO, "of a line\n", 10) != 10) return 1;
         return 0;
     }
+    if (!strcmp(what, "dji")) {         /* DJI's library: its own tag, in stdout; ours in between */
+        logstamp_lines();
+        for (int i = 0; i < 20; i++) {
+            printf("2026-12-19 16:29:22.532 22131 22137 DUSS26 :DISPSRVW: made %lld\n", (long long)now_ms());
+            fprintf(stderr, "ours %d\n", i);
+            if (i % 5 == 0) printf("I DUSS7F : 1,10,real_soc:84 made %lld\n", (long long)now_ms());
+            usleep(5000);
+        }
+        return 0;
+    }
     if (!strcmp(what, "own")) {
         for (int i = 0; i < 300; i++) fprintf(stderr, "own %d %s\n", i, PAD);
         return 0;
@@ -59,8 +69,11 @@ static int read_log(int fd, char *text, size_t n) {
 
 int main(int argc, char **argv) {
     if (argc == 2) return child(argv[1]);
-    char path[] = "/tmp/tg-logstamp-XXXXXX", text[1 << 20];
-    const int fd = mkstemp(path), so = dup(STDOUT_FILENO), se = dup(STDERR_FILENO);
+    char dir[] = "/tmp/tg-logstamp-XXXXXX", path[64], dji[64], text[1 << 20];
+    if (!mkdtemp(dir)) return 2;
+    snprintf(path, sizeof path, "%s/" TG_SERVICE_LOG_FILE, dir);
+    snprintf(dji, sizeof dji, "%s/" TG_SERVICE_LOG_DJI_FILE, dir);
+    const int fd = open(path, O_RDWR | O_CREAT | O_TRUNC, 0644), so = dup(STDOUT_FILENO), se = dup(STDERR_FILENO);
     if (fd < 0 || so < 0 || se < 0 || fcntl(fd, F_SETFL, O_APPEND) < 0) return 2;     /* as entry.c opens it */
     dup2(fd, STDERR_FILENO);
     const int64_t t0 = now_ms();
@@ -98,7 +111,7 @@ int main(int argc, char **argv) {
     logstamp_stop();
     dup2(se, STDERR_FILENO); dup2(so, STDOUT_FILENO);
     struct stat st;
-    CHECK(fstat(fd, &st) == 0 && st.st_size <= TG_LIMIT_LOG_BYTES + (off_t)sizeof O.b && st.st_size > 0);
+    CHECK(fstat(fd, &st) == 0 && st.st_size <= TG_LIMIT_LOG_BYTES + (off_t)sizeof O[0].b && st.st_size > 0);
 
     /* a process that prints with stdio: each line is stamped when it was made, not when its buffer was flushed */
     if (ftruncate(fd, 0) != 0) fails++;
@@ -150,7 +163,43 @@ int main(int argc, char **argv) {
         CHECK(sscanf(l, "[%lld.%03lld] own %lld %99s", &s, &ms, &i, tail) == 4 && !strcmp(tail, PAD));
     }
     CHECK(lines == 900);
+
+    /* DJI's lines go to their own file, whole and stamped when made; ours stay in service.log */
+    if (ftruncate(fd, 0) != 0) fails++;
+    dup2(fd, STDERR_FILENO);
+    CHECK(logstamp_start() == 0);
+    run_child("dji");
+    logstamp_stop();
+    dup2(se, STDERR_FILENO); dup2(so, STDOUT_FILENO);
+    CHECK(read_log(fd, text, sizeof text));
+    lines = 0;
+    for (char *l = strtok(text, "\n"); l; l = strtok(NULL, "\n"), lines++) CHECK(strstr(l, "] ours ") != NULL && !strstr(l, "DUSS"));
+    CHECK(lines == 20);
+    const int dfd = open(dji, O_RDONLY);
+    CHECK(dfd >= 0 && read_log(dfd, text, sizeof text));
+    lines = 0;
+    for (char *l = strtok(text, "\n"); l; l = strtok(NULL, "\n"), lines++) {
+        long long s, ms, made;
+        CHECK((sscanf(l, "[%lld.%03lld] 2026-12-19 16:29:22.532 22131 22137 DUSS26 :DISPSRVW: made %lld", &s, &ms, &made) == 3 ||
+               sscanf(l, "[%lld.%03lld] I DUSS7F : 1,10,real_soc:84 made %lld", &s, &ms, &made) == 3) && s * 1000 + ms - made < 30 && s * 1000 + ms >= made);
+    }
+    CHECK(lines == 24);
+
+    /* DJI's file has its own, smaller cap and does not push ours out */
+    if (ftruncate(fd, 0) != 0) fails++;
+    dup2(fd, STDERR_FILENO);
+    CHECK(logstamp_start() == 0);
+    fprintf(stderr, "kept: first\n");
+    for (int i = 0; i < 3000; i++) printf("2026-12-19 16:29:22.532 22131 22137 DUSS26 :DISPSRVW: number %d and some padding to fill\n", i);
+    fprintf(stderr, "kept: last\n");
+    logstamp_stop();
+    dup2(se, STDERR_FILENO); dup2(so, STDOUT_FILENO);
+    CHECK(fstat(dfd, &st) == 0 && st.st_size > 0 && st.st_size <= TG_SERVICE_LOG_DJI_BYTES + (off_t)sizeof O[1].b);
+    CHECK(read_log(fd, text, sizeof text) && strstr(text, "] kept: first\n") && strstr(text, "] kept: last\n") && !strstr(text, "DUSS"));
+    close(dfd);
     unlink(path);
+    unlink(dji);
+    rmdir(dir);
     puts(fails ? "FAILED" : "ok");
     return fails != 0;
 }

@@ -592,7 +592,7 @@ static void entry_run_paths(const tg_host *host, const char *fallback)
     char run[200];
     const int have_run = host->path(TG_PATH_KIND_RUN, NULL, run, sizeof run) > 0;
     if (have_run) snprintf(g_home, sizeof g_home, "%s/" TG_HOME_STATUS, run);
-    snprintf(g_out, sizeof g_out, "%s/service.log", have_run ? run : fallback);
+    snprintf(g_out, sizeof g_out, "%s/" TG_SERVICE_LOG_FILE, have_run ? run : fallback);
 }
 
 int analog_entry_start(const tg_host *host)

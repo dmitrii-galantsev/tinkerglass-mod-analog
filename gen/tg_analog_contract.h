@@ -71,4 +71,8 @@
 #define TG_AUDIENCE_DWELL_SMOOTH_MS 120
 #define TG_AUDIENCE_MOSAIC_FPS 5
 
+#define TG_SERVICE_LOG_FILE "service.log"
+#define TG_SERVICE_LOG_DJI_FILE "service-dji.log"
+#define TG_SERVICE_LOG_DJI_BYTES 65536
+
 #endif /* TG_ANALOG_CONTRACT_H */
