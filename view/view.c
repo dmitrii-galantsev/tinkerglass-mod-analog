@@ -41,6 +41,7 @@
 #include "pace.h"
 #include "picture.h"
 #include "cast.h"
+#include "audtile.h"
 #include "fields.h"
 #include "radio.h"
 #include "scan.h"
@@ -222,6 +223,24 @@ static void show_black(void) {
     memset(b->y, 16, (size_t)b->stride * g_height);
     memset(b->uv, 128, (size_t)b->stride * g_height / 2);
     screen_push(b);
+}
+
+/* The audience's picked tile, scaled to the picture, shown until the first decoded field replaces it: the panel does
+ * not go black between the grid and the locked picture. */
+static void show_start_tile(int mhz) {
+    const char *root = getenv("TG_RUN_ROOT");
+    char path[300];
+    snprintf(path, sizeof path, "%s/analog/%s", root && *root ? root : TG_PATH_RUN, AUD_PICK_FILE);
+    FILE *f = fopen(path, "rb");
+    if (!f) { show_black(); return; }
+    static uint8_t raw[sizeof(aud_pick_t)], tile[AUD_TILE_BYTES];
+    const size_t n = fread(raw, 1, sizeof raw, f);
+    fclose(f);
+    unlink(path);                       /* one picture takes it; a stale one never shows */
+    screen_buf_t *b = aud_pick_parse(raw, n, mhz, tile) ? screen_get() : NULL;
+    if (!b) { show_black(); return; }
+    aud_tile_to_picture(tile, b->y, b->uv, b->stride, g_width, g_height);
+    if (screen_push(b) != 0) show_black();
 }
 
 /* Screen Cast's copy of a shown field, on a thread of its own: on the scaler's it took the time in which the next field's
@@ -1099,7 +1118,8 @@ int main(int argc, char **argv) {
         snprintf(cast_path, sizeof cast_path, "%s/analog/%s", root && *root ? root : TG_PATH_RUN, TG_CAST_SOCKET);
         (void)cast_open(cast_path, set.shape == PIC_SHAPE_169);
     }
-    show_black();
+    if (!file) show_start_tile(mhz);
+    else show_black();
     int h, v;
     if (g_status) beside_status(g_clock, sizeof g_clock, "radio-clock");
     clock_read();

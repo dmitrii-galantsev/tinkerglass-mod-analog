@@ -459,6 +459,72 @@ static inline int aud_ctl_parse(const char *line, int tiles, int *slot)
 }
 
 /* The line analog.cmd takes to put a tile's channel on (service.c) */
+/* ---- the picked tile, handed to the picture child so the panel never goes black while it locks ---- */
+#define AUD_PICK_FILE    "pick.tile"
+#define AUD_PICK_MAGIC   0x54474B50u        /* "TGKP" */
+#define AUD_PICK_VERSION 1
+typedef struct {
+    uint32_t magic, version;
+    char band;
+    uint8_t ch, pad[2];
+    uint32_t mhz, w, h, pad2[3];
+    uint8_t nv12[AUD_TILE_BYTES];
+} aud_pick_t;
+_Static_assert(sizeof(aud_pick_t) == 36 + AUD_TILE_BYTES, "aud_pick_t");
+
+static inline void aud_pick_format(void *buf, int mhz, char band, int ch, const uint8_t *nv12)
+{
+    aud_pick_t p;
+    memset(&p, 0, sizeof p);
+    p.magic = AUD_PICK_MAGIC; p.version = AUD_PICK_VERSION;
+    p.band = band; p.ch = (uint8_t)ch; p.mhz = (uint32_t)mhz; p.w = AUD_W; p.h = AUD_H;
+    memcpy(p.nv12, nv12, AUD_TILE_BYTES);
+    memcpy(buf, &p, sizeof p);
+}
+
+/* 1 when the file is a whole tile of channel `mhz` (0: any channel); the tile goes to nv12 when not NULL */
+static inline int aud_pick_parse(const void *buf, size_t len, int mhz, uint8_t *nv12)
+{
+    aud_pick_t p;
+    if (len < sizeof p) return 0;
+    memcpy(&p, buf, sizeof p);
+    if (p.magic != AUD_PICK_MAGIC || p.version != AUD_PICK_VERSION || p.w != AUD_W || p.h != AUD_H) return 0;
+    if (mhz && (int)p.mhz != mhz) return 0;
+    if (nv12) memcpy(nv12, p.nv12, AUD_TILE_BYTES);
+    return 1;
+}
+
+/* Nearest-neighbour 320x240 NV12 tile to a w x h NV12 picture, the way the grid showed it. */
+static inline void aud_tile_to_picture(const uint8_t *nv12, uint8_t *y, uint8_t *uv, int stride, int w, int h)
+{
+    if (w <= 0 || h <= 0 || stride < w) return;
+    const uint8_t *ty = nv12, *tuv = nv12 + AUD_W * AUD_H;
+    for (int row = 0; row < h; row++) {
+        const int sy = (int)(((long)row * AUD_H) / h);
+        const uint8_t *src = ty + (size_t)sy * AUD_W;
+        uint8_t *dst = y + (size_t)row * stride;
+        int sx = 0, acc = 0;
+        for (int x = 0; x < w; x++) {
+            dst[x] = src[sx];
+            acc += AUD_W;
+            while (acc >= w) { acc -= w; if (sx < AUD_W - 1) sx++; }
+        }
+    }
+    const int hw = w / 2, hh = h / 2;
+    for (int row = 0; row < hh; row++) {
+        const int sy = (int)(((long)row * (AUD_H / 2)) / hh);
+        const uint8_t *src = tuv + (size_t)sy * AUD_W;
+        uint8_t *dst = uv + (size_t)row * stride;
+        int sx = 0, acc = 0;
+        for (int x = 0; x < hw; x++) {
+            dst[2 * x] = src[2 * sx];
+            dst[2 * x + 1] = src[2 * sx + 1];
+            acc += AUD_W / 2;
+            while (acc >= hw) { acc -= hw; if (sx < AUD_W / 2 - 1) sx++; }
+        }
+    }
+}
+
 static inline int aud_pick_line(const aud_tile_t *t, char *buf, size_t n)
 {
     return snprintf(buf, n, "set-mode analog band %c ch %d freq %d", t->band, t->ch, t->mhz);

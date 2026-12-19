@@ -394,6 +394,48 @@ static void ring(void) {
     g_ring_stop = 0;
 }
 
+/* ---- the picked tile handed to the picture child ---- */
+static void pick_tile(void) {
+    static uint8_t tile[AUD_TILE_BYTES], file[sizeof(aud_pick_t)], out[AUD_TILE_BYTES];
+    for (int y = 0; y < AUD_H; y++)
+        for (int x = 0; x < AUD_W; x++) tile[y * AUD_W + x] = (uint8_t)((x * 3 + y * 5) & 255);
+    for (int i = 0; i < AUD_W * AUD_H / 4; i++) {
+        tile[AUD_W * AUD_H + 2 * i] = (uint8_t)((i + 7) & 255);
+        tile[AUD_W * AUD_H + 2 * i + 1] = (uint8_t)((i * 3 + 11) & 255);
+    }
+    aud_pick_format(file, 5880, 'R', 7, tile);
+    CHECK(aud_pick_parse(file, sizeof file, 5880, out) == 1 && !memcmp(out, tile, AUD_TILE_BYTES));
+    CHECK(aud_pick_parse(file, sizeof file, 5806, NULL) == 0);
+    CHECK(aud_pick_parse(file, sizeof file - 1, 5880, NULL) == 0);
+    file[0] ^= 1;
+    CHECK(aud_pick_parse(file, sizeof file, 5880, NULL) == 0);
+    file[0] ^= 1;
+
+    /* 2x the tile: exactly every second pixel of the source */
+    static uint8_t y2[640 * 480], uv2[640 * 240];
+    aud_tile_to_picture(tile, y2, uv2, 640, 640, 480);
+    for (int y = 0; y < 480; y += 71)
+        for (int x = 0; x < 640; x += 67) CHECK(y2[y * 640 + x] == tile[(y / 2) * AUD_W + x / 2]);
+    for (int y = 0; y < 240; y += 37)
+        for (int x = 0; x < 640; x += 41) {
+            const int sx = (x / 2) * (AUD_W / 2) / (640 / 2), sy = y * (AUD_H / 2) / 240;
+            CHECK(uv2[y * 640 + x] == tile[AUD_W * AUD_H + sy * AUD_W + 2 * sx + (x & 1)]);
+        }
+    /* the 4:3 picture: nearest neighbour against the exact source pixel of each destination pixel */
+    static uint8_t bigy[1440 * 1080], biguv[1440 * 540];
+    aud_tile_to_picture(tile, bigy, biguv, 1440, 1440, 1080);
+    for (int y = 0; y < 1080; y += 53)
+        for (int x = 0; x < 1440; x += 97) {
+            const int sx = (int)((long)x * AUD_W / 1440), sy = (int)((long)y * AUD_H / 1080);
+            CHECK(bigy[(size_t)y * 1440 + x] == tile[sy * AUD_W + sx]);
+        }
+    for (int y = 0; y < 540; y += 29)
+        for (int x = 0; x < 1440; x += 61) {
+            const int p = (x / 2) * 160 / 720, sy = (int)((long)y * 120 / 540);
+            CHECK(biguv[(size_t)y * 1440 + x] == tile[AUD_W * AUD_H + sy * AUD_W + 2 * p + (x & 1)]);
+        }
+}
+
 /* ---- the child with a pretended radio ---- */
 static char g_dir[120], g_run[200];
 static volatile int g_stop;
@@ -554,8 +596,18 @@ static void end_to_end(void) {
     CHECK(memcmp(px, kept, sizeof px) == 0);                        /* the last good picture, untouched */
     CHECK(rows[2].age_ms > 0);
 
+    /* R7 gets a picture, so a pick of it hands a tile to the picture child */
+    g_bright[5880 - 5000] = 75;
+    const unsigned cyc7 = atomic_load(&h->cycle);
+    CHECK(status_until("lnsnlnln", rows, &tiles, cyc7 + 1) == 0);
+    static uint8_t picked[AUD_TILE_BYTES];
+    {
+        aud_slot_t pm;
+        CHECK(aud_ring_read((uint8_t *)map, 6, &pm, picked) == 0 && pm.state == AUD_LIVE);
+    }
+
     /* pick: the line is appended and the child ends with 0, without waiting out the threads' polls, with the radio
-     * left tuned to the picked channel for the picture child */
+     * left tuned to the picked channel and the tile saved for the picture child */
     const int closes0 = atomic_load(&g_closes), tuned0 = atomic_load(&g_tuned_closes);
     struct timespec pt0, pt1;
     clock_gettime(CLOCK_MONOTONIC, &pt0);
@@ -568,6 +620,14 @@ static void end_to_end(void) {
     CHECK(g_rc == 0);
     CHECK(atomic_load(&g_mhz) == 5880);
     CHECK(atomic_load(&g_tuned_closes) == tuned0 + 1 && atomic_load(&g_closes) == closes0);
+    {
+        static uint8_t handfile[sizeof(aud_pick_t)], handed[AUD_TILE_BYTES];
+        snprintf(p, sizeof p, "%s/%s", g_run, AUD_PICK_FILE);
+        FILE *hf = fopen(p, "rb");
+        CHECK(hf && fread(handfile, 1, sizeof handfile, hf) == sizeof handfile);
+        if (hf) fclose(hf);
+        CHECK(aud_pick_parse(handfile, sizeof handfile, 5880, handed) == 1 && !memcmp(handed, picked, AUD_TILE_BYTES));
+    }
     char b[256];
     snprintf(p, sizeof p, "%s/analog.cmd", g_dir);
     get(p, b, sizeof b);
@@ -679,6 +739,7 @@ int main(void) {
     status_text();
     controls();
     ring();
+    pick_tile();
     end_to_end();
     watchdog();
     if (fails) { printf("%d checks failed\n", fails); return 1; }

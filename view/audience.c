@@ -68,7 +68,7 @@ static struct {
     int tiles;
     uint8_t *map;
     int fd, listen_fd, wake[2];         /* teardown wakes the service thread out of its poll */
-    char sock[300], status[300], cmd[300], conf[300], alive[300];
+    char sock[300], status[300], cmd[300], conf[300], alive[300], pick[300];
     pthread_t th;
     _Atomic int quit;                   /* the service thread ends */
     _Atomic int end;                    /* a pick or a stop: the hop loop ends */
@@ -152,7 +152,16 @@ static void control(const char *line) {
         atomic_store_explicit(&aud_hdr(A.map)->selected, (uint32_t)slot, memory_order_relaxed);
         atomic_store(&A.sel_want, slot);
         break;
-    case AUD_CTL_PICK:
+    case AUD_CTL_PICK: {
+        /* the tile as the grid last showed it, for the picture child to put on the panel until it locks */
+        if (A.pick[0]) {
+            static uint8_t hand[AUD_TILE_BYTES], file[sizeof(aud_pick_t)];
+            aud_slot_t m;
+            if (aud_ring_read(A.map, slot, &m, hand) == 0 && m.state != AUD_NONE) {
+                aud_pick_format(file, A.tile[slot].mhz, A.tile[slot].band, A.tile[slot].ch, hand);
+                if (files_replace(A.pick, (const char *)file, sizeof file) != 0) fprintf(stderr, "audience: the tile was not saved for the picture\n");
+            }
+        } else fprintf(stderr, "audience: the tile was not saved for the picture\n");
         aud_pick_line(&A.tile[slot], cmd, sizeof cmd);
         if (cmd_append(A.cmd, cmd) == 0) {
             fprintf(stderr, "audience: t=%lld picked %c%d %d MHz\n", (long long)mono_ms(), A.tile[slot].band, A.tile[slot].ch, A.tile[slot].mhz);
@@ -162,6 +171,7 @@ static void control(const char *line) {
             atomic_store(&A.end, 1);
         } else fprintf(stderr, "audience: pick: %s was not written\n", A.cmd);
         break;
+    }
     case AUD_CTL_STOP:
         if (cmd_append(A.cmd, "audience stop") == 0) {
             fprintf(stderr, "audience: t=%lld stop\n", (long long)mono_ms());
@@ -442,6 +452,7 @@ int audience_run(const char *dir, const char *run, const volatile int *stop) {
     snprintf(A.cmd, sizeof A.cmd, "%s/analog.cmd", dir);
     snprintf(A.conf, sizeof A.conf, "%s/analog.conf", dir);
     snprintf(A.alive, sizeof A.alive, "%s/analog.status", dir);
+    snprintf(A.pick, sizeof A.pick, "%s/%s", run, AUD_PICK_FILE);
     char path[300];
     char *conf_text = slurp(A.conf);
     snprintf(path, sizeof path, "%s/scan-results.txt", dir);
