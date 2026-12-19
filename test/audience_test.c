@@ -25,6 +25,7 @@ static double g_n0, g_phase;
 static long g_fed;
 static uint64_t g_rs = 88172645463325252ull;
 static _Atomic int g_bright[1000];      /* per MHz - 5000: picture brightness in 1/100 of the range; 0: nothing there */
+static long g_last_fed[1000];           /* samples handed over in the last visit on that MHz */
 static int g_noise_peak = 80;
 
 static double urand(void) { g_rs ^= g_rs << 13; g_rs ^= g_rs >> 7; g_rs ^= g_rs << 17; return (double)(g_rs >> 11) / 9007199254740992.0; }
@@ -59,7 +60,7 @@ int radio_start(int antennas, uint32_t flags) {
     g_starts++;
     return 0;
 }
-void radio_stop(void) { g_streaming = 0; }
+void radio_stop(void) { g_streaming = 0; if (g_mhz >= 5000 && g_mhz < 6000) g_last_fed[g_mhz - 5000] = g_fed; }
 void radio_done(void) {}
 radio_frame_t *radio_next(int ms) {
     static radio_frame_t f;
@@ -590,6 +591,39 @@ static void end_to_end(void) {
     rm_rf(g_dir);
 }
 
+/* an empty channel is cut short after EARLY_MS of samples, a live one still decodes a whole field */
+static void early(void) {
+    snprintf(g_dir, sizeof g_dir, "/tmp/tg-aud-XXXXXX");
+    assert(mkdtemp(g_dir));
+    snprintf(g_run, sizeof g_run, "%s/run", g_dir);
+    assert(mkdir(g_run, 0755) == 0);
+    char p[300];
+    snprintf(p, sizeof p, "%s/analog.conf", g_dir);
+    put(p, "mode=1\naudience_channels=Raceband\n");
+    memset((void *)g_bright, 0, sizeof g_bright);
+    memset(g_last_fed, 0, sizeof g_last_fed);
+    g_bright[5658 - 5000] = 75;
+    g_mute = g_stuck = 0;
+    pthread_t th;
+    start_child(&th);
+    for (int i = 0; i < 1000 && (!g_last_fed[5658 - 5000] || !g_last_fed[5695 - 5000]); i++) usleep(5000);
+    g_stop = 1;
+    for (int i = 0; i < 500 && !g_done; i++) usleep(10000);
+    CHECK(g_done);
+    pthread_join(th, NULL);
+    g_stop = 0;
+    printf("early: live visit %ld samples, noise visit %ld samples (dwell %u)\n", g_last_fed[5658 - 5000], g_last_fed[5695 - 5000], RADIO_RATE / 1000 * 60);
+    CHECK(g_last_fed[5658 - 5000] > RADIO_RATE / 1000 * 15);                  /* a clear field still takes its ~20 ms */
+    CHECK(g_last_fed[5695 - 5000] >= RADIO_RATE / 1000 * EARLY_MS);           /* checked once after EARLY_MS ... */
+    CHECK(g_last_fed[5695 - 5000] <= RADIO_RATE / 1000 * (EARLY_MS + 2));     /* ... and not much later */
+    const uint32_t e = RADIO_RATE / 1000 * EARLY_MS;
+    CHECK(!aud_no_signal(e - 1, e, 0, 0, 0));
+    CHECK(aud_no_signal(e, e, 0, 6, 0));                  /* noise: no lock, 6 line syncs, 0 on time */
+    CHECK(!aud_no_signal(e, e, 1, 60, 56));               /* a picture: locked, lines on time */
+    CHECK(!aud_no_signal(e, e, 0, 20, 10));               /* unlocked but lines on time: keep looking */
+    rm_rf(g_dir);
+}
+
 /* what service.c watches: analog.status is touched while the hop loop goes round, and not once it hangs */
 static int64_t mtime_ms(const char *path) {
     struct stat st;
@@ -641,6 +675,7 @@ int main(void) {
     controls();
     ring();
     end_to_end();
+    early();
     watchdog();
     if (fails) { printf("%d checks failed\n", fails); return 1; }
     puts("ok");

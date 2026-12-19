@@ -62,6 +62,7 @@ _Static_assert(AUD_W == TG_AUDIENCE_WIDTH && AUD_H == TG_AUDIENCE_HEIGHT, "audti
 #define STATUS_MAX_MS 3000              /* the status file is written once a round, and at least this often */
 #define LOG_MS        10000
 #define ALIVE_MS      1000              /* service.c ends a child whose analog.status is older than 6 s */
+#define EARLY_MS      8                 /* no sync by here: no picture on the channel (aud_no_signal) */
 
 static struct {
     aud_tile_t tile[AUD_TILES_MAX];
@@ -281,6 +282,7 @@ static struct { int last_mhz, last_gain, colour; int64_t last_tune_ms; } H = { .
 typedef struct {
     int failed;                         /* radio_tune or radio_start refused */
     int frames;                         /* frames taken: 0, and the radio gave nothing */
+    int early;                          /* no line sync in the first EARLY_MS of samples: the visit was cut short */
     int good, std;                      /* clear fields seen; 1 NTSC, 2 PAL */
     double level;                       /* the peaks' median on scan.c's scale; 0 when there were none */
     int hop_ms, visit_ms;               /* tune + start; the whole visit */
@@ -332,6 +334,7 @@ static visit_t visit(const aud_tile_t *t, int gain, int want, uint32_t dwell_ms,
         }
     }
     const uint32_t dwell = RADIO_RATE / 1000 * dwell_ms;
+    const uint32_t early_samples = RADIO_RATE / 1000 * EARLY_MS;
     uint32_t hs0 = D.hsync_count;
     uint64_t jumps = 0, steps = 0;
     int done = 0;
@@ -376,6 +379,10 @@ static visit_t visit(const aud_tile_t *t, int gain, int want, uint32_t dwell_ms,
         }
         samples += n;
         radio_done();
+        if (!done && aud_no_signal(samples, early_samples, D.hsync_locked, D.hsync_count, D.hsync_on_time)) {
+            v.early = 1;
+            done = 1;
+        }
     }
     radio_stats_t rs;
     radio_stats(&rs);
