@@ -362,6 +362,17 @@ The frame-size rule and the idea of a tee beside the decoder follow yi5's raw ca
 ([tinkerglass-mod-analog PR #21](https://github.com/tinkerglass-org/tinkerglass-mod-analog/pull/21)); IQ8_MRC4 is
 added here.
 
+### Comparing the Film look
+
+While flying, `python3 tools/iq.py film-capture start --goggles NAME` asks the picture for a 3 s capture every 20 s
+(`--ms`, `--every`): onto the card if one is mounted (about 93 MB each, the card needs 256 MB more free), else into RAM,
+where only the last `--keep` (2) stay. The loop runs on the goggles, asks only while a live picture runs, and ends at
+a reboot; `film-capture status`, `stop` and `pull --out DIR` (copies, never deletes on the card) complete it. At the
+desk, `python3 tools/iq.py film-render DIR/iq-ID/iq-ID.iqp --out compare` decodes the capture on the host through the
+viewer's own code once per look (Film Off with the capture's own settings from its `.meta`, Soft, Strong, and stock with
+picture tuning off) and writes one MP4 per look, `grid.mp4` (2x2), labelled stills in `stills/` and `numbers.txt` (mean
+luma, contrast, clipped %, chroma). It needs `cc` and `ffmpeg`, and handles all four antennas combined (IQ8_MRC4) only.
+
 ## The ANALOG row
 
 The class map is in [RE-aircraft-switch.md](RE-aircraft-switch.md). Three pointers in `libew_gls.so` are replaced from
