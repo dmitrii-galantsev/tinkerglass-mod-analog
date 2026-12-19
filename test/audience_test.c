@@ -22,6 +22,7 @@ static int fails;
 static const double PL = FS / 15734.2657;
 static const double US = FS / 1e6;
 static _Atomic int g_mhz, g_streaming, g_mute, g_tunes, g_starts, g_stuck;   /* stuck: radio_tune does not return */
+static _Atomic int g_trace[1024], g_trace_n;                                  /* channel of each tune, in order */
 static double g_n0, g_phase;
 static long g_fed;
 static uint64_t g_rs = 88172645463325252ull;
@@ -47,7 +48,12 @@ int radio_open(void) { return 0; }
 void radio_close(void) { g_streaming = 0; }
 void radio_gain(int db) { (void)db; }
 void radio_gain_again(int db) { (void)db; }
-int radio_tune(int mhz) { usleep(5000); while (g_stuck) usleep(1000); g_mhz = mhz; g_tunes++; return 0; }
+int radio_tune(int mhz) {
+    usleep(5000); while (g_stuck) usleep(1000);
+    const int n = atomic_load(&g_trace_n);
+    if (n < 1024) { atomic_store(&g_trace[n], mhz); atomic_store(&g_trace_n, n + 1); }
+    g_mhz = mhz; g_tunes++; return 0;
+}
 int radio_start(int antennas, uint32_t flags) {
     (void)antennas; (void)flags;
     g_streaming = !g_mute;
@@ -513,10 +519,24 @@ static void end_to_end(void) {
     munmap(cmap, (size_t)cst.st_size);
     close(cring);
 
-    /* sel through the socket */
-    CHECK(send(s, "sel 6\n", 6, 0) == 6);
-    for (int i = 0; i < 300 && atomic_load(&h->selected) != 6; i++) usleep(10000);
-    CHECK(atomic_load(&h->selected) == 6);
+    /* sel through the socket: the ring's new channel is visited next, not a round later, so a pick lands warm */
+    {
+        static const int RMHZ[8] = { 5658, 5695, 5732, 5769, 5806, 5843, 5880, 5917 };
+        int cur = 0;
+        while (cur < 8 && RMHZ[cur] != atomic_load(&g_mhz)) cur++;
+        CHECK(cur < 8);
+        const int target = (cur + 4) % 8, want_mhz = RMHZ[target];
+        const int n0 = atomic_load(&g_trace_n);
+        char line[24];
+        const int ln = snprintf(line, sizeof line, "sel %d\n", target);
+        CHECK(send(s, line, (size_t)ln, 0) == ln);
+        for (int i = 0; i < 300 && atomic_load(&h->selected) != (uint32_t)target; i++) usleep(10000);
+        CHECK(atomic_load(&h->selected) == (uint32_t)target);
+        for (int i = 0; i < 400 && atomic_load(&g_trace_n) < n0 + 2; i++) usleep(5000);
+        const int n = atomic_load(&g_trace_n);
+        CHECK(n >= n0 + 2 && n0 + 2 <= 1024);
+        CHECK(atomic_load(&g_trace[n0]) == want_mhz || atomic_load(&g_trace[n0 + 1]) == want_mhz);
+    }
 
     /* R3 goes away: its tile keeps its last picture and is marked stale; R1 stays live */
     static uint8_t kept[AUD_TILE_BYTES];

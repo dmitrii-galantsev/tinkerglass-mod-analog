@@ -73,6 +73,7 @@ static struct {
     _Atomic int quit;                   /* the service thread ends */
     _Atomic int end;                    /* a pick or a stop: the hop loop ends */
     _Atomic int round_hop_ms;
+    _Atomic int sel_want;               /* a slot the ring just moved to: visit it after this one, not a round later */
     _Atomic unsigned visits;            /* the hop loop's progress: the service's watchdog is told only while it moves */
 } A;
 
@@ -147,6 +148,7 @@ static void control(const char *line) {
     switch (aud_ctl_parse(line, A.tiles, &slot)) {
     case AUD_CTL_SEL:
         atomic_store_explicit(&aud_hdr(A.map)->selected, (uint32_t)slot, memory_order_relaxed);
+        atomic_store(&A.sel_want, slot);
         break;
     case AUD_CTL_PICK:
         aud_pick_line(&A.tile[slot], cmd, sizeof cmd);
@@ -427,6 +429,7 @@ int audience_run(const char *dir, const char *run, const volatile int *stop) {
     memset(&A, 0, sizeof A);
     A.fd = A.listen_fd = -1;
     A.wake[0] = A.wake[1] = -1;
+    A.sel_want = -1;
     snprintf(A.sock, sizeof A.sock, "%s/%s", run, TG_AUDIENCE_SOCKET);
     snprintf(A.status, sizeof A.status, "%s/%s", run, TG_AUDIENCE_STATUS);
     snprintf(A.cmd, sizeof A.cmd, "%s/analog.cmd", dir);
@@ -531,11 +534,15 @@ int audience_run(const char *dir, const char *run, const volatile int *stop) {
             m->state = have[slot] ? AUD_STALE : AUD_NONE;
             aud_ring_write(A.map, slot, m, NULL);
         }
-        slot = aud_next(slot, A.tiles);
-        if (slot == 0) {
-            if (round_hops) atomic_store(&A.round_hop_ms, round_sum / round_hops);
-            round_hops = round_sum = 0;
-            atomic_fetch_add_explicit(&aud_hdr(A.map)->cycle, 1, memory_order_release);
+        const int sw = atomic_exchange(&A.sel_want, -1);
+        if (sw >= 0 && sw < A.tiles && sw != slot) slot = sw;       /* the ring moved: show that channel next */
+        else {
+            slot = aud_next(slot, A.tiles);
+            if (slot == 0) {
+                if (round_hops) atomic_store(&A.round_hop_ms, round_sum / round_hops);
+                round_hops = round_sum = 0;
+                atomic_fetch_add_explicit(&aud_hdr(A.map)->cycle, 1, memory_order_release);
+            }
         }
         const int64_t now = mono_ms();
         if (now - log_at >= LOG_MS) {
