@@ -1180,6 +1180,111 @@ static void live_sched(void) {
     CHECK(up >= 0 && up - now <= (int64_t)n * VISIT_MS * (AUD_SCAN_OPEN + 1) + 1000);
 }
 
+/* SIMULATED (a schedule on a 169 ms visit grid, no radio): how fast the first sweep, a refresh and a new pilot are */
+static void live_speed(void) {
+    static aud_tile_t c[AUD_CANDS_MAX];
+    static aud_sched_t s;
+    int rem;
+    int n = aud_cands_build("", -1, 0, c, &rem);
+    /* the first sweep: nothing live, and one live with its tile refreshed between sweep visits */
+    for (int k = 0; k <= 1; k++) {
+        aud_sched_init(&s, c, n, rem, 4);
+        g_sim_s = &s;
+        g_nlive = k;
+        g_live_mhz[0] = 5658;
+        g_dark_at = g_up_at = -1;
+        int64_t t = 0;
+        while (!s.swept && t < 60000) t = sim(&s, air_set, t, t + VISIT_MS, NULL);
+        printf("live: SIMULATED first sweep of %d channels, %d live: %.1f s\n", n, k, t / 1000.0);
+        CHECK(s.swept && t <= (k ? 7500 : 5500));
+    }
+    /* settled with one live: at least 5 visits a second (the first sweep and the warm visits behind it are over) */
+    aud_sched_init(&s, c, n, rem, 4);
+    g_nlive = 1;
+    int64_t now = sim(&s, air_set, 0, 20000, NULL);
+    memset(g_visits, 0, sizeof g_visits);
+    sim(&s, air_set, now, now + 60000, NULL);
+    const double hz = g_visits[idx_of(&s, 5658)] / 60.0;
+    printf("live: SIMULATED 1 live: %.2f visits/s on its tile\n", hz);
+    CHECK(hz >= 5.0);
+
+    /* a new pilot on each of the likely channels (Raceband) and on a rare one: the time until it has a tile */
+    double sum = 0, worst = 0;
+    int cnt = 0;
+    for (int i = 0; i < s.n; i++) {
+        if (s.c[i].mhz == 5658) continue;
+        for (int ph = 0; ph < 4; ph++) {
+            aud_sched_init(&s, c, n, rem, 4);
+            g_sim_s = &s;
+            g_nlive = 2;
+            g_live_mhz[0] = 5658; g_live_mhz[1] = s.c[i].mhz;
+            g_dark_at = -1;
+            g_up_at = 1000000;                              /* far: the second is dark through the settling */
+            int64_t t = sim(&s, air_set, 0, 20000 + ph * 53, NULL);
+            g_up_at = t;
+            int64_t up = -1;
+            for (int64_t u = t; u < t + 90000 && up < 0; u = sim(&s, air_set, u, u + VISIT_MS, NULL))
+                if (aud_sched_tile(&s, i) >= 0) up = u - t;
+            CHECK(up >= 0);
+            if (i < s.prio) { sum += (double)up; cnt++; if (up > worst) worst = (double)up; }
+        }
+    }
+    printf("live: SIMULATED a new pilot on a likely channel (%d of them): on a tile after mean %.1f s, worst %.1f s\n", s.prio, sum / cnt / 1000.0, worst / 1000.0);
+    CHECK(sum / cnt <= 8000 && worst <= 15000);
+
+    /* a lost pilot: sweeping speeds up for a few seconds, so the lost one or a successor is found again */
+    aud_sched_init(&s, c, n, rem, 4);
+    g_sim_s = &s;
+    g_nlive = 2;
+    g_live_mhz[0] = 5658; g_live_mhz[1] = 5806;
+    g_dark_at = g_up_at = -1;
+    now = sim(&s, air_set, 0, 20000, NULL);
+    g_dark_at = now;                                        /* 5658 goes dark */
+    unsigned scans = 0;
+    for (int64_t u = now; u < now + 12000; u = sim(&s, air_set, u, u + VISIT_MS, NULL)) {
+        if (s.warm >= AUD_WARM_VISITS - 1) scans = 0;      /* from the moment the tile is given up */
+        if (s.warm > 0) { int sc; aud_sched_t copy = s; aud_sched_next(&copy, &sc); scans += (unsigned)sc; }
+    }
+    printf("live: SIMULATED after a lost pilot %u of %d warm visits sweep\n", scans, AUD_WARM_VISITS);
+    CHECK(scans >= AUD_WARM_VISITS * 2 / 5);
+}
+
+/* SIMULATED L1C: the work after a tune (35 ms settle, 39 ms of start and stop, the dwell) is taken on a step grid
+ * 169, 300, 431 ... ms from the tune (hop120: B3 hop 70, visit 169 at 60 ms dwell; B1 +90 ms: visit ~310) */
+static int model_visit(uint32_t dwell, int *wait) {
+    const int work = 35 + 39 + (int)dwell;
+    int grid = 169;
+    while (grid < work) grid = grid == 169 ? 300 : grid + 131;
+    *wait = grid - work;
+    return grid;
+}
+
+static void dwell_cap(void) {
+    /* a dwell past the step is cut back, and does not come back above what fits */
+    for (uint32_t start = 60; start <= 150; start += 30) {
+        uint32_t cap = start, max = 150;
+        int slow = 0, wait;
+        for (int i = 0; i < 60; i++) {
+            const int v = model_visit(cap, &wait);
+            if (i >= 20 && v > AUD_SLOW_MS) slow++;
+            cap = aud_dwell_cap(cap, max, v, wait);
+        }
+        printf("live: SIMULATED dwell cap from %u ms (max %u) settles at %u ms, %d slow visits after the first 20\n", start, max, cap, slow);
+        CHECK(cap >= 80 && cap <= 95 && slow <= 1);
+    }
+    /* the configured 90 ms stays when it fits, a 120 ms Smooth dwell is brought under the step */
+    uint32_t cap = 90;
+    int wait;
+    for (int i = 0; i < 40; i++) { const int v = model_visit(cap, &wait); cap = aud_dwell_cap(cap, 90, v, wait); }
+    CHECK(cap >= 80 && cap <= 90);
+    cap = 120;
+    int v = model_visit(cap, &wait);
+    CHECK(v == 300);
+    for (int i = 0; i < 40; i++) { v = model_visit(cap, &wait); cap = aud_dwell_cap(cap, 120, v, wait); }
+    CHECK(model_visit(cap, &wait) == 169 && cap >= 80);
+    CHECK(aud_dwell_cap(AUD_DWELL_MIN, 90, 400, 0) == AUD_DWELL_MIN);
+}
+
 /* the child in Live against the pretended radio: two pictures among the channels become the only two tiles */
 static void live_child(void) {
     snprintf(g_dir, sizeof g_dir, "/tmp/tg-aud-XXXXXX");
@@ -1285,6 +1390,8 @@ int main(void) {
     pick_tile();
     clean();
     live_sched();
+    live_speed();
+    dwell_cap();
     fixed_settings();
     end_to_end();
     idle();

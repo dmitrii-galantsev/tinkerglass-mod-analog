@@ -41,10 +41,29 @@ static void layout(void)
     CHECK(r[0].w == 800 && r[0].h == 600, "1 to 2 tiles are 800x600");
     aud_layout(4, r);
     CHECK(r[0].w == 640 && r[3].x == r[1].x && r[3].y == r[2].y && r[2].x == r[0].x, "3 to 4 tiles are 2x2 of 640x480");
+    aud_layout(3, r);
+    CHECK(r[0].w == 960 && r[0].h == 720 && r[1].w == 464 && r[1].h == 348 && r[2].x == r[1].x, "3 tiles: one big, two beside it");
+    CHECK(r[1].y == r[0].y && r[2].y + r[2].h == r[0].y + r[0].h, "3 tiles: the two small ones span the big one's height");
+    CHECK(aud_move(0, 3, TG_UI_RIGHT) == 1 && aud_move(1, 3, TG_UI_LEFT) == 0 && aud_move(2, 3, TG_UI_LEFT) == 0 &&
+          aud_move(1, 3, TG_UI_DOWN) == 2 && aud_move(2, 3, TG_UI_UP) == 1 && aud_move(0, 3, TG_UI_DOWN) == 0 &&
+          aud_move(2, 3, TG_UI_RIGHT) == 0, "3 tiles: moves");
     aud_layout(5, r);
     CHECK(r[0].w == 440 && r[0].h == 330 && r[4].x == r[0].x && r[4].y == r[0].y + 330 + GAP, "5 to 8 tiles are 4x2 of 440x330");
     aud_layout(8, r);
     CHECK(r[7].x == r[3].x && r[7].y == r[3].y + 330 + GAP, "slot 7 is under slot 3");
+}
+
+static void age_dot(void)
+{
+    CHECK(aud_age_level(0) == 0 && aud_age_level(699) == 0 && aud_age_level(700) == 1 && aud_age_level(1499) == 1 &&
+          aud_age_level(1500) == 2 && aud_age_level(2999) == 2 && aud_age_level(3000) == 3, "age steps");
+    const uint32_t acc = 0xff20c0a0u;
+    CHECK(aud_age_colour(0, acc) == acc, "a fresh dot is the accent");
+    CHECK((aud_age_colour(1, acc) >> 24) < 0xff && (aud_age_colour(2, acc) >> 24) < (aud_age_colour(1, acc) >> 24), "it fades");
+    CHECK((aud_age_colour(1, acc) & 0xffffff) == (acc & 0xffffff), "same hue");
+    CHECK(aud_age_colour(3, acc) == TG_UI_DOT_AMBER, "old is amber");
+    CHECK(!aud_none_text(1000, 1000) && !aud_none_text(1000, 2499) && aud_none_text(1000, 2500) && !aud_none_text(0, 9999),
+          "No video waits 1.5 s");
 }
 
 static uint8_t *nv12_flat(uint8_t y, uint8_t u, uint8_t v, uint8_t *buf)
@@ -95,9 +114,9 @@ static void moves(void)
     CHECK(aud_move(0, 4, TG_UI_LEFT) == 1, "left wraps");
     CHECK(aud_move(0, 4, TG_UI_DOWN) == 2 && aud_move(2, 4, TG_UI_DOWN) == 0, "down wraps");
     CHECK(aud_move(0, 4, TG_UI_UP) == 2 && aud_move(3, 4, TG_UI_UP) == 1, "up wraps");
-    CHECK(aud_move(1, 3, TG_UI_DOWN) == 2, "down into a short last row takes its only tile");
-    CHECK(aud_move(2, 3, TG_UI_RIGHT) == 2 && aud_move(2, 3, TG_UI_LEFT) == 2, "a row of one stays");
-    CHECK(aud_move(2, 3, TG_UI_UP) == 0, "up from the short row");
+    CHECK(aud_move(1, 5, TG_UI_DOWN) == 4, "down into a short last row takes its only tile");
+    CHECK(aud_move(4, 5, TG_UI_RIGHT) == 4 && aud_move(4, 5, TG_UI_LEFT) == 4, "a row of one stays");
+    CHECK(aud_move(4, 5, TG_UI_UP) == 0, "up from the short row");
     CHECK(aud_move(3, 8, TG_UI_RIGHT) == 0 && aud_move(0, 8, TG_UI_LEFT) == 3, "rows of 4 wrap");
     CHECK(aud_move(3, 8, TG_UI_DOWN) == 7 && aud_move(7, 8, TG_UI_DOWN) == 3, "4x2 down and back");
     CHECK(aud_move(3, 6, TG_UI_DOWN) == 5 && aud_move(5, 6, TG_UI_RIGHT) == 4, "6 tiles: the last row has 2");
@@ -209,6 +228,7 @@ int main(void)
 {
     layout();
     colour();
+    age_dot();
     moves();
     lines();
     reads();

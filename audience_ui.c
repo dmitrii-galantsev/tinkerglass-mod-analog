@@ -54,14 +54,25 @@
 
 typedef struct { int x, y, w, h; } aud_rect_t;
 
-/* Tiles 1..2: one row of 800x600. 3..4: 2x2 of 640x480, the largest 2x that leaves the footer room
- * (2x2 of 800x600 is 1224 high). 5..8: 4x2 of 440x330. The set is centred above the footer. */
+/* Tiles 1..2: one row of 800x600. 3: one 960x720 and two 464x348 beside it, no empty corner. 4: 2x2 of 640x480,
+ * the largest 2x that leaves the footer room (2x2 of 800x600 is 1224 high). 5..8: 4x2 of 440x330. The set is
+ * centred above the footer. */
 static int aud_cols(int tiles) { return tiles <= 4 ? 2 : 4; }
+
+static int aud_layout3(aud_rect_t r[AUD_TILES_MAX])
+{
+    const int gw = 960 + GAP + 464, x0 = (TG_UI_W - gw) / 2, y0 = (TG_UI_H - FOOTER_H - 720) / 2;
+    r[0] = (aud_rect_t){ x0, y0, 960, 720 };
+    r[1] = (aud_rect_t){ x0 + 960 + GAP, y0, 464, 348 };
+    r[2] = (aud_rect_t){ x0 + 960 + GAP, y0 + 348 + GAP, 464, 348 };
+    return 3;
+}
 
 static int aud_layout(int tiles, aud_rect_t r[AUD_TILES_MAX])
 {
     if (tiles < 1) tiles = 1;
     if (tiles > AUD_TILES_MAX) tiles = AUD_TILES_MAX;
+    if (tiles == 3) return aud_layout3(r);
     const int cols = aud_cols(tiles), rows = (tiles + cols - 1) / cols;
     const int w = tiles <= 2 ? 800 : tiles <= 4 ? 640 : 440;
     const int h = tiles <= 2 ? 600 : tiles <= 4 ? 480 : 330;
@@ -79,6 +90,10 @@ static int aud_move(int sel, int tiles, int key)
 {
     if (tiles < 1) return 0;
     if (sel < 0 || sel >= tiles) sel = 0;
+    if (tiles == 3) {                           /* the big one, and the two beside it */
+        if (key == TG_UI_LEFT || key == TG_UI_RIGHT) return sel == 0 ? 1 : 0;
+        return sel == 0 ? 0 : key == TG_UI_UP || key == TG_UI_DOWN ? 3 - sel : sel;
+    }
     const int cols = aud_cols(tiles), rows = (tiles + cols - 1) / cols;
     int row = sel / cols, col = sel % cols;
     int len = tiles - row * cols < cols ? tiles - row * cols : cols;
@@ -225,12 +240,33 @@ static pal_t pal_load(void)
 
 /* ---- the screen ------------------------------------------------------------------------ */
 
+/* How old a live tile's last field is, as a step of its dot: 0 under 0.7 s, 1 under 1.5 s, 2 under 3 s, 3 older */
+static int aud_age_level(int64_t age_ms)
+{
+    return age_ms < 700 ? 0 : age_ms < 1500 ? 1 : age_ms < 3000 ? 2 : 3;
+}
+
+/* the dot of a live tile: the accent, fainter as the field ages, amber at the last step */
+static uint32_t aud_age_colour(int level, uint32_t accent)
+{
+    static const uint32_t alpha[3] = { 0xff, 0x9a, 0x55 };
+    return level >= 3 ? TG_UI_DOT_AMBER : (accent & 0x00ffffffu) | (alpha[level] << 24);
+}
+
+/* "No video" is written on a tile that has had no picture this long; before, it is just dark, so a tile that is
+ * between two channels does not flash text */
+#define NONE_TEXT_MS 1500
+static int aud_none_text(int64_t none_at, int64_t now) { return none_at > 0 && now - none_at >= NONE_TEXT_MS; }
+
 typedef struct {
     int tiles, sel;
     aud_rect_t r[AUD_TILES_MAX];
     aud_copy_t t[AUD_TILES_MAX];
     uint32_t *pic[AUD_TILES_MAX];      /* the tile's converted picture, redone only for a new seq */
     int dirty[AUD_TILES_MAX], age[AUD_TILES_MAX];
+    int lvl[AUD_TILES_MAX];            /* aud_age_level of a live tile */
+    int64_t none_at[AUD_TILES_MAX];    /* when the tile was first seen without a picture, 0: it has one */
+    int text[AUD_TILES_MAX];           /* "No video" is shown */
     int written;                       /* tiles with a picture or a state from the child */
     int full;                          /* everything was redrawn: present the whole canvas */
 } grid_t;
@@ -256,9 +292,11 @@ static void draw_tile(tg_ui *ui, const pal_t *P, const grid_t *g, int i)
             memcpy(px + (size_t)(r.y + y) * TG_UI_W + r.x, g->pic[i] + (size_t)y * r.w, (size_t)r.w * 4);
     } else {
         tg_ui_rect(ui, r.x, r.y, r.w, r.h, 0, P->deep);
-        const int font = r.w >= 640 ? TG_FONT_BODY : TG_FONT_SMALL;
-        const int tw = tg_ui_text_width(ui, font, "No video");
-        tg_ui_text(ui, font, r.x + (r.w - tw) / 2, r.y + (r.h - tg_ui_line_height(ui, font)) / 2, "No video", P->muted);
+        if (g->text[i]) {
+            const int font = r.w >= 640 ? TG_FONT_BODY : TG_FONT_SMALL;
+            const int tw = tg_ui_text_width(ui, font, "No video");
+            tg_ui_text(ui, font, r.x + (r.w - tw) / 2, r.y + (r.h - tg_ui_line_height(ui, font)) / 2, "No video", P->muted);
+        }
     }
     if (seen) {
         const int font = r.w >= 640 ? TG_FONT_STRONG : TG_FONT_BODY;
@@ -270,7 +308,7 @@ static void draw_tile(tg_ui *ui, const pal_t *P, const grid_t *g, int i)
         int rx = r.x + r.w - 14 - 29;
         draw_bars(ui, rx, by + (bh - 18) / 2, none ? 0 : aud_bars(t->dbm), P->text);
         rx -= 14 + 12;
-        const uint32_t dot = t->state == AUD_LIVE ? P->accent : t->state == AUD_STALE ? TG_UI_DOT_AMBER : P->muted;
+        const uint32_t dot = t->state == AUD_LIVE ? aud_age_colour(g->lvl[i], P->accent) : t->state == AUD_STALE ? TG_UI_DOT_AMBER : P->muted;
         tg_ui_rect(ui, rx, by + (bh - 14) / 2, 14, 14, 7, dot);
         if (t->state == AUD_STALE) {
             char age[12];
@@ -324,6 +362,8 @@ static int grid_set(grid_t *g, int tiles)
         if (g->t[i].seq && g->t[i].state != AUD_NONE)
             aud_nv12_to_bgra(g->t[i].nv12, g->pic[i], g->r[i].w, g->r[i].w, g->r[i].h);
         g->dirty[i] = 1;
+        g->none_at[i] = 0;
+        g->text[i] = g->lvl[i] = 0;
     }
     if (g->sel >= g->tiles) g->sel = 0;
     return 0;
@@ -533,18 +573,30 @@ int main(void)
                 static aud_copy_t fresh;
                 if (aud_read_tile(l.map, l.len, l.hdr->slot_size, i, &fresh) == 1 && fresh.seq != g.t[i].seq) {
                     g.t[i] = fresh;
+                    g.lvl[i] = 0;
                     if (fresh.state != AUD_NONE)
                         aud_nv12_to_bgra(fresh.nv12, g.pic[i], g.r[i].w, g.r[i].w, g.r[i].h);
                     g.dirty[i] = 1;
                     g.written++;
                 }
+                struct timespec ts;
+                clock_gettime(CLOCK_MONOTONIC, &ts);
+                const int64_t mono_us = (int64_t)ts.tv_sec * 1000000 + ts.tv_nsec / 1000;
                 if (g.t[i].seq && g.t[i].state == AUD_STALE) {
-                    struct timespec ts;
-                    clock_gettime(CLOCK_MONOTONIC, &ts);
-                    const int64_t mono_us = (int64_t)ts.tv_sec * 1000000 + ts.tv_nsec / 1000;
                     int age = (int)((mono_us - (int64_t)g.t[i].pts_us) / 1000000);
                     age = age < 0 ? 0 : age > 999 ? 999 : age;
                     if (age != g.age[i]) { g.age[i] = age; g.dirty[i] = 1; }
+                }
+                if (g.t[i].seq && g.t[i].state == AUD_LIVE) {
+                    const int lvl = aud_age_level((mono_us - (int64_t)g.t[i].pts_us) / 1000);
+                    if (lvl != g.lvl[i]) { g.lvl[i] = lvl; g.dirty[i] = 1; }
+                }
+                if (g.t[i].seq && g.t[i].state == AUD_NONE) {
+                    if (!g.none_at[i]) g.none_at[i] = now;
+                    if (!g.text[i] && aud_none_text(g.none_at[i], now)) { g.text[i] = 1; g.dirty[i] = 1; }
+                } else if (g.none_at[i] || g.text[i]) {
+                    g.none_at[i] = 0;
+                    g.text[i] = 0;
                 }
             }
             if (g.written && !shown_grid) { draw_full(ui, &P, &g); shown_grid = 1; }

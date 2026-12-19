@@ -169,8 +169,11 @@ static inline int aud_tiles_build(aud_source_t src, const char *scan_text, int r
 #define AUD_BLANK_MS    3000                /* a tile without a picture this long gives its place up */
 #define AUD_FRESH_MS    10000               /* a channel seen live this recently may take a blank tile's place */
 #define AUD_SAME_MHZ    3
-#define AUD_SCAN_OPEN   2                   /* live visits between two sweep visits while a tile is free */
-#define AUD_SCAN_FULL   6                   /* the same once every tile has a channel */
+#define AUD_SCAN_OPEN   6                   /* settled: live visits between two sweep visits while a tile is free */
+#define AUD_SCAN_FULL   9                   /* the same once every tile has a channel */
+#define AUD_SCAN_WARM   1                   /* the same for AUD_WARM_VISITS visits after the first sweep or a lost pilot */
+#define AUD_WARM_VISITS 36                  /* about 6 s of visits */
+#define AUD_FIRST_RUN   3                   /* the first sweep: sweep visits between two visits of a tile that is already live */
 
 /* The channels a sweep looks at, in the order the first sweep does: the remembered one, the last search's hits
  * (strongest first), Raceband, then the other common bands (A B E F) in table order. The rare bands only through the
@@ -218,7 +221,9 @@ typedef struct {
     int64_t since_ms[AUD_TILES_MAX];        /* when the tile got it */
     int rem;                                /* the remembered channel, -1 */
     int swept, wrapped;                     /* the first sweep is done; the last channel of a sweep was handed out */
-    int scan_pos, live_pos, live_run;
+    int prio;                               /* the first prio channels are the likely ones: remembered, hits, Raceband */
+    int warm;                               /* visits left of hard sweeping after the first sweep or a lost pilot */
+    int scan_pos, rest_pos, live_pos, live_run, sweep_run, sweep_n;
 } aud_sched_t;
 
 static inline void aud_sched_init(aud_sched_t *s, const aud_tile_t *c, int n, int rem, int max)
@@ -229,6 +234,9 @@ static inline void aud_sched_init(aud_sched_t *s, const aud_tile_t *c, int n, in
     for (int i = 0; i < s->n; i++) s->live_ms[i] = -1;
     s->max = max < 1 ? 1 : max > AUD_TILES_MAX ? AUD_TILES_MAX : max;
     s->rem = rem;
+    s->prio = s->n;
+    for (int i = 0; i < s->n; i++) if (s->c[i].band == 'R') s->prio = i + 1;
+    s->rest_pos = s->prio;
 }
 
 static inline int aud_sched_tile(const aud_sched_t *s, int c)
@@ -237,24 +245,53 @@ static inline int aud_sched_tile(const aud_sched_t *s, int c)
     return -1;
 }
 
-/* The channel to visit next; *scan 1 when it is a sweep visit (not on a tile). Until the first sweep is done every
- * other visit sweeps; then one in AUD_SCAN_OPEN + 1 while a tile is free, one in AUD_SCAN_FULL + 1 when none is. */
+/* The next sweep channel without a tile: two of three settled sweep visits go to the likely channels (the first prio),
+ * so a pilot on one of them is found sooner; the first sweep goes straight through. */
+static inline int aud_sched_sweep(aud_sched_t *s)
+{
+    for (int k = 0; k < s->n; k++) {
+        const int rest = s->swept && s->prio < s->n && (s->sweep_n++ % 3 == 2);
+        int *pos = rest ? &s->rest_pos : &s->scan_pos;
+        const int lo = rest ? s->prio : 0, hi = rest || !s->swept || s->prio >= s->n ? s->n : s->prio;
+        if (*pos < lo || *pos >= hi) *pos = lo;
+        const int c = (*pos)++;
+        if (*pos >= hi) {
+            *pos = lo;
+            if (!rest && !s->swept) s->wrapped = 1;
+        }
+        if (aud_sched_tile(s, c) < 0) return c;
+    }
+    return -1;
+}
+
+/* The channel to visit next; *scan 1 when it is a sweep visit (not on a tile). The first sweep takes
+ * AUD_FIRST_RUN sweep visits for each visit of a live tile; for AUD_WARM_VISITS after it, or after a pilot was
+ * lost, one in AUD_SCAN_WARM + 1 sweeps; settled, one in AUD_SCAN_OPEN + 1 while a tile is free and one in
+ * AUD_SCAN_FULL + 1 when none is. */
 static inline int aud_sched_next(aud_sched_t *s, int *scan)
 {
-    const int every = !s->swept ? 1 : s->shown < s->max ? AUD_SCAN_OPEN : AUD_SCAN_FULL;
-    if (s->shown > 0 && (s->live_run < every || s->shown >= s->n)) {
+    int live;
+    if (s->shown <= 0) live = 0;
+    else if (s->shown >= s->n) live = 1;
+    else if (!s->swept) live = s->sweep_run >= AUD_FIRST_RUN;
+    else {
+        const int every = s->warm > 0 ? AUD_SCAN_WARM : s->shown < s->max ? AUD_SCAN_OPEN : AUD_SCAN_FULL;
+        live = s->live_run < every;
+    }
+    if (s->warm > 0) s->warm--;
+    if (live) {
         s->live_run++;
+        s->sweep_run = 0;
         *scan = 0;
         if (s->live_pos >= s->shown) s->live_pos = 0;
         return s->slot[s->live_pos++];
     }
-    s->live_run = 0;
-    *scan = 1;
-    for (int k = 0; k < s->n; k++) {
-        const int c = s->scan_pos;
-        s->scan_pos = (s->scan_pos + 1) % s->n;
-        if (s->scan_pos == 0) s->wrapped = 1;
-        if (aud_sched_tile(s, c) < 0) return c;
+    const int c = aud_sched_sweep(s);
+    if (c >= 0) {
+        s->live_run = 0;
+        s->sweep_run++;
+        *scan = 1;
+        return c;
     }
     *scan = 0;
     return s->slot[0];
@@ -342,12 +379,14 @@ static inline int aud_sched_report(aud_sched_t *s, int c, int64_t now, int good,
             s->shown--;
             k--;
         }
+        s->warm = AUD_WARM_VISITS;
         changed = 1;
     }
     if (s->wrapped) {
         s->wrapped = 0;
         if (!s->swept) {
             s->swept = 1;
+            s->warm = AUD_WARM_VISITS;
             int before[AUD_TILES_MAX], nb = s->shown;
             memcpy(before, s->slot, sizeof before);
             aud_sched_rank(s, now);
@@ -355,6 +394,20 @@ static inline int aud_sched_report(aud_sched_t *s, int c, int64_t now, int good,
         }
     }
     return changed;
+}
+
+/* The dwell a tile may take, from the last visit that used all of it. L1C takes a tune on a ~169 ms step and the work
+ * after the 35 ms settle has about 135 ms: a visit that passed 250 ms missed the step (hop120: ~300 ms), so the cap
+ * falls by 20; one whose radio wait was under 8 ms is at the edge, so it falls by 5; one with 20 ms or more to spare
+ * lets it rise by 5, up to max. */
+#define AUD_DWELL_MIN   40
+#define AUD_SLOW_MS     250
+static inline uint32_t aud_dwell_cap(uint32_t cap, uint32_t max, int visit_ms, int radio_wait_ms)
+{
+    if (visit_ms > AUD_SLOW_MS) return cap > AUD_DWELL_MIN + 20 ? cap - 20 : AUD_DWELL_MIN;
+    if (radio_wait_ms < 8) return cap > AUD_DWELL_MIN + 5 ? cap - 5 : AUD_DWELL_MIN;
+    if (radio_wait_ms >= 20 && cap < max) return cap + 5 > max ? max : cap + 5;
+    return cap;
 }
 
 /* Two files share the name analog.conf: the mod's settings in TG_PATH_CONFIG (audience_channels, audience_dwell,

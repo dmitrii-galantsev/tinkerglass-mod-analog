@@ -73,7 +73,7 @@ _Static_assert(AUD_W == TG_AUDIENCE_WIDTH && AUD_H == TG_AUDIENCE_HEIGHT, "audti
 #define EARLY_MS      8                 /* no sync by here: no picture on the channel (aud_no_signal) */
 /* L1C takes a tune on a ~169 ms step: a visit whose work after the settle passes ~135 ms waits a whole further step
  * (hop120: ~300 ms). The dwell stays inside; a visit past this is counted in the log. */
-#define SLOW_VISIT_MS 250
+#define SLOW_VISIT_MS AUD_SLOW_MS
 #define CHUNK_FRAMES  4                 /* frames a stream request: radio_stop waits out two requests, so keep them short */
 
 static struct {
@@ -348,6 +348,7 @@ typedef struct {
     int good, std;                      /* clear fields seen; 1 NTSC, 2 PAL */
     int resets;                         /* of those, fields that started the tile over (another scene) */
     double level;                       /* the peaks' median on scan.c's scale; 0 when there were none */
+    int full;                           /* the dwell ran to its end (what aud_dwell_cap learns from) */
     int hop_ms, visit_ms;               /* tune + start; the whole visit */
     int tune_ms;                        /* of hop_ms, the hook's wait for L1C to move the radio (radio_stats_t.tune_ms) */
     unsigned restarts;
@@ -452,6 +453,7 @@ static visit_t visit(const aud_tile_t *t, tile_pic_t *b, int gain, int want, uin
             done = 1;
         }
     }
+    v.full = samples >= dwell;
     radio_stats_t rs;
     radio_stats(&rs);
     v.restarts = rs.restarts;
@@ -616,6 +618,7 @@ static int live_loop(int max, int rem, const aud_tile_t *cands, int nc, int want
     struct { unsigned hops, scans, fields, misses, restarts, slow; uint64_t hop_sum, visit_sum, tune_sum; unsigned hop_max; } S = { 0 };
     int64_t log_at = mono_ms();
     int rc = 0, empty = 0, round_hops = 0, round_sum = 0;
+    uint32_t dw = dwell;                                /* the dwell now: aud_dwell_cap lowers it when visits miss L1C's step */
     while (!*stop && !atomic_load(&A.end)) {
         int scan = 0, c;
         const int sw = atomic_exchange(&A.sel_want, -1);
@@ -624,8 +627,9 @@ static int live_loop(int max, int rem, const aud_tile_t *cands, int nc, int want
         const int t = aud_sched_tile(s, c);
         tile_pic_t *p = t >= 0 ? pic[t] : spare;
         if (t < 0) { p->bl.n = 0; p->std = 0; }
-        const visit_t v = visit(&s->c[c], p, gain[c], want, dwell, stop);
+        const visit_t v = visit(&s->c[c], p, gain[c], want, dw, stop);
         if (*stop || atomic_load(&A.end)) break;
+        if (v.full && !v.failed) dw = aud_dwell_cap(dw, dwell, v.visit_ms, v.tune_ms);
         atomic_fetch_add_explicit(&A.visits, 1, memory_order_relaxed);
         S.hops++;
         S.scans += t < 0;
@@ -706,9 +710,9 @@ static int live_loop(int max, int rem, const aud_tile_t *cands, int nc, int want
             for (int k = 0; k < s->shown && o < (int)sizeof per - 24; k++)
                 o += snprintf(per + o, sizeof per - (size_t)o, " %c%d %.1f/s", s->c[s->slot[k]].band, s->c[s->slot[k]].ch,
                               (double)got[s->slot[k]] * 1000.0 / (double)(now - log_at));
-            fprintf(stderr, "audience: t=%lld %d live of %d channels, %u hops (%u sweep), hop ms mean %.0f (radio wait %.0f) max %u, visit ms mean %.0f, %u fields, %u misses, %u slow visits, %u radio restarts; refresh%s\n",
+            fprintf(stderr, "audience: t=%lld %d live of %d channels, %u hops (%u sweep), hop ms mean %.0f (radio wait %.0f) max %u, visit ms mean %.0f, %u fields, %u misses, %u slow visits (dwell cap %u ms), %u radio restarts; refresh%s\n",
                     (long long)now, s->shown, s->n, S.hops, S.scans, S.hops ? (double)S.hop_sum / S.hops : 0.0, S.hops ? (double)S.tune_sum / S.hops : 0.0,
-                    S.hop_max, S.hops ? (double)S.visit_sum / S.hops : 0.0, S.fields, S.misses, S.slow, S.restarts, o ? per : " none");
+                    S.hop_max, S.hops ? (double)S.visit_sum / S.hops : 0.0, S.fields, S.misses, S.slow, dw, S.restarts, o ? per : " none");
             memset(&S, 0, sizeof S);
             memset(got, 0, sizeof got);
             log_at = now;
