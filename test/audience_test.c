@@ -12,6 +12,7 @@
 #include <ftw.h>
 #include <math.h>
 #include <sys/wait.h>
+#include <time.h>
 
 static int fails;
 #define CHECK(c) do { if (!(c)) { printf("FAIL %s:%d %s\n", __func__, __LINE__, #c); fails++; } } while (0)
@@ -531,9 +532,15 @@ static void end_to_end(void) {
     CHECK(memcmp(px, kept, sizeof px) == 0);                        /* the last good picture, untouched */
     CHECK(rows[2].age_ms > 0);
 
-    /* pick: the line is appended and the child ends with 0 */
+    /* pick: the line is appended and the child ends with 0, without waiting out the threads' polls */
+    struct timespec pt0, pt1;
+    clock_gettime(CLOCK_MONOTONIC, &pt0);
     CHECK(send(s, "pick 6\n", 7, 0) == 7);
     end_child(th);
+    clock_gettime(CLOCK_MONOTONIC, &pt1);
+    const double pick_ms = (double)(pt1.tv_sec - pt0.tv_sec) * 1000.0 + (double)(pt1.tv_nsec - pt0.tv_nsec) / 1e6;
+    printf("pick to child exit: %.1f ms\n", pick_ms);
+    CHECK(pick_ms < 150.0);
     CHECK(g_rc == 0);
     char b[256];
     snprintf(p, sizeof p, "%s/analog.cmd", g_dir);

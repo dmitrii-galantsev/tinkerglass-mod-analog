@@ -67,7 +67,7 @@ static struct {
     aud_tile_t tile[AUD_TILES_MAX];
     int tiles;
     uint8_t *map;
-    int fd, listen_fd;
+    int fd, listen_fd, wake[2];         /* teardown wakes the service thread out of its poll */
     char sock[300], status[300], cmd[300], conf[300], alive[300];
     pthread_t th;
     _Atomic int quit;                   /* the service thread ends */
@@ -217,13 +217,15 @@ static void *service_thread(void *unused) {
     int64_t next_mosaic = 0, status_at = 0, alive_at = 0;
     unsigned status_cycle = ~0u, visits = 0;
     while (!atomic_load(&A.quit)) {
-        struct pollfd pf[1 + AUD_CLIENTS_MAX];
+        struct pollfd pf[2 + AUD_CLIENTS_MAX];
         pf[0] = (struct pollfd){ .fd = A.listen_fd, .events = POLLIN };
-        for (int i = 0; i < n; i++) pf[1 + i] = (struct pollfd){ .fd = cl[i], .events = POLLIN };
+        pf[1] = (struct pollfd){ .fd = A.wake[0], .events = POLLIN };
+        for (int i = 0; i < n; i++) pf[2 + i] = (struct pollfd){ .fd = cl[i], .events = POLLIN };
         const int polled = n;
-        if (poll(pf, (nfds_t)(1 + polled), 50) > 0) {
+        if (poll(pf, (nfds_t)(2 + polled), 50) > 0) {
+            if (pf[1].revents & POLLIN) { char b[16]; while (read(A.wake[0], b, sizeof b) > 0) { } }
             for (int i = polled - 1; i >= 0; i--) {         /* downwards: a removed client is replaced by one already handled */
-                if (!(pf[1 + i].revents & (POLLIN | POLLHUP | POLLERR | POLLNVAL))) continue;
+                if (!(pf[2 + i].revents & (POLLIN | POLLHUP | POLLERR | POLLNVAL))) continue;
                 const ssize_t r = recv(cl[i], buf[i] + len[i], sizeof buf[i] - 1 - (size_t)len[i], MSG_DONTWAIT);
                 if (r > 0) {
                     len[i] += (int)r;
@@ -238,7 +240,7 @@ static void *service_thread(void *unused) {
                     if (len[i] >= (int)sizeof buf[i] - 1) len[i] = 0;     /* a line that long is nobody's */
                     continue;
                 }
-                if (r < 0 && (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR) && !(pf[1 + i].revents & (POLLHUP | POLLERR | POLLNVAL))) continue;
+                if (r < 0 && (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR) && !(pf[2 + i].revents & (POLLHUP | POLLERR | POLLNVAL))) continue;
                 close(cl[i]);
                 --n;
                 cl[i] = cl[n]; len[i] = len[n]; memcpy(buf[i], buf[n], sizeof buf[i]);
@@ -408,7 +410,11 @@ static char *slurp(const char *path) {
 
 static void teardown(int have_thread) {
     atomic_store(&A.quit, 1);
+    if (A.wake[1] >= 0 && write(A.wake[1], "x", 1) < 0) { }
     if (have_thread) pthread_join(A.th, NULL);
+    if (A.wake[0] >= 0) close(A.wake[0]);
+    if (A.wake[1] >= 0) close(A.wake[1]);
+    A.wake[0] = A.wake[1] = -1;
     cast_close();
     if (A.listen_fd >= 0) close(A.listen_fd);
     if (A.sock[0]) unlink(A.sock);
@@ -420,6 +426,7 @@ static void teardown(int have_thread) {
 int audience_run(const char *dir, const char *run, const volatile int *stop) {
     memset(&A, 0, sizeof A);
     A.fd = A.listen_fd = -1;
+    A.wake[0] = A.wake[1] = -1;
     snprintf(A.sock, sizeof A.sock, "%s/%s", run, TG_AUDIENCE_SOCKET);
     snprintf(A.status, sizeof A.status, "%s/%s", run, TG_AUDIENCE_STATUS);
     snprintf(A.cmd, sizeof A.cmd, "%s/analog.cmd", dir);
@@ -463,6 +470,11 @@ int audience_run(const char *dir, const char *run, const volatile int *stop) {
     char cast_path[300];
     snprintf(cast_path, sizeof cast_path, "%s/%s", run, TG_CAST_SOCKET);
     if (cast_open(cast_path, 0) < 0) fprintf(stderr, "audience: no mosaic for Screen Cast\n");
+    if (pipe2(A.wake, O_CLOEXEC | O_NONBLOCK) < 0) {
+        teardown(0);
+        radio_close();
+        return 1;
+    }
     /* before first_in_line: the service thread is not real-time */
     if (pthread_create(&A.th, NULL, service_thread, NULL) != 0) {
         teardown(0);
