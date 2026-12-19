@@ -237,10 +237,13 @@ int radio_tune(int mhz) {
      * new window, so it takes the new gain */
     if (R.gain_ok && gain_set_idle(R.gain_want) < 0) return -1;     /* tuning opens a window with it */
     R.gain_now = R.gain_want;
-    if (R.tuned == (int)nf) {           /* an audience child left the radio here: no tune, no CUR_NF wait, no 35 ms */
+    /* an audience child left the radio here: no tune, no CUR_NF wait, no 35 ms. Only where the word is known to mean
+     * that (the addresses are this firmware's) */
+    if (R.gain_ok && R.tuned == (int)nf) {
         fprintf(stderr, "radio: %d MHz was already tuned\n", mhz);
         return 0;
     }
+    R.tuned = 0;                        /* a tune that fails may still have moved the radio */
     /* just after the radio's start its search takes a second or two to begin */
     for (int i = 0; i < 5; i++) {
         if (command(CMD_TUNE, nf, &st) < 0) return -1;
