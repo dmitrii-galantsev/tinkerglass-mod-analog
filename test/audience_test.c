@@ -44,8 +44,10 @@ static double video(double n, double b) {
     return -0.65;
 }
 
+static _Atomic int g_closes, g_tuned_closes;
 int radio_open(void) { return 0; }
-void radio_close(void) { g_streaming = 0; }
+void radio_close(void) { g_streaming = 0; g_closes++; }
+void radio_close_tuned(void) { g_streaming = 0; g_tuned_closes++; }
 void radio_gain(int db) { (void)db; }
 void radio_gain_again(int db) { (void)db; }
 int radio_tune(int mhz) {
@@ -552,16 +554,20 @@ static void end_to_end(void) {
     CHECK(memcmp(px, kept, sizeof px) == 0);                        /* the last good picture, untouched */
     CHECK(rows[2].age_ms > 0);
 
-    /* pick: the line is appended and the child ends with 0, without waiting out the threads' polls */
+    /* pick: the line is appended and the child ends with 0, without waiting out the threads' polls, with the radio
+     * left tuned to the picked channel for the picture child */
+    const int closes0 = atomic_load(&g_closes), tuned0 = atomic_load(&g_tuned_closes);
     struct timespec pt0, pt1;
     clock_gettime(CLOCK_MONOTONIC, &pt0);
     CHECK(send(s, "pick 6\n", 7, 0) == 7);
     end_child(th);
     clock_gettime(CLOCK_MONOTONIC, &pt1);
     const double pick_ms = (double)(pt1.tv_sec - pt0.tv_sec) * 1000.0 + (double)(pt1.tv_nsec - pt0.tv_nsec) / 1e6;
-    printf("pick to child exit: %.1f ms\n", pick_ms);
+    printf("pick to child exit: %.1f ms, tuned to %d MHz\n", pick_ms, atomic_load(&g_mhz));
     CHECK(pick_ms < 150.0);
     CHECK(g_rc == 0);
+    CHECK(atomic_load(&g_mhz) == 5880);
+    CHECK(atomic_load(&g_tuned_closes) == tuned0 + 1 && atomic_load(&g_closes) == closes0);
     char b[256];
     snprintf(p, sizeof p, "%s/analog.cmd", g_dir);
     get(p, b, sizeof b);
@@ -579,9 +585,10 @@ static void end_to_end(void) {
     munmap(map, AUD_MAP_SIZE);
     close(ring);
 
-    /* stop: appended too */
+    /* stop: appended too, and the radio is left tuned for the picture as after a pick */
     snprintf(p, sizeof p, "%s/analog.cmd", g_dir);
     unlink(p);
+    const int closes1 = atomic_load(&g_closes), tuned1 = atomic_load(&g_tuned_closes);
     start_child(&th);
     snprintf(p, sizeof p, "%s/audience.sock", g_run);
     const int s2 = connect_to(p, &ring);
@@ -590,11 +597,13 @@ static void end_to_end(void) {
     snprintf(p, sizeof p, "%s/analog.cmd", g_dir);
     get(p, b, sizeof b);
     CHECK(g_rc == 0 && !strcmp(b, "audience stop\n"));
+    CHECK(atomic_load(&g_tuned_closes) == tuned1 + 1 && atomic_load(&g_closes) == closes1);
     close(s2);
     close(ring);
 
-    /* the signal to end: no command, 0 */
+    /* the signal to end: no command, 0, and the radio is put back as every other exit leaves it */
     unlink(p);
+    const int closes2 = atomic_load(&g_closes), tuned2 = atomic_load(&g_tuned_closes);
     g_stop = 0;
     start_child(&th);
     usleep(300000);
@@ -604,13 +613,16 @@ static void end_to_end(void) {
     pthread_join(th, NULL);
     g_stop = 0;
     CHECK(g_rc == 0 && access(p, F_OK) != 0);
+    CHECK(atomic_load(&g_closes) == closes2 + 1 && atomic_load(&g_tuned_closes) == tuned2);
 
     /* a radio that gives nothing: SCAN_DEAF after a round, no files left */
     g_stop = 0;
     g_mute = 1;
+    const int closes3 = atomic_load(&g_closes), tuned3 = atomic_load(&g_tuned_closes);
     start_child(&th);
     end_child(th);
     CHECK(g_rc == SCAN_DEAF);
+    CHECK(atomic_load(&g_closes) == closes3 + 1 && atomic_load(&g_tuned_closes) == tuned3);
     snprintf(p, sizeof p, "%s/%s", g_run, TG_AUDIENCE_STATUS);
     CHECK(access(p, F_OK) != 0);
     g_mute = 0;

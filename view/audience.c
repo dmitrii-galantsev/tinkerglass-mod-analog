@@ -74,6 +74,8 @@ static struct {
     _Atomic int end;                    /* a pick or a stop: the hop loop ends */
     _Atomic int round_hop_ms;
     _Atomic int sel_want;               /* a slot the ring just moved to: visit it after this one, not a round later */
+    _Atomic int pick_want;              /* a picked slot + 1: tune there before leaving, for the picture */
+    _Atomic int leave_tuned;            /* a pick or a stop: the picture child takes the radio tuned, not parked */
     _Atomic unsigned visits;            /* the hop loop's progress: the service's watchdog is told only while it moves */
 } A;
 
@@ -155,12 +157,15 @@ static void control(const char *line) {
         if (cmd_append(A.cmd, cmd) == 0) {
             fprintf(stderr, "audience: t=%lld picked %c%d %d MHz\n", (long long)mono_ms(), A.tile[slot].band, A.tile[slot].ch, A.tile[slot].mhz);
             if (remember(&A.tile[slot]) != 0) fprintf(stderr, "audience: %c%d was not saved\n", A.tile[slot].band, A.tile[slot].ch);
+            atomic_store(&A.pick_want, slot + 1);
+            atomic_store(&A.leave_tuned, 1);
             atomic_store(&A.end, 1);
         } else fprintf(stderr, "audience: pick: %s was not written\n", A.cmd);
         break;
     case AUD_CTL_STOP:
         if (cmd_append(A.cmd, "audience stop") == 0) {
             fprintf(stderr, "audience: t=%lld stop\n", (long long)mono_ms());
+            atomic_store(&A.leave_tuned, 1);
             atomic_store(&A.end, 1);
         } else fprintf(stderr, "audience: stop: %s was not written\n", A.cmd);
         break;
@@ -430,6 +435,8 @@ int audience_run(const char *dir, const char *run, const volatile int *stop) {
     A.fd = A.listen_fd = -1;
     A.wake[0] = A.wake[1] = -1;
     A.sel_want = -1;
+    A.pick_want = 0;
+    A.leave_tuned = 0;
     snprintf(A.sock, sizeof A.sock, "%s/%s", run, TG_AUDIENCE_SOCKET);
     snprintf(A.status, sizeof A.status, "%s/%s", run, TG_AUDIENCE_STATUS);
     snprintf(A.cmd, sizeof A.cmd, "%s/analog.cmd", dir);
@@ -554,8 +561,22 @@ int audience_run(const char *dir, const char *run, const volatile int *stop) {
         }
     }
     fprintf(stderr, "audience: t=%lld end\n", (long long)mono_ms());
+    /* A pick or a stop is followed straight away by the picture child: leave the radio on the picked channel, tuned
+     * and with our gain, instead of restoring the stock gains and parking it, only for the picture to tune again. */
+    const int swept = atomic_load(&A.leave_tuned) && rc == 0;
+    const int ps = atomic_load(&A.pick_want) - 1;
+    if (swept && ps >= 0 && ps < A.tiles && H.last_mhz != A.tile[ps].mhz) {
+        const int64_t wait = aud_hop_wait_ms(H.last_tune_ms, mono_ms(), AUD_MIN_HOP_MS);
+        if (wait > 0) usleep((useconds_t)wait * 1000);
+        H.last_tune_ms = mono_ms();
+        radio_gain(gain[ps]);
+        if (radio_tune(A.tile[ps].mhz) == 0) { H.last_mhz = A.tile[ps].mhz; H.last_gain = gain[ps]; }
+    }
     teardown(1);
-    radio_close();
+    if (swept) {
+        radio_close_tuned();
+        fprintf(stderr, "audience: t=%lld left tuned %d MHz\n", (long long)mono_ms(), H.last_mhz);
+    } else radio_close();
     fprintf(stderr, "audience: t=%lld ended\n", (long long)mono_ms());
     return rc;
 }
