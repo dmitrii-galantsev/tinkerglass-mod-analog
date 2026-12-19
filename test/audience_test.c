@@ -7,6 +7,8 @@
  * gives nothing ends it with SCAN_DEAF. */
 #define _GNU_SOURCE
 #define AUD_MIN_HOP_MS 20               /* the host's radio is a few ms away, not a hundred */
+static char g_settings[240];            /* the mod's settings file (TG_PATH_CONFIG/analog.conf), empty: none */
+#define AUD_SETTINGS g_settings
 #include "../view/audience.c"
 #include <assert.h>
 #include <ftw.h>
@@ -169,10 +171,16 @@ static void tile_set(void) {
     CHECK(n == 8 && t[0].band == 'F' && t[0].mhz == 5740);
 
     aud_conf_t c;
-    aud_conf_parse("mode=1\nband=R\nchannel=4\naudience_channels=Boscam A\naudience_dwell=Smooth\naudience_colour=0\n", &c);
+    aud_conf_reset(&c);
+    aud_conf_parse("mode=1\nband=R\nchannel=4\n", &c);          /* the state file: the remembered channel */
+    CHECK(c.src == AUD_SRC_DETECTED && !c.smooth && c.colour && c.rem_band == analog_band_index('R') && c.rem_ch0 == 4);
+    aud_conf_parse_settings("audience_channels=Boscam A\naudience_dwell=Smooth\naudience_colour=0\n", &c);
     CHECK(c.src == AUD_SRC_BOSCAM_A && c.smooth && !c.colour && c.rem_band == analog_band_index('R') && c.rem_ch0 == 4);
+    aud_conf_reset(&c);
     aud_conf_parse("band=R\nchannel=4\n", &c);          /* analog was never on: nothing remembered */
     CHECK(c.src == AUD_SRC_DETECTED && !c.smooth && c.colour && c.rem_band == -1);
+    aud_conf_parse_settings(NULL, &c);                  /* no settings file: defaults stay */
+    CHECK(c.src == AUD_SRC_DETECTED && !c.smooth && c.colour);
 }
 
 /* ---- scale ---- */
@@ -439,7 +447,7 @@ static void end_to_end(void) {
     assert(mkdir(g_run, 0755) == 0);
     char p[300];
     snprintf(p, sizeof p, "%s/analog.conf", g_dir);
-    put(p, "mode=1\nband=R\nchannel=4\naudience_channels=Raceband\n");   /* R5 is the channel that was on */
+    put(p, "mode=1\nband=R\nchannel=4\n");   /* R5 is the channel that was on */
     snprintf(p, sizeof p, "%s/audience.sock", g_run);
 
     /* R1 .. R8: 5658 5695 5732 5769 5806 5843 5880 5917; brightness in 1/100 (the decoder reads a flat picture below
@@ -541,7 +549,7 @@ static void end_to_end(void) {
     CHECK(!strcmp(b, "set-mode analog band R ch 7 freq 5880\n"));
     snprintf(p, sizeof p, "%s/analog.conf", g_dir);
     get(p, b, sizeof b);
-    CHECK(!strcmp(b, "mode=1\nband=R\nchannel=6\naudience_channels=Raceband\nfreq_mhz=5880\nlocked=1\n"));
+    CHECK(!strcmp(b, "mode=1\nband=R\nchannel=6\nfreq_mhz=5880\nlocked=1\n"));
     snprintf(p, sizeof p, "%s/%s", g_run, TG_AUDIENCE_STATUS);
     CHECK(access(p, F_OK) != 0);                                    /* no audience running */
     snprintf(p, sizeof p, "%s/%s", g_run, TG_CAST_SOCKET);
@@ -602,7 +610,7 @@ static void watchdog(void) {
     assert(mkdir(g_run, 0755) == 0);
     char p[300], st[300];
     snprintf(p, sizeof p, "%s/analog.conf", g_dir);
-    put(p, "mode=1\naudience_channels=Raceband\n");
+    put(p, "mode=1\n");
     snprintf(st, sizeof st, "%s/analog.status", g_dir);
     put(st, "state=audience\nlink=0\n");
     const struct timespec old[2] = { { 1000, 0 }, { 1000, 0 } };
@@ -633,6 +641,59 @@ static void watchdog(void) {
     rm_rf(g_dir);
 }
 
+/* The audience settings are the mod's config (TG_PATH_CONFIG/analog.conf), not the state file that holds the
+ * remembered channel: a state file with old audience_* keys does not change the tile set, the settings file does. */
+static void settings_files(void) {
+    snprintf(g_dir, sizeof g_dir, "/tmp/tg-aud-XXXXXX");
+    assert(mkdtemp(g_dir));
+    snprintf(g_run, sizeof g_run, "%s/run", g_dir);
+    assert(mkdir(g_run, 0755) == 0);
+    char p[300], cdir[200], logp[300];
+    snprintf(p, sizeof p, "%s/analog.conf", g_dir);
+    put(p, "mode=1\nband=B\nchannel=4\naudience_channels=Boscam A\n");
+    snprintf(cdir, sizeof cdir, "%s/config", g_dir);
+    assert(mkdir(cdir, 0755) == 0);
+    snprintf(g_settings, sizeof g_settings, "%s/analog.conf", cdir);
+    put(g_settings, "audience_channels=Boscam B\naudience_dwell=Smooth\naudience_colour=0\n");
+    snprintf(logp, sizeof logp, "%s/child.log", g_dir);
+
+    g_mute = 0;
+    memset((void *)g_bright, 0, sizeof g_bright);
+    fflush(stderr);
+    const int saved = dup(2);
+    assert(saved >= 0);
+    const int lf = open(logp, O_WRONLY | O_CREAT | O_TRUNC, 0600);
+    assert(lf >= 0);
+    assert(dup2(lf, 2) >= 0);
+    close(lf);
+    pthread_t th;
+    start_child(&th);
+    snprintf(p, sizeof p, "%s/audience.sock", g_run);
+    int ring;
+    const int s = connect_to(p, &ring);
+    struct stat st;
+    assert(fstat(ring, &st) == 0);
+    uint8_t *map = mmap(NULL, (size_t)st.st_size, PROT_READ, MAP_SHARED, ring, 0);
+    assert(map != MAP_FAILED);
+    CHECK(aud_hdr(map)->magic == AUD_MAGIC && aud_hdr(map)->tiles == 8);
+    CHECK(aud_slot(map, 0)->band == 'B' && aud_slot(map, 0)->mhz == 5733);
+    CHECK(aud_slot(map, 7)->band == 'B' && aud_slot(map, 7)->mhz == 5866);
+    CHECK(atomic_load(&aud_hdr(map)->selected) == 4);               /* B5, the remembered channel */
+    CHECK(send(s, "stop\n", 5, 0) == 5);
+    end_child(th);
+    CHECK(g_rc == 0);
+    munmap(map, (size_t)st.st_size);
+    close(ring);
+    close(s);
+    fflush(stderr);
+    dup2(saved, 2);
+    close(saved);
+    char b[2048];
+    CHECK(get(logp, b, sizeof b) > 0 && strstr(b, "audience: 8 tiles, smooth, luma,") != NULL);
+    g_settings[0] = 0;
+    rm_rf(g_dir);
+}
+
 int main(void) {
     tile_set();
     scale();
@@ -642,6 +703,7 @@ int main(void) {
     ring();
     end_to_end();
     watchdog();
+    settings_files();
     if (fails) { printf("%d checks failed\n", fails); return 1; }
     puts("ok");
     return 0;

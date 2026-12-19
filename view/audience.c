@@ -36,6 +36,8 @@
 #include "fm_cvbs_demod.h"
 #include "radio.h"
 #include "scan.h"
+#include "settings.h"
+#include "tg_contract.h"
 #include "video.h"
 #include "../files_lock.h"
 #include "../gen/tg_analog_contract.h"
@@ -51,6 +53,9 @@ _Static_assert(AUD_W == TG_AUDIENCE_WIDTH && AUD_H == TG_AUDIENCE_HEIGHT, "audti
 
 #ifndef AUD_MIN_HOP_MS                  /* the host test's pretended radio is a few ms away */
 #define AUD_MIN_HOP_MS TG_AUDIENCE_MIN_HOP_MS
+#endif
+#ifndef AUD_SETTINGS                    /* the host test points this at its own settings file */
+#define AUD_SETTINGS TG_PATH_CONFIG "/" SETTINGS_FILE
 #endif
 
 #define PRIO_WORK     36                /* view.c's decoder and scaler: under the radio's reader, over DJI's threads */
@@ -424,13 +429,18 @@ int audience_run(const char *dir, const char *run, const volatile int *stop) {
     snprintf(A.conf, sizeof A.conf, "%s/analog.conf", dir);
     snprintf(A.alive, sizeof A.alive, "%s/analog.status", dir);
     char path[300];
-    char *conf_text = slurp(A.conf);
+    char *conf_text = slurp(A.conf);                    /* the state file: mode and the remembered channel */
+    snprintf(path, sizeof path, "%s", AUD_SETTINGS);
+    char *set_text = slurp(path);                       /* the mod's settings: channels, dwell and colour */
     snprintf(path, sizeof path, "%s/scan-results.txt", dir);
     char *scan_text = slurp(path);
     aud_conf_t conf;
+    aud_conf_reset(&conf);
     aud_conf_parse(conf_text, &conf);
+    aud_conf_parse_settings(set_text, &conf);
     A.tiles = aud_tiles_build(conf.src, scan_text, conf.rem_band, conf.rem_ch0, A.tile);
     free(conf_text);
+    free(set_text);
     free(scan_text);
     if (A.tiles < 1) { fprintf(stderr, "audience: no channel to show\n"); return 1; }
     H = (typeof(H)){ .last_gain = RADIO_GAIN_NONE, .colour = conf.colour };

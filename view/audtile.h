@@ -162,7 +162,9 @@ static inline int aud_tiles_build(aud_source_t src, const char *scan_text, int r
     return nt;
 }
 
-/* analog.conf: audience_channels, audience_dwell, audience_colour and the remembered channel (as channels.c reads it) */
+/* Two files share the name analog.conf: the mod's settings in TG_PATH_CONFIG (audience_channels, audience_dwell,
+ * audience_colour; written by the console and `tg config analog`) and the state file in the mod's data directory
+ * (mode, band, channel, locked: the remembered channel, as channels.c reads it). */
 typedef struct { aud_source_t src; int smooth, colour, rem_band, rem_ch0; } aud_conf_t;
 
 static inline const char *aud_kv(const char *text, const char *key)
@@ -176,10 +178,15 @@ static inline const char *aud_kv(const char *text, const char *key)
     return NULL;
 }
 
-static inline void aud_conf_parse(const char *text, aud_conf_t *c)
+static inline void aud_conf_reset(aud_conf_t *c)
+{
+    *c = (aud_conf_t){ .src = AUD_SRC_DETECTED, .smooth = 0, .colour = 1, .rem_band = -1, .rem_ch0 = 0 };
+}
+
+/* the settings file: keys not there keep what c holds */
+static inline void aud_conf_parse_settings(const char *text, aud_conf_t *c)
 {
     char v[32];
-    *c = (aud_conf_t){ .src = AUD_SRC_DETECTED, .smooth = 0, .colour = 1, .rem_band = -1, .rem_ch0 = 0 };
     if (!text) return;
     const char *p;
 #define AUD_VALUE(key) ((p = aud_kv(text, key)) ? (snprintf(v, sizeof v, "%.*s", (int)strcspn(p, "\r\n"), p), v) : NULL)
@@ -187,6 +194,17 @@ static inline void aud_conf_parse(const char *text, aud_conf_t *c)
     if ((s = AUD_VALUE("audience_channels"))) c->src = aud_source_parse(s);
     if ((s = AUD_VALUE("audience_dwell"))) c->smooth = !strcmp(s, "Smooth");
     if ((s = AUD_VALUE("audience_colour"))) c->colour = s[0] == '1' ? 1 : s[0] == '0' ? 0 : 1;
+#undef AUD_VALUE
+}
+
+/* the state file: the remembered channel; call aud_conf_reset before */
+static inline void aud_conf_parse(const char *text, aud_conf_t *c)
+{
+    char v[32];
+    if (!text) return;
+    const char *p;
+#define AUD_VALUE(key) ((p = aud_kv(text, key)) ? (snprintf(v, sizeof v, "%.*s", (int)strcspn(p, "\r\n"), p), v) : NULL)
+    const char *s;
     const int on = (s = AUD_VALUE("mode")) && atoi(s) ? 1 : (s = AUD_VALUE("locked")) && atoi(s) ? 1 : 0;
     if (on && (s = AUD_VALUE("band")) && s[0]) c->rem_band = analog_band_index(s[0]);
     if (c->rem_band >= 0 && (s = AUD_VALUE("channel"))) c->rem_ch0 = atoi(s);
