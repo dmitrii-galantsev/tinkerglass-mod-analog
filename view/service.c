@@ -52,12 +52,15 @@ static int64_t mono_ms(void) {
 }
 
 static void say(const char *f, ...) {
+    char b[512];
     va_list a;
     va_start(a, f);
-    fprintf(stderr, "service: t=%lld ", (long long)mono_ms());
-    vfprintf(stderr, f, a);
-    fputc('\n', stderr);
+    int k = snprintf(b, sizeof b, "service: t=%lld ", (long long)mono_ms());
+    k += vsnprintf(b + k, sizeof b - (size_t)k, f, a);
     va_end(a);
+    if (k >= (int)sizeof b - 1) k = (int)sizeof b - 2;
+    b[k++] = '\n';
+    (void)!write(STDERR_FILENO, b, (size_t)k);       /* one write: a line another process prints cannot land inside it */
 }
 
 static int put(const char *path, const char *text) {

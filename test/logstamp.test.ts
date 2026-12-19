@@ -21,7 +21,7 @@ before(() => {
 });
 after(() => rmSync(BIN, { recursive: true, force: true }));
 
-test("every service.log line starts with [seconds.millis] of the monotonic clock, from any writer", () => {
+test("every service.log line is whole and stamped when it was made, from any writer", () => {
   const r = spawnSync(join(BIN, "logstamp_test"), { encoding: "utf8", timeout: 30_000 });
   assert.equal(r.status, 0, `the C test failed:\n${r.stdout ?? ""}${r.stderr ?? ""}`);
 });
@@ -30,4 +30,14 @@ test("the service's own process is the one that stamps (analog_view serve)", () 
   const view = readFileSync(join(DIR, "../view/view.c"), "utf8");
   assert.match(view, /"serve"\)\) \{\s*logstamp_start\(\);\s*const int r = service\(/);
   assert.match(view, /logstamp_stop\(\);/);
+});
+
+test("every mode's stdout is line-buffered, so the libraries' lines are not flushed in 4 KiB blocks", () => {
+  const view = readFileSync(join(DIR, "../view/view.c"), "utf8");
+  assert.match(view, /int main\(int argc, char \*\*argv\) \{\s*logstamp_lines\(\);/);
+});
+
+test("the file is opened for appending, and whole lines go out in one write", () => {
+  assert.match(readFileSync(join(DIR, "../entry.c"), "utf8"), /g_out, O_WRONLY \| O_CREAT \| O_TRUNC \| O_APPEND/);
+  for (const f of ["service.c", "load.c"]) assert.doesNotMatch(readFileSync(join(DIR, "../view", f), "utf8"), /fputc\('\\n', stderr\)/);
 });

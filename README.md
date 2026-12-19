@@ -320,7 +320,7 @@ In the mod's run folder (`run/analog/`):
 | File | Who writes | What |
 |---|---|---|
 | `status` | the preload's entry worker | Home's row, card, LIVE line and pill ([docs/mods.md](https://github.com/tinkerglass-org/tinkerglass/blob/main/docs/mods.md), Home): off (grey, the remembered channel), starting or searching (amber), a search done or the list open (blue), a picture (green: channel, standard, signal), no video (amber), the service gave up (red) |
-| `service.log` | service and its children | what they print, every line starting `[seconds.millis]` of the monotonic clock; emptied at 256 KiB; the console's Logs shows it as Analog |
+| `service.log` | service and its children | what they print, every line whole and starting `[seconds.millis]` of the monotonic clock, when it was printed; emptied at 256 KiB; the console's Logs shows it as Analog |
 | `audience.sock`, `audience.status` | audience | the Audience's tile ring (a memfd, up to 4 clients; `sel <slot>`, `pick <slot>`, `stop` as lines back) and its tile list, one line a tile, replaced once a round; absent while no audience runs (contract `audience`) |
 | `cast.sock` | picture, audience | Screen Cast's way to the picture ([view/cast.c](view/cast.c), contract `cast`): a viewer gets a shared-memory ring of NV12 frames, each one decoded field without the UI or HUD at 640x480 (4:3) or 640x360 (16:9), 30 a second, or every field at 60 when the viewer sends the byte 60 (10 with no signal), written only while a viewer is connected |
 
