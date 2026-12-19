@@ -7,6 +7,9 @@
  * gives nothing ends it with SCAN_DEAF. */
 #define _GNU_SOURCE
 #define AUD_MIN_HOP_MS 20               /* the host's radio is a few ms away, not a hundred */
+#include "../files_lock.h"
+static int spy_cmd_append(const char *path, const char *line);
+#define cmd_append spy_cmd_append       /* sees what the pick has set by the time its command goes out */
 static char g_settings[240];            /* the mod's settings file (TG_PATH_CONFIG/analog.conf), empty: none */
 #define AUD_SETTINGS g_settings
 static int g_idle_ms = 60000;           /* no client for this long ends the child: far off, but for the test of it */
@@ -17,6 +20,13 @@ static int g_idle_ms = 60000;           /* no client for this long ends the chil
 #include <math.h>
 #include <sys/wait.h>
 #include <time.h>
+
+static int g_flags_at_append = -1;      /* the last pick line's pick_want * 10 + leave_tuned, then */
+#undef cmd_append
+static int spy_cmd_append(const char *path, const char *line) {
+    if (!strncmp(line, "set-mode", 8)) g_flags_at_append = atomic_load(&A.pick_want) * 10 + atomic_load(&A.leave_tuned);
+    return cmd_append(path, line);
+}
 
 static int fails;
 #define CHECK(c) do { if (!(c)) { printf("FAIL %s:%d %s\n", __func__, __LINE__, #c); fails++; } } while (0)
@@ -321,6 +331,8 @@ static void controls(void) {
     control("pick 3");
     get(cmd, b, sizeof b);
     CHECK(!strcmp(b, "set-mode analog band R ch 4 freq 5769\n") && atomic_load(&A.end));
+    CHECK(g_flags_at_append == 41);     /* the service may end us the moment the line is out: the handoff is already asked for */
+    CHECK(atomic_load(&A.pick_want) == 4 && atomic_load(&A.leave_tuned));
     char conf[200];
     get(A.conf, conf, sizeof conf);
     CHECK(!strcmp(conf, "mode=1\nband=R\nchannel=3\naudience_dwell=Smooth\nfreq_mhz=5769\nlocked=1\n"));
@@ -331,6 +343,19 @@ static void controls(void) {
     CHECK(!strcmp(b, "audience stop\n") && atomic_load(&A.end));
     get(A.conf, conf, sizeof conf);
     CHECK(strstr(conf, "channel=3\n") && strstr(conf, "freq_mhz=5769\n"));
+
+    /* a command that cannot be written: no pick, and no handoff for a pick that did not happen */
+    {
+        char keep[sizeof A.cmd];
+        memcpy(keep, A.cmd, sizeof keep);
+        snprintf(A.cmd, sizeof A.cmd, "%s/no/such/dir/analog.cmd", dir);
+        atomic_store(&A.end, 0);
+        atomic_store(&A.pick_want, 0);
+        atomic_store(&A.leave_tuned, 0);
+        control("pick 1");
+        CHECK(!atomic_load(&A.end) && atomic_load(&A.pick_want) == 0 && !atomic_load(&A.leave_tuned));
+        memcpy(A.cmd, keep, sizeof keep);
+    }
 
     /* a conf that cannot be written does not keep the pick from going */
     unlink(cmd);

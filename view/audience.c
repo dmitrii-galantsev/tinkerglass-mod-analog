@@ -162,6 +162,10 @@ static void control(const char *line) {
         atomic_store(&A.sel_want, slot);
         break;
     case AUD_CTL_PICK: {
+        /* First what the picture child's warm start hangs on: the service takes the command up within 20 ms and may
+         * end us before the flash writes below are done. Not undone but on a command that was not written. */
+        atomic_store(&A.pick_want, slot + 1);
+        atomic_store(&A.leave_tuned, 1);
         /* the tile as the grid last showed it, for the picture child to put on the panel until it locks */
         if (A.pick[0]) {
             static uint8_t hand[AUD_TILE_BYTES], file[sizeof(aud_pick_t)];
@@ -175,10 +179,12 @@ static void control(const char *line) {
         if (cmd_append(A.cmd, cmd) == 0) {
             fprintf(stderr, "audience: t=%lld picked %c%d %d MHz\n", (long long)mono_ms(), A.tile[slot].band, A.tile[slot].ch, A.tile[slot].mhz);
             if (remember(&A.tile[slot]) != 0) fprintf(stderr, "audience: %c%d was not saved\n", A.tile[slot].band, A.tile[slot].ch);
-            atomic_store(&A.pick_want, slot + 1);
-            atomic_store(&A.leave_tuned, 1);
             atomic_store(&A.end, 1);
-        } else fprintf(stderr, "audience: pick: %s was not written\n", A.cmd);
+        } else {
+            atomic_store(&A.pick_want, 0);
+            atomic_store(&A.leave_tuned, 0);
+            fprintf(stderr, "audience: pick: %s was not written\n", A.cmd);
+        }
         break;
     }
     case AUD_CTL_STOP:
