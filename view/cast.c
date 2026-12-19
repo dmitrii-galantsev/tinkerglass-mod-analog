@@ -1,0 +1,270 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+/*
+ * cast.c: the clean analog picture for Screen Cast (contract "cast").
+ *
+ * One memfd holds a small header and a ring of NV12 slots. A Unix stream socket in run/analog
+ * hands the fd to a viewer with SCM_RIGHTS; the viewer mmaps it and reads the newest completed
+ * frame. The scaler thread copies the finished field into the next slot (downscaled to the
+ * output size) at most fps times a second, and only while a viewer is connected. Slots carry
+ * a seq (0 while being written); a viewer that sees its slot change discards it, so a slot
+ * overwritten mid-read never shows as a new picture.
+ */
+#define _GNU_SOURCE
+#include "cast.h"
+#include <errno.h>
+#include <fcntl.h>
+#include <pthread.h>
+#include <poll.h>
+#include <stdatomic.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <sys/mman.h>
+#include <sys/socket.h>
+#include <sys/stat.h>
+#include <sys/syscall.h>
+#include <sys/un.h>
+#include <time.h>
+#include <unistd.h>
+#include "../gen/tg_analog_contract.h"
+
+#ifndef MFD_CLOEXEC
+#define MFD_CLOEXEC 0x0001u
+#endif
+
+typedef struct {
+    uint32_t magic, version, slots, width, height, stride, slot_size, fps;
+    _Atomic uint32_t latest_seq;
+    uint32_t pad[6];
+} cast_hdr_t;
+
+typedef struct {
+    _Atomic uint32_t seq;       /* 0: being written; else the frame's global seq */
+    uint32_t pad;
+    uint64_t pts_us;
+} cast_slot_t;
+
+static struct {
+    int fd;
+    int listen_fd;
+    pthread_t thread;
+    int started;
+    _Atomic int stop;
+    _Atomic int clients;
+    uint8_t *map;
+    size_t map_size, slot_size, data_off, frame_bytes;
+    int width, height, src_w, src_h;
+    int xmap[TG_CAST_WIDTH];
+    int uvxmap[TG_CAST_WIDTH / 2];
+    int ymap[TG_CAST_MAX_HEIGHT];
+    int uvymap[TG_CAST_MAX_HEIGHT / 2];
+    uint32_t seq;
+    uint64_t next_us;
+} C;
+
+uint64_t cast_now_us(void) {
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (uint64_t)ts.tv_sec * 1000000u + (uint64_t)ts.tv_nsec / 1000u;
+}
+
+static size_t align_up(size_t n, size_t a) { return (n + a - 1) & ~(a - 1); }
+
+int cast_wanted(void) { return atomic_load_explicit(&C.clients, memory_order_relaxed) > 0; }
+
+static void client_close(int *fds, int *n, int at) {
+    close(fds[at]);
+    fds[at] = fds[--*n];
+    atomic_store_explicit(&C.clients, *n, memory_order_relaxed);
+}
+
+static void *cast_thread(void *unused) {
+    (void)unused;
+    int clients[TG_CAST_CLIENTS_MAX];
+    int n = 0;
+    while (!atomic_load_explicit(&C.stop, memory_order_relaxed)) {
+        struct pollfd pf[1 + TG_CAST_CLIENTS_MAX];
+        pf[0] = (struct pollfd){ .fd = C.listen_fd, .events = POLLIN };
+        for (int i = 0; i < n; i++) pf[1 + i] = (struct pollfd){ .fd = clients[i], .events = POLLIN };
+        if (poll(pf, (nfds_t)(1 + n), 200) <= 0) continue;
+        if (pf[0].revents & POLLIN) {
+            int fd = accept4(C.listen_fd, NULL, NULL, SOCK_CLOEXEC | SOCK_NONBLOCK);
+            if (fd >= 0) {
+                if (n >= TG_CAST_CLIENTS_MAX) {
+                    close(fd);
+                } else {
+                    char one = '1';
+                    struct iovec iov = { &one, 1 };
+                    union { char buf[CMSG_SPACE(sizeof(int))]; struct cmsghdr align; } cb;
+                    memset(&cb, 0, sizeof cb);
+                    struct msghdr m;
+                    memset(&m, 0, sizeof m);
+                    m.msg_iov = &iov;
+                    m.msg_iovlen = 1;
+                    m.msg_control = cb.buf;
+                    m.msg_controllen = sizeof cb.buf;
+                    struct cmsghdr *c = CMSG_FIRSTHDR(&m);
+                    c->cmsg_level = SOL_SOCKET;
+                    c->cmsg_type = SCM_RIGHTS;
+                    c->cmsg_len = CMSG_LEN(sizeof(int));
+                    memcpy(CMSG_DATA(c), &C.fd, sizeof(int));
+                    if (sendmsg(fd, &m, MSG_NOSIGNAL) == 1) {
+                        clients[n++] = fd;
+                        atomic_store_explicit(&C.clients, n, memory_order_relaxed);
+                    } else {
+                        close(fd);
+                    }
+                }
+            }
+        }
+        for (int i = 0; i < n; i++) {
+            if (!(pf[1 + i].revents & (POLLIN | POLLHUP | POLLERR | POLLNVAL))) continue;
+            char b[64];
+            ssize_t r = recv(clients[i], b, sizeof b, MSG_DONTWAIT);
+            int gone = r == 0 || (r < 0 && errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR) ||
+                       (pf[1 + i].revents & (POLLHUP | POLLERR | POLLNVAL));
+            if (!gone) continue;                    /* a viewer says nothing; ignore any bytes */
+            client_close(clients, &n, i);
+            break;                                  /* one close a round; poll reports the rest again */
+        }
+    }
+    for (int i = 0; i < n; i++) close(clients[i]);
+    atomic_store_explicit(&C.clients, 0, memory_order_relaxed);
+    return NULL;
+}
+
+static int build_maps(int cw, int ch, int sw, int sh) {
+    if (sw < 2 || sh < 2 || cw < 2 || ch < 2) return -1;
+    for (int x = 0; x < cw; x++) C.xmap[x] = (int)((long long)x * sw / cw);
+    for (int x = 0; x < cw / 2; x++) C.uvxmap[x] = (int)((long long)x * (sw / 2) / (cw / 2));
+    for (int y = 0; y < ch; y++) C.ymap[y] = (int)((long long)y * sh / ch);
+    for (int y = 0; y < ch / 2; y++) C.uvymap[y] = (int)((long long)y * (sh / 2) / (ch / 2));
+    return 0;
+}
+
+int cast_open(const char *socket_path, int wide, int src_w, int src_h) {
+    if (!socket_path || !*socket_path) return -1;
+    memset(&C, 0, sizeof C);
+    C.fd = -1;
+    C.listen_fd = -1;
+    C.width = TG_CAST_WIDTH;
+    C.height = wide ? TG_CAST_HEIGHT_169 : TG_CAST_HEIGHT_43;
+    C.src_w = src_w;
+    C.src_h = src_h;
+    if (build_maps(C.width, C.height, src_w, src_h) < 0) return -1;
+    C.frame_bytes = (size_t)C.width * (size_t)C.height * 3 / 2;
+    C.data_off = align_up(sizeof(cast_slot_t), 64);
+    C.slot_size = align_up(C.data_off + C.frame_bytes, 64);
+    C.map_size = align_up(sizeof(cast_hdr_t), 64) + C.slot_size * TG_CAST_SLOTS;
+
+    C.fd = (int)syscall(SYS_memfd_create, "tg-analog-cast", MFD_CLOEXEC);
+    if (C.fd < 0) {
+        fprintf(stderr, "cast: memfd: %s\n", strerror(errno));
+        return -1;
+    }
+    if (ftruncate(C.fd, (off_t)C.map_size) < 0) {
+        fprintf(stderr, "cast: memfd size: %s\n", strerror(errno));
+        close(C.fd);
+        C.fd = -1;
+        return -1;
+    }
+    C.map = mmap(NULL, C.map_size, PROT_READ | PROT_WRITE, MAP_SHARED, C.fd, 0);
+    if (C.map == MAP_FAILED) {
+        fprintf(stderr, "cast: mmap: %s\n", strerror(errno));
+        close(C.fd);
+        C.fd = -1;
+        C.map = NULL;
+        return -1;
+    }
+    cast_hdr_t *h = (cast_hdr_t *)C.map;
+    h->magic = TG_CAST_MAGIC;
+    h->version = TG_CAST_VERSION;
+    h->slots = TG_CAST_SLOTS;
+    h->width = (uint32_t)C.width;
+    h->height = (uint32_t)C.height;
+    h->stride = (uint32_t)C.width;
+    h->slot_size = (uint32_t)C.slot_size;
+    h->fps = TG_CAST_FPS;
+    atomic_init(&h->latest_seq, 0);
+    for (unsigned i = 0; i < TG_CAST_SLOTS; i++)
+        atomic_init(&((cast_slot_t *)(C.map + align_up(sizeof(cast_hdr_t), 64) + i * C.slot_size))->seq, 0);
+
+    C.listen_fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC | SOCK_NONBLOCK, 0);
+    if (C.listen_fd < 0) goto fail;
+    struct sockaddr_un addr;
+    memset(&addr, 0, sizeof addr);
+    addr.sun_family = AF_UNIX;
+    if (strlen(socket_path) >= sizeof addr.sun_path) goto fail;
+    snprintf(addr.sun_path, sizeof addr.sun_path, "%s", socket_path);
+    unlink(socket_path);
+    if (bind(C.listen_fd, (struct sockaddr *)&addr, sizeof addr) < 0) {
+        fprintf(stderr, "cast: %s: %s\n", socket_path, strerror(errno));
+        goto fail;
+    }
+    if (listen(C.listen_fd, TG_CAST_CLIENTS_MAX) < 0) goto fail;
+    atomic_store(&C.stop, 0);
+    atomic_store(&C.clients, 0);
+    C.next_us = 0;
+    C.seq = 0;
+    if (pthread_create(&C.thread, NULL, cast_thread, NULL) != 0) goto fail;
+    C.started = 1;
+    return 0;
+
+fail:
+    if (C.listen_fd >= 0) close(C.listen_fd);
+    munmap(C.map, C.map_size);
+    close(C.fd);
+    C.listen_fd = C.fd = -1;
+    C.map = NULL;
+    return -1;
+}
+
+void cast_close(void) {
+    if (!C.started) return;
+    atomic_store(&C.stop, 1);
+    pthread_join(C.thread, NULL);
+    C.started = 0;
+    if (C.listen_fd >= 0) close(C.listen_fd);
+    if (C.map) munmap(C.map, C.map_size);
+    if (C.fd >= 0) close(C.fd);
+    C.listen_fd = C.fd = -1;
+    C.map = NULL;
+}
+
+static void downsample(const screen_buf_t *b, uint8_t *dst) {
+    const int cw = C.width, ch = C.height, stride = b->stride;
+    uint8_t *y = dst;
+    for (int row = 0; row < ch; row++) {
+        const uint8_t *s = b->y + (size_t)C.ymap[row] * stride;
+        for (int x = 0; x < cw; x++) y[x] = s[C.xmap[x]];
+        y += cw;
+    }
+    for (int row = 0; row < ch / 2; row++) {
+        const uint8_t *s = b->uv + (size_t)C.uvymap[row] * stride;
+        for (int x = 0; x < cw / 2; x++) {
+            const int sx = C.uvxmap[x] * 2;
+            y[2 * x] = s[sx];
+            y[2 * x + 1] = s[sx + 1];
+        }
+        y += cw;
+    }
+}
+
+void cast_publish(const screen_buf_t *b, int src_w, int src_h, uint64_t pts_us, int live) {
+    if (!C.started || !b || !cast_wanted()) return;
+    if (src_w != C.src_w || src_h != C.src_h) return;
+    const uint64_t now = cast_now_us();
+    const uint64_t period = 1000000u / (uint64_t)(live ? TG_CAST_FPS : TG_CAST_IDLE_FPS);
+    if (now < C.next_us) return;
+    C.next_us = now + period;
+    const uint32_t seq = ++C.seq;
+    const size_t base = align_up(sizeof(cast_hdr_t), 64);
+    const size_t off = base + (size_t)((seq - 1) % TG_CAST_SLOTS) * C.slot_size;
+    cast_slot_t *s = (cast_slot_t *)(C.map + off);
+    atomic_store_explicit(&s->seq, 0, memory_order_release);
+    s->pts_us = pts_us;
+    downsample(b, C.map + off + C.data_off);
+    atomic_store_explicit(&s->seq, seq, memory_order_release);
+    cast_hdr_t *h = (cast_hdr_t *)C.map;
+    atomic_store_explicit(&h->latest_seq, seq, memory_order_release);
+}

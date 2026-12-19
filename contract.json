@@ -38,6 +38,20 @@
     "fixed": "dji,no-change-rate",
     "most_ppm": 100
   },
+  "cast": {
+    "$comment": "The clean analog picture for Screen Cast (view/cast.c, cast.h): a Unix stream socket (socket) beside the status file in the run directory. A viewer gets the frame ring as one memfd (SCM_RIGHTS): a header (magic 0x54474331, version, slots, width, height, stride, slot_size, fps, latest_seq), then slots of padded NV12 frames (Y width x height, then interleaved UV) at a 64-byte aligned offset (data_off 16). Each slot begins with its seq (0 while written) and pts_us. Frames are downsized from the displayed picture (width x height_43 or width x height_169) at most fps a second while a viewer is connected, idle_fps with no signal, clients_max viewers; never UI or HUD.",
+    "socket": "cast.sock",
+    "magic": 1413956401,
+    "version": 1,
+    "width": 640,
+    "height_43": 480,
+    "height_169": 360,
+    "max_height": 480,
+    "slots": 3,
+    "fps": 30,
+    "idle_fps": 1,
+    "clients_max": 4
+  },
   "iqcap": {
     "$comment": "A short copy of the receive stream on request (view/iqcap.c, README.md \"IQ capture\"). dir: RAM (tmpfs) for requests, status and RAM captures, made by the viewer. sd_mount: where the goggles mount the card; sd_dir: captures copied there (dest=sd), names iq-<id>.*. A request older than stale_ms is refused. Bytes: at most max_bytes, and mem_margin_bytes must stay available; the card must keep sd_margin_bytes free.",
     "dir": "/mnt/tg-analog-iq",

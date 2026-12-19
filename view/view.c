@@ -40,6 +40,7 @@
 #include "later.h"
 #include "pace.h"
 #include "picture.h"
+#include "cast.h"
 #include "radio.h"
 #include "scan.h"
 #include "screen.h"
@@ -189,6 +190,7 @@ static void clock_keep(void) {
  * a field reaches the panel never changes with what is in it. Whole fields only before that and after it gave up. */
 static int g_learn;
 static int g_width = PIC_W, g_height = PIC_H;      /* the picture's, set before the HUD starts */
+static int g_video = 1;                 /* status()'s verdict; atomic */
 
 static const char *shape_name(int shape) {
     return shape == PIC_SHAPE_169 ? "16:9" : shape == PIC_SHAPE_2X ? "Native 2x" : "4:3";
@@ -283,6 +285,7 @@ static void *scaler(void *arg) {
             if (ok) { g_out.shown++; g_out.lat_sum += lat; if (lat > g_out.lat_max) g_out.lat_max = lat; }
             g_out.scale_us += busy;
         } else if (b) screen_put_back(b);
+        if (b && state == SHOW) cast_publish(b, g_width, g_height, now_us(), __atomic_load_n(&g_video, __ATOMIC_RELAXED));
         pthread_mutex_lock(&P.mu);
         /* a field we gave up on (no buffer) may still be growing: it is ours until it ends */
         while (P.state[i] == GROWING && !P.quit) pthread_cond_wait(&P.cv, &P.mu);
@@ -754,8 +757,6 @@ static int still_wanted(void) {
     return !g_exit;
 }
 
-static int g_video = 1;                 /* status()'s verdict; atomic */
-
 /* For the HUD's thread, every 200 ms: the lines on time of the last second. Not the fields status() calls clear: a
  * transmitter that deviates far measures as noise with a clean picture */
 static void hud_sample(hud_in_t *in) {
@@ -951,6 +952,11 @@ int main(int argc, char **argv) {
     D.no_weak = !set.weak_picture;
     fm_cvbs_grade_set(set.saturation, set.contrast, set.brightness, set.gamma, set.film);
     if (screen_open(g_width, g_height, still_wanted) < 0) goto out;
+    if (g_status) {
+        char cast_path[300];
+        beside_status(cast_path, sizeof cast_path, TG_CAST_SOCKET);
+        (void)cast_open(cast_path, set.shape == PIC_SHAPE_169, g_width, g_height);
+    }
     show_black();
     int h, v;
     if (g_status) beside_status(g_clock, sizeof g_clock, "radio-clock");
@@ -1061,6 +1067,7 @@ out:
     hud_stop();
     later_stop();
     trim_close();
+    cast_close();
     screen_close();
     radio_close();
     fflush(NULL);
