@@ -282,6 +282,7 @@ static void controls(void) {
     snprintf(cmd, sizeof cmd, "%s/analog.cmd", dir);
     memset(&A, 0, sizeof A);
     snprintf(A.cmd, sizeof A.cmd, "%s", cmd);
+    snprintf(A.conf, sizeof A.conf, "%s/analog.conf", dir);
     aud_tile_t t[AUD_TILES_MAX];
     A.tiles = aud_tiles_build(AUD_SRC_RACEBAND, "", -1, 0, t);
     memcpy(A.tile, t, sizeof t);
@@ -294,14 +295,40 @@ static void controls(void) {
     CHECK(atomic_load(&aud_hdr(map)->selected) == 3);
     control("nonsense");
     CHECK(access(cmd, F_OK) != 0 && !atomic_load(&A.end));
+    put(A.conf, "mode=1\nband=B\nchannel=1\naudience_dwell=Smooth\nfreq_mhz=5752\n");
     control("pick 3");
     get(cmd, b, sizeof b);
     CHECK(!strcmp(b, "set-mode analog band R ch 4 freq 5769\n") && atomic_load(&A.end));
+    char conf[200];
+    get(A.conf, conf, sizeof conf);
+    CHECK(!strcmp(conf, "mode=1\nband=R\nchannel=3\naudience_dwell=Smooth\nfreq_mhz=5769\nlocked=1\n"));
     unlink(cmd);
     atomic_store(&A.end, 0);
     control("stop");
     get(cmd, b, sizeof b);
     CHECK(!strcmp(b, "audience stop\n") && atomic_load(&A.end));
+    get(A.conf, conf, sizeof conf);
+    CHECK(strstr(conf, "channel=3\n") && strstr(conf, "freq_mhz=5769\n"));
+
+    /* a conf that cannot be written does not keep the pick from going */
+    unlink(cmd);
+    atomic_store(&A.end, 0);
+    unlink(A.conf);
+    mkdir(A.conf, 0755);
+    control("pick 0");
+    get(cmd, b, sizeof b);
+    CHECK(!strcmp(b, "set-mode analog band R ch 1 freq 5658\n") && atomic_load(&A.end));
+    rmdir(A.conf);
+
+    /* conf text: keys in place, new ones appended, other lines and duplicates as they were */
+    {
+        const char *const kv[][2] = { { "mode", "1" }, { "band", "R" }, { "locked", "1" } };
+        char o[128];
+        CHECK(aud_conf_set(NULL, kv, 3, o, sizeof o) == 23 && !strcmp(o, "mode=1\nband=R\nlocked=1\n"));
+        CHECK(aud_conf_set("a=1\nmode=0\nband=A\nmode=0\n", kv, 3, o, sizeof o) > 0 && !strcmp(o, "a=1\nmode=1\nband=R\nmode=0\nlocked=1\n"));
+        CHECK(aud_conf_set("modest=1\n", kv, 3, o, sizeof o) > 0 && !strcmp(o, "modest=1\nmode=1\nband=R\nlocked=1\n"));
+        CHECK(aud_conf_set("a=1\n", kv, 3, o, 10) == -1);   /* too small: refused, not cut */
+    }
     rm_rf(dir);
 }
 
@@ -505,13 +532,16 @@ static void end_to_end(void) {
     CHECK(rows[2].age_ms > 0);
 
     /* pick: the line is appended and the child ends with 0 */
-    CHECK(send(s, "pick 4\n", 7, 0) == 7);
+    CHECK(send(s, "pick 6\n", 7, 0) == 7);
     end_child(th);
     CHECK(g_rc == 0);
     char b[256];
     snprintf(p, sizeof p, "%s/analog.cmd", g_dir);
     get(p, b, sizeof b);
-    CHECK(!strcmp(b, "set-mode analog band R ch 5 freq 5806\n"));
+    CHECK(!strcmp(b, "set-mode analog band R ch 7 freq 5880\n"));
+    snprintf(p, sizeof p, "%s/analog.conf", g_dir);
+    get(p, b, sizeof b);
+    CHECK(!strcmp(b, "mode=1\nband=R\nchannel=6\naudience_channels=Raceband\nfreq_mhz=5880\nlocked=1\n"));
     snprintf(p, sizeof p, "%s/%s", g_run, TG_AUDIENCE_STATUS);
     CHECK(access(p, F_OK) != 0);                                    /* no audience running */
     snprintf(p, sizeof p, "%s/%s", g_run, TG_CAST_SOCKET);

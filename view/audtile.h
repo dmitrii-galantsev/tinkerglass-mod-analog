@@ -194,6 +194,37 @@ static inline void aud_conf_parse(const char *text, aud_conf_t *c)
 #undef AUD_VALUE
 }
 
+/* cur (analog.conf's text, or NULL when there is none) with each key set to its value in place, new keys appended,
+ * every other line as it was: what channels.c's conf_write does. The length, or -1 when out is too small. */
+static inline int aud_conf_set(const char *cur, const char *const kv[][2], int nkv, char *out, size_t cap)
+{
+    size_t o = 0;
+    int done[8] = { 0 };
+    if (nkv > 8) return -1;
+    for (const char *p = cur; p && *p;) {
+        const char *eol = strchr(p, '\n');
+        const size_t len = eol ? (size_t)(eol - p) : strlen(p);
+        int set = -1;
+        for (int i = 0; i < nkv && set < 0; i++) {
+            const size_t kl = strlen(kv[i][0]);
+            if (!done[i] && len > kl && !memcmp(p, kv[i][0], kl) && p[kl] == '=') set = i;
+        }
+        const int k = set >= 0 ? snprintf(out + o, cap - o, "%s=%s\n", kv[set][0], kv[set][1])
+                               : snprintf(out + o, cap - o, "%.*s\n", (int)len, p);
+        if (k < 0 || (size_t)k >= cap - o) return -1;
+        if (set >= 0) done[set] = 1;
+        o += (size_t)k;
+        p = eol ? eol + 1 : NULL;
+    }
+    for (int i = 0; i < nkv; i++) {
+        if (done[i]) continue;
+        const int k = snprintf(out + o, cap - o, "%s=%s\n", kv[i][0], kv[i][1]);
+        if (k < 0 || (size_t)k >= cap - o) return -1;
+        o += (size_t)k;
+    }
+    return (int)o;
+}
+
 /* ---- hopping ---- */
 
 static inline int aud_next(int slot, int tiles) { return tiles > 0 ? (slot + 1) % tiles : 0; }

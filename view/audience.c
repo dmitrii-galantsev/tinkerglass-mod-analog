@@ -67,7 +67,7 @@ static struct {
     int tiles;
     uint8_t *map;
     int fd, listen_fd;
-    char sock[300], status[300], cmd[300];
+    char sock[300], status[300], cmd[300], conf[300];
     pthread_t th;
     _Atomic int quit;                   /* the service thread ends */
     _Atomic int end;                    /* a pick or a stop: the hop loop ends */
@@ -117,6 +117,28 @@ static int send_ring(int fd) {
     return sendmsg(fd, &m, MSG_NOSIGNAL) == 1 ? 0 : -1;
 }
 
+/* What channels.c's tune_channel writes next to its command: the channel that a reopen and a reboot come back to.
+ * The picture's service reads it only when the audience stops, so it is written after the command, as there. */
+static int remember(const aud_tile_t *t) {
+    static char cur[16384], out[16384 + 256];
+    char band[2] = { t->band, 0 }, ch[16], mhz[16];
+    snprintf(ch, sizeof ch, "%d", t->ch - 1);               /* 0-based in the file, 1-based on the wire */
+    snprintf(mhz, sizeof mhz, "%d", t->mhz);
+    const char *const kv[][2] = { { "mode", "1" }, { "band", band }, { "channel", ch }, { "freq_mhz", mhz }, { "locked", "1" } };
+    const int lock = files_lock(A.conf);
+    if (lock < 0) return -1;
+    int rc = -1;
+    FILE *f = fopen(A.conf, "r");
+    size_t n = f ? fread(cur, 1, sizeof cur, f) : 0;
+    const int readable = f ? !ferror(f) && n < sizeof cur - 1 : files_missing(A.conf);
+    if (f) fclose(f);
+    cur[n] = 0;
+    const int len = readable ? aud_conf_set(cur, kv, 5, out, sizeof out) : -1;   /* an unreadable conf stays as it is */
+    if (len >= 0 && files_replace(A.conf, out, (size_t)len) == 0) rc = 0;
+    close(lock);
+    return rc;
+}
+
 static void control(const char *line) {
     int slot = 0;
     char cmd[128];
@@ -128,6 +150,7 @@ static void control(const char *line) {
         aud_pick_line(&A.tile[slot], cmd, sizeof cmd);
         if (cmd_append(A.cmd, cmd) == 0) {
             fprintf(stderr, "audience: picked %c%d %d MHz\n", A.tile[slot].band, A.tile[slot].ch, A.tile[slot].mhz);
+            if (remember(&A.tile[slot]) != 0) fprintf(stderr, "audience: %c%d was not saved\n", A.tile[slot].band, A.tile[slot].ch);
             atomic_store(&A.end, 1);
         } else fprintf(stderr, "audience: pick: %s was not written\n", A.cmd);
         break;
@@ -389,9 +412,9 @@ int audience_run(const char *dir, const char *run, const volatile int *stop) {
     snprintf(A.sock, sizeof A.sock, "%s/%s", run, TG_AUDIENCE_SOCKET);
     snprintf(A.status, sizeof A.status, "%s/%s", run, TG_AUDIENCE_STATUS);
     snprintf(A.cmd, sizeof A.cmd, "%s/analog.cmd", dir);
+    snprintf(A.conf, sizeof A.conf, "%s/analog.conf", dir);
     char path[300];
-    snprintf(path, sizeof path, "%s/analog.conf", dir);
-    char *conf_text = slurp(path);
+    char *conf_text = slurp(A.conf);
     snprintf(path, sizeof path, "%s/scan-results.txt", dir);
     char *scan_text = slurp(path);
     aud_conf_t conf;

@@ -28,7 +28,8 @@ nothing. For upstream validation without these controls, see
 
 **More > tinkerglass > Mods > Analog FPV > Audience** shows several channels at once as a grid of small pictures, to see
 who else is flying and on which channel. OK on a tile watches it: the full picture on that channel, as from the channel
-list. Back closes the grid and returns to the channel you were on. The grid is also sent to Screen Cast.
+list, and it becomes the channel Analog remembers. Back closes the grid and returns to the channel you were on. The grid
+is also sent to Screen Cast.
 
 - The radio receives one channel at a time. The Audience hops over at most 8 channels, stopping a moment on each, so
   a tile is a snapshot, refreshed once a round, not live video; more tiles make a longer round. A tile whose
@@ -272,7 +273,7 @@ In the mod's data folder (`analog_dir` in [contract/device.json](https://github.
 | File | Who writes | What |
 |---|---|---|
 | `analog.cmd` | UI, channel list | appended commands: `set-mode analog band R ch 5 freq 5806`, `set-mode digital`, `search [live] all\|common [id]`, `audience start`, `audience stop` (ignored unless `mode=1` and no `flying`) |
-| `analog.conf` | UI, channel list, service | `key=value`, atomic: `mode`, the remembered channel, `scan_bands` (1: a first search only of the common bands) |
+| `analog.conf` | UI, channel list, audience (on a pick), service | `key=value`, atomic: `mode`, the remembered channel, `scan_bands` (1: a first search only of the common bands) |
 | `analog.status` | service, picture | `state`, `link`, `video`, `noise`, `sync`, `lines` (% of lines whose sync came on time; from 50 there is a `link`, and after two seconds `video`, also where the transmitter measures as noisy), `signal_db`, `channel`, `freq_mhz`, `standard` |
 | `scan-results.txt` | search | `band ch freq nf level est_dbm hit` |
 | `radio-clock` | picture | how far the radio's clock is off the goggles', in ppm |
