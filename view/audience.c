@@ -74,11 +74,13 @@ _Static_assert(AUD_W == TG_AUDIENCE_WIDTH && AUD_H == TG_AUDIENCE_HEIGHT, "audti
 /* L1C takes a tune on a ~169 ms step: a visit whose work after the settle passes ~135 ms waits a whole further step
  * (hop120: ~300 ms). The dwell stays inside; a visit past this is counted in the log. */
 #define SLOW_VISIT_MS 250
+#define AUD_LIVE_TILES 4               /* tiles Live fills at most */
 #define CHUNK_FRAMES  4                 /* frames a stream request: radio_stop waits out two requests, so keep them short */
 
 static struct {
-    aud_tile_t tile[AUD_TILES_MAX];
-    int tiles;
+    aud_tile_t tile[AUD_TILES_MAX];     /* each tile's channel; in Live the hop loop moves them, the ring's heads say it */
+    _Atomic int tiles;                  /* in use: Live changes it as channels come and go */
+    aud_tile_t picked;                  /* written before pick_want */
     uint8_t *map;
     int fd, listen_fd, wake[2];         /* teardown wakes the service thread out of its poll */
     char sock[300], status[300], cmd[300], conf[300], alive[300], pick[300];
@@ -160,12 +162,19 @@ static int remember(const aud_tile_t *t) {
 static void control(const char *line) {
     int slot = 0;
     char cmd[128];
-    switch (aud_ctl_parse(line, A.tiles, &slot)) {
+    switch (aud_ctl_parse(line, atomic_load(&A.tiles), &slot)) {
     case AUD_CTL_SEL:
         atomic_store_explicit(&aud_hdr(A.map)->selected, (uint32_t)slot, memory_order_relaxed);
         atomic_store(&A.sel_want, slot);
         break;
     case AUD_CTL_PICK: {
+        aud_tile_t pt = A.tile[slot];
+        {   /* in Live a tile changes channel: the one its head names is the one the grid showed */
+            aud_slot_t h;
+            for (int k = 0; k < 3; k++)
+                if (aud_ring_read(A.map, slot, &h, NULL) == 0) { pt = (aud_tile_t){ (char)h.band, h.ch, h.mhz, 0 }; break; }
+        }
+        A.picked = pt;
         /* First what the picture child's warm start hangs on: the service takes the command up within 20 ms and may
          * end us before the flash writes below are done. Not undone but on a command that was not written. */
         atomic_store(&A.pick_want, slot + 1);
@@ -175,14 +184,14 @@ static void control(const char *line) {
             static uint8_t hand[AUD_TILE_BYTES], file[sizeof(aud_pick_t)];
             aud_slot_t m;
             if (aud_ring_read(A.map, slot, &m, hand) == 0 && m.state != AUD_NONE) {
-                aud_pick_format(file, A.tile[slot].mhz, A.tile[slot].band, A.tile[slot].ch, hand);
+                aud_pick_format(file, pt.mhz, pt.band, pt.ch, hand);
                 if (files_replace(A.pick, (const char *)file, sizeof file) != 0) fprintf(stderr, "audience: the tile was not saved for the picture\n");
             }
         } else fprintf(stderr, "audience: the tile was not saved for the picture\n");
-        aud_pick_line(&A.tile[slot], cmd, sizeof cmd);
+        aud_pick_line(&pt, cmd, sizeof cmd);
         if (cmd_append(A.cmd, cmd) == 0) {
-            fprintf(stderr, "audience: t=%lld picked %c%d %d MHz\n", (long long)mono_ms(), A.tile[slot].band, A.tile[slot].ch, A.tile[slot].mhz);
-            if (remember(&A.tile[slot]) != 0) fprintf(stderr, "audience: %c%d was not saved\n", A.tile[slot].band, A.tile[slot].ch);
+            fprintf(stderr, "audience: t=%lld picked %c%d %d MHz\n", (long long)mono_ms(), pt.band, pt.ch, pt.mhz);
+            if (remember(&pt) != 0) fprintf(stderr, "audience: %c%d was not saved\n", pt.band, pt.ch);
             atomic_store(&A.end, 1);
         } else {
             atomic_store(&A.pick_want, 0);
@@ -211,14 +220,15 @@ static void mosaic(void) {
     uint8_t *fy = &M.y[0][0], *fcb = &M.c[0][0][0], *fcr = &M.c[1][0][0];
     uint64_t pts = 0;
     aud_mosaic_clear(fy, fcb, fcr);
-    for (int i = 0; i < A.tiles; i++) {
+    const int tiles = atomic_load(&A.tiles);
+    for (int i = 0; i < tiles; i++) {
         aud_slot_t m;
         if (aud_ring_read(A.map, i, &m, px) != 0 && aud_ring_read(A.map, i, &m, px) != 0) continue;
-        aud_mosaic_place(fy, fcb, fcr, A.tiles, i, px);
+        aud_mosaic_place(fy, fcb, fcr, tiles, i, px);
         if (m.pts_us > pts) pts = m.pts_us;
     }
     const uint32_t sel = atomic_load_explicit(&aud_hdr(A.map)->selected, memory_order_relaxed);
-    if (sel < (uint32_t)A.tiles) aud_mosaic_frame(fy, fcb, fcr, A.tiles, (int)sel);
+    if (sel < (uint32_t)tiles) aud_mosaic_frame(fy, fcb, fcr, tiles, (int)sel);
     M.h = AUD_FIELD_H;
     M.lower = 0;
     cast_publish(&M, pts ? pts : cast_now_us(), 1);
@@ -228,7 +238,8 @@ static void write_status(void) {
     aud_row_t rows[AUD_TILES_MAX];
     char text[1024];
     const uint64_t now = cast_now_us();
-    for (int i = 0; i < A.tiles; i++) {
+    const int tiles = atomic_load(&A.tiles);
+    for (int i = 0; i < tiles; i++) {
         aud_slot_t m;
         int ok = 0;
         for (int k = 0; k < 3 && !ok; k++) ok = aud_ring_read(A.map, i, &m, NULL) == 0;
@@ -241,7 +252,7 @@ static void write_status(void) {
                                m.state != AUD_NONE && m.pts_us && now > m.pts_us ? (int)((now - m.pts_us) / 1000) : 0 };
     }
     const aud_hdr_t *h = aud_hdr(A.map);
-    const int n = aud_status_format(text, sizeof text, A.tiles, atomic_load_explicit(&h->cycle, memory_order_relaxed),
+    const int n = aud_status_format(text, sizeof text, tiles, atomic_load_explicit(&h->cycle, memory_order_relaxed),
                                     (int)atomic_load_explicit(&h->selected, memory_order_relaxed), atomic_load(&A.round_hop_ms), rows);
     if (n > 0) files_replace(A.status, text, (size_t)n);
 }
@@ -326,7 +337,8 @@ static fm_cvbs_demod_t D;
 static uint8_t g_px[AUD_TILE_BYTES];    /* the visit's tile: its clear fields blended into what the channel showed */
 static uint8_t g_field[AUD_TILE_BYTES]; /* one clear field, scaled */
 typedef struct { aud_blend_t bl; int std; } tile_pic_t;
-static tile_pic_t g_pic[AUD_TILES_MAX];  /* each tile's blend; bss, not stack: 230 KB each */
+static tile_pic_t g_pic[AUD_TILES_MAX + 1];  /* each tile's blend, and Live's for a sweep visit; 230 KB each */
+static int8_t G_gain[1000];              /* by MHz - 5000: the gain each channel was last looked at with */
 
 static struct { int last_mhz, last_gain, colour; int64_t last_tune_ms; } H = { .last_gain = RADIO_GAIN_NONE };
 
@@ -454,6 +466,257 @@ static visit_t visit(const aud_tile_t *t, tile_pic_t *b, int gain, int want, uin
     return v;
 }
 
+/* A fixed set of channels (Detected, or a band): every tile is visited in turn, an empty one less often */
+static int fixed_loop(int want, uint32_t dwell, const volatile int *stop) {
+    int gain[AUD_TILES_MAX], have[AUD_TILES_MAX] = { 0 }, slot = 0, rc = 0, empty = 0;
+    for (int i = 0; i < A.tiles; i++) {
+        gain[i] = clamp_gain(A.tile[i].level > 0 ? aud_gain_for(A.tile[i].level) : AUD_SCAN_GAIN);
+        G_gain[A.tile[i].mhz - 5000] = (int8_t)gain[i];
+    }
+    /* A tile that misses backs off to every 2nd, then 4th sweep; a tile with a picture is looked at every sweep. */
+    int streak[AUD_TILES_MAX] = { 0 };
+    unsigned due[AUD_TILES_MAX] = { 0 }, sweep = 0;
+    aud_slot_t head[AUD_TILES_MAX];             /* each tile's head as the writer last wrote it */
+    for (int i = 0; i < A.tiles; i++) memcpy(&head[i], aud_slot(A.map, i), sizeof head[i]);
+
+    struct { unsigned hops, fields, misses, restarts, slow; uint64_t hop_sum, visit_sum, tune_sum; unsigned hop_max; } S = { 0 };
+    int64_t log_at = mono_ms();
+    int round_hops = 0, round_sum = 0, visited = 0;     /* visited: this sweep had a tile due (cycle counts those) */
+    while (!*stop && !atomic_load(&A.end)) {
+        if (due[slot] > sweep) {                    /* skipped this sweep: no time passes here */
+            if (++slot == A.tiles) {
+                slot = 0;
+                sweep++;
+                if (visited) {
+                    if (round_hops) atomic_store(&A.round_hop_ms, round_sum / round_hops);
+                    round_hops = round_sum = 0;
+                    atomic_fetch_add_explicit(&aud_hdr(A.map)->cycle, 1, memory_order_release);
+                    visited = 0;
+                }
+            }
+            continue;
+        }
+        const visit_t v = visit(&A.tile[slot], &g_pic[slot], gain[slot], want, dwell, stop);
+        if (*stop || atomic_load(&A.end)) break;
+        atomic_fetch_add_explicit(&A.visits, 1, memory_order_relaxed);
+        S.hops++;
+        S.visit_sum += (uint64_t)v.visit_ms;
+        S.restarts += v.restarts;
+        if (v.visit_ms > SLOW_VISIT_MS) S.slow++;
+        if (!v.failed) {
+            S.hop_sum += (uint64_t)v.hop_ms;
+            S.tune_sum += (uint64_t)v.tune_ms;
+            if ((unsigned)v.hop_ms > S.hop_max) S.hop_max = (unsigned)v.hop_ms;
+            round_hops++;
+            round_sum += v.hop_ms;
+        }
+        /* a radio that gave nothing for a whole round needs a new load, as for a search that measures nothing */
+        empty = v.failed || !v.frames ? empty + 1 : 0;
+        if (empty >= (A.tiles > 2 ? A.tiles : 2)) {
+            fprintf(stderr, "audience: t=%lld the radio gave nothing\n", (long long)mono_ms());
+            rc = SCAN_DEAF;
+            break;
+        }
+        aud_slot_t *m = &head[slot];
+        m->hop_ms = (uint32_t)v.hop_ms;
+        if (v.level > 0) {
+            m->dbm = (int8_t)aud_dbm(v.level);
+            gain[slot] = clamp_gain(aud_gain_for(v.level));
+            G_gain[A.tile[slot].mhz - 5000] = (int8_t)gain[slot];
+        }
+        if (v.good) {
+            have[slot] = 1;
+            S.fields++;
+            m->state = AUD_LIVE;
+            m->standard = (uint8_t)v.std;
+            m->pts_us = cast_now_us();
+            aud_ring_write(A.map, slot, m, g_px);
+        } else {
+            if (!v.failed) S.misses++;
+            m->state = have[slot] ? AUD_STALE : AUD_NONE;
+            aud_ring_write(A.map, slot, m, NULL);
+        }
+        if (v.good) streak[slot] = 0;
+        else if (!v.failed && streak[slot] < 2) streak[slot]++;
+        due[slot] = sweep + (1u << streak[slot]);
+        visited = 1;
+        const int sw = atomic_exchange(&A.sel_want, -1);
+        if (sw >= 0 && sw < A.tiles && sw != slot) {
+            slot = sw;                      /* the ring moved: show that channel next, even if it is backed off */
+            if (due[slot] > sweep) due[slot] = sweep;
+        } else if (++slot == A.tiles) {
+            slot = 0;
+            sweep++;
+            if (round_hops) atomic_store(&A.round_hop_ms, round_sum / round_hops);
+            round_hops = round_sum = 0;
+            atomic_fetch_add_explicit(&aud_hdr(A.map)->cycle, 1, memory_order_release);
+            visited = 0;
+        }
+        const int64_t now = mono_ms();
+        if (now - log_at >= LOG_MS) {
+            fprintf(stderr, "audience: t=%lld %d tiles, %u hops, hop ms mean %.0f (radio wait %.0f) max %u, visit ms mean %.0f, %u fields, %u misses, %u slow visits, %u radio restarts\n",
+                    (long long)now, A.tiles, S.hops, S.hops ? (double)S.hop_sum / S.hops : 0.0, S.hops ? (double)S.tune_sum / S.hops : 0.0, S.hop_max, S.hops ? (double)S.visit_sum / S.hops : 0.0,
+                    S.fields, S.misses, S.slow, S.restarts);
+            memset(&S, 0, sizeof S);
+            log_at = now;
+        }
+    }
+    return rc;
+}
+
+/* ---- Live: a sweep over every channel, the ones with a picture on the tiles ---- */
+static aud_sched_t g_sched;
+static uint8_t g_black[AUD_TILE_BYTES];
+
+static void pic_pixels(const tile_pic_t *p, uint8_t *out) {
+    for (int i = 0; i < AUD_TILE_BYTES; i++) out[i] = (uint8_t)((p->bl.q[i] + 128) >> 8);
+}
+
+/* The tiles as the schedule has them now: every head and picture written again, the count in the header, the
+ * selection kept on its channel */
+static void live_publish(const aud_sched_t *s, tile_pic_t *const *pic, const int *dbm, const uint64_t *pts, int sel_ch) {
+    static uint8_t px[AUD_TILE_BYTES];
+    const int shown = s->shown > 0 ? s->shown : 1;
+    int sel = 0;
+    for (int t = 0; t < shown; t++) {
+        const int c = s->shown > 0 ? s->slot[t] : (s->rem >= 0 ? s->rem : 0);
+        const int have = s->shown > 0 && pic[t]->bl.n > 0;
+        A.tile[t] = s->c[c];
+        aud_slot_t m;
+        memset(&m, 0, sizeof m);
+        m.band = (uint8_t)s->c[c].band; m.ch = (uint8_t)s->c[c].ch; m.mhz = (uint16_t)s->c[c].mhz;
+        m.state = have ? AUD_LIVE : AUD_NONE;
+        m.standard = have ? (uint8_t)pic[t]->std : 0;
+        m.dbm = (int8_t)dbm[c];
+        m.pts_us = pts[c];
+        if (have) pic_pixels(pic[t], px);
+        aud_ring_write(A.map, t, &m, have ? px : g_black);
+        if (c == sel_ch) sel = t;
+    }
+    aud_hdr(A.map)->tiles = (uint32_t)shown;
+    atomic_store(&A.tiles, shown);
+    atomic_store_explicit(&aud_hdr(A.map)->selected, (uint32_t)sel, memory_order_relaxed);
+}
+
+static int live_loop(int max, int rem, const aud_tile_t *cands, int nc, int want, uint32_t dwell, const volatile int *stop) {
+    aud_sched_t *s = &g_sched;
+    aud_sched_init(s, cands, nc, rem, max);
+    memset(g_black, 16, AUD_W * AUD_H);
+    memset(g_black + AUD_W * AUD_H, 128, AUD_W * AUD_H / 2);
+    tile_pic_t *pic[AUD_TILES_MAX], *spare = &g_pic[AUD_TILES_MAX];
+    for (int t = 0; t < AUD_TILES_MAX; t++) pic[t] = &g_pic[t];
+    int gain[AUD_CANDS_MAX], dbm[AUD_CANDS_MAX];
+    uint64_t pts[AUD_CANDS_MAX] = { 0 };
+    unsigned got[AUD_CANDS_MAX] = { 0 };                /* visits with a picture since the last log line */
+    for (int c = 0; c < s->n; c++) {
+        gain[c] = clamp_gain(s->c[c].level > 0 ? aud_gain_for(s->c[c].level) : AUD_SCAN_GAIN);
+        G_gain[s->c[c].mhz - 5000] = (int8_t)gain[c];
+        dbm[c] = -120;
+    }
+    live_publish(s, pic, dbm, pts, rem);
+    struct { unsigned hops, scans, fields, misses, restarts, slow; uint64_t hop_sum, visit_sum, tune_sum; unsigned hop_max; } S = { 0 };
+    int64_t log_at = mono_ms();
+    int rc = 0, empty = 0, round_hops = 0, round_sum = 0;
+    while (!*stop && !atomic_load(&A.end)) {
+        int scan = 0, c;
+        const int sw = atomic_exchange(&A.sel_want, -1);
+        if (sw >= 0 && sw < s->shown) c = s->slot[sw];  /* the ring moved: show that channel next */
+        else c = aud_sched_next(s, &scan);
+        const int t = aud_sched_tile(s, c);
+        tile_pic_t *p = t >= 0 ? pic[t] : spare;
+        if (t < 0) { p->bl.n = 0; p->std = 0; }
+        const visit_t v = visit(&s->c[c], p, gain[c], want, dwell, stop);
+        if (*stop || atomic_load(&A.end)) break;
+        atomic_fetch_add_explicit(&A.visits, 1, memory_order_relaxed);
+        S.hops++;
+        S.scans += t < 0;
+        S.visit_sum += (uint64_t)v.visit_ms;
+        S.restarts += v.restarts;
+        if (v.visit_ms > SLOW_VISIT_MS) S.slow++;
+        if (!v.failed) {
+            S.hop_sum += (uint64_t)v.hop_ms;
+            S.tune_sum += (uint64_t)v.tune_ms;
+            if ((unsigned)v.hop_ms > S.hop_max) S.hop_max = (unsigned)v.hop_ms;
+            round_hops++;
+            round_sum += v.hop_ms;
+        }
+        empty = v.failed || !v.frames ? empty + 1 : 0;
+        if (empty >= AUD_TILES_MAX) {
+            fprintf(stderr, "audience: t=%lld the radio gave nothing\n", (long long)mono_ms());
+            rc = SCAN_DEAF;
+            break;
+        }
+        if (v.level > 0) {
+            dbm[c] = aud_dbm(v.level);
+            gain[c] = clamp_gain(aud_gain_for(v.level));
+            G_gain[s->c[c].mhz - 5000] = (int8_t)gain[c];
+        }
+        if (v.good) { S.fields++; pts[c] = cast_now_us(); if (t >= 0) got[c]++; }
+        else if (!v.failed) S.misses++;
+
+        int before[AUD_TILES_MAX], nb = s->shown;
+        memcpy(before, s->slot, sizeof before);
+        const uint32_t hs = atomic_load_explicit(&aud_hdr(A.map)->selected, memory_order_relaxed);
+        const int sel_ch = nb > 0 && hs < (uint32_t)nb ? before[hs] : -1;
+        const int changed = aud_sched_report(s, c, mono_ms(), v.good, dbm[c]);
+        if (changed) {
+            /* each channel keeps its blend wherever its tile went; a new one starts from this visit or from black */
+            tile_pic_t *np[AUD_TILES_MAX] = { 0 };
+            int used[AUD_TILES_MAX + 1] = { 0 };
+            for (int k = 0; k < s->shown; k++) {
+                for (int j = 0; j < nb && !np[k]; j++)
+                    if (before[j] == s->slot[k]) np[k] = pic[j];
+                if (!np[k] && s->slot[k] == c && t < 0 && v.good) np[k] = spare;
+                if (np[k]) used[np[k] - g_pic] = 1;
+            }
+            for (int k = 0; k < AUD_TILES_MAX; k++) {
+                if (k < s->shown && np[k]) continue;
+                for (int i = 0; i <= AUD_TILES_MAX; i++)
+                    if (!used[i]) {
+                        np[k] = &g_pic[i];
+                        used[i] = 1;
+                        if (k < s->shown) { np[k]->bl.n = 0; np[k]->std = 0; }
+                        break;
+                    }
+            }
+            for (int i = 0; i <= AUD_TILES_MAX; i++) if (!used[i]) spare = &g_pic[i];
+            memcpy(pic, np, sizeof np);
+            live_publish(s, pic, dbm, pts, sel_ch);
+        } else if (t >= 0) {
+            aud_slot_t m;
+            memset(&m, 0, sizeof m);
+            m.band = (uint8_t)s->c[c].band; m.ch = (uint8_t)s->c[c].ch; m.mhz = (uint16_t)s->c[c].mhz;
+            m.dbm = (int8_t)dbm[c];
+            m.pts_us = pts[c];
+            m.hop_ms = (uint32_t)v.hop_ms;
+            m.standard = (uint8_t)p->std;
+            m.state = v.good ? AUD_LIVE : p->bl.n > 0 ? AUD_STALE : AUD_NONE;
+            aud_ring_write(A.map, t, &m, v.good ? g_px : NULL);
+        }
+        /* the status file follows a round of the tiles, a change of them, or a few sweep visits while none is live */
+        if (changed || (!scan && t >= 0 && s->live_pos >= s->shown) || (s->shown == 0 && S.hops % 6 == 0)) {
+            if (round_hops) atomic_store(&A.round_hop_ms, round_sum / round_hops);
+            round_hops = round_sum = 0;
+            atomic_fetch_add_explicit(&aud_hdr(A.map)->cycle, 1, memory_order_release);
+        }
+        const int64_t now = mono_ms();
+        if (now - log_at >= LOG_MS) {
+            char per[160];
+            int o = 0;
+            per[0] = 0;
+            for (int k = 0; k < s->shown && o < (int)sizeof per - 24; k++)
+                o += snprintf(per + o, sizeof per - (size_t)o, " %c%d %.1f/s", s->c[s->slot[k]].band, s->c[s->slot[k]].ch,
+                              (double)got[s->slot[k]] * 1000.0 / (double)(now - log_at));
+            fprintf(stderr, "audience: t=%lld %d live of %d channels, %u hops (%u sweep), hop ms mean %.0f (radio wait %.0f) max %u, visit ms mean %.0f, %u fields, %u misses, %u slow visits, %u radio restarts; refresh%s\n",
+                    (long long)now, s->shown, s->n, S.hops, S.scans, S.hops ? (double)S.hop_sum / S.hops : 0.0, S.hops ? (double)S.tune_sum / S.hops : 0.0,
+                    S.hop_max, S.hops ? (double)S.visit_sum / S.hops : 0.0, S.fields, S.misses, S.slow, S.restarts, o ? per : " none");
+            memset(&S, 0, sizeof S);
+            memset(got, 0, sizeof got);
+            log_at = now;
+        }
+    }
+    return rc;
+}
 static void first_in_line(int prio) {
     const struct sched_param sp = { .sched_priority = prio };
     if (pthread_setschedparam(pthread_self(), SCHED_FIFO, &sp) != 0) setpriority(PRIO_PROCESS, 0, -10);
@@ -507,7 +770,14 @@ int audience_run(const char *dir, const char *run, const volatile int *stop) {
     aud_conf_reset(&conf);
     aud_conf_parse(conf_text, &conf);
     aud_conf_parse_settings(set_text, &conf);
-    A.tiles = aud_tiles_build(conf.src, scan_text, conf.rem_band, conf.rem_ch0, A.tile);
+    static aud_tile_t cands[AUD_CANDS_MAX];
+    const int live = conf.src == AUD_SRC_LIVE, live_max = AUD_LIVE_TILES;
+    int rem = -1, ncands = 0;
+    if (live) {
+        ncands = aud_cands_build(scan_text, conf.rem_band, conf.rem_ch0, cands, &rem);
+        A.tiles = ncands > 0 ? 1 : 0;
+        if (ncands > 0) A.tile[0] = cands[rem >= 0 ? rem : 0];
+    } else A.tiles = aud_tiles_build(conf.src, scan_text, conf.rem_band, conf.rem_ch0, A.tile);
     free(conf_text);
     free(set_text);
     free(scan_text);
@@ -554,109 +824,25 @@ int audience_run(const char *dir, const char *run, const volatile int *stop) {
         return 1;
     }
     first_in_line(PRIO_WORK);
-    fprintf(stderr, "audience: t=%lld %d tiles, %s, %s, %u ms a visit at most\n", (long long)mono_ms(), A.tiles,
+    if (live) fprintf(stderr, "audience: t=%lld live, up to %d tiles from %d channels, %s, %s, %u ms a visit at most\n", (long long)mono_ms(),
+                      live_max, ncands, conf.smooth ? "smooth" : "snapshot", conf.colour ? "colour" : "luma", dwell);
+    else fprintf(stderr, "audience: t=%lld %d tiles, %s, %s, %u ms a visit at most\n", (long long)mono_ms(), A.tiles,
             conf.smooth ? "smooth" : "snapshot", conf.colour ? "colour" : "luma", dwell);
 
-    int gain[AUD_TILES_MAX], have[AUD_TILES_MAX] = { 0 }, slot = 0, rc = 0, empty = 0;
-    for (int i = 0; i < A.tiles; i++) gain[i] = clamp_gain(A.tile[i].level > 0 ? aud_gain_for(A.tile[i].level) : AUD_SCAN_GAIN);
-    /* A tile that misses backs off to every 2nd, then 4th sweep; a tile with a picture is looked at every sweep. */
-    int streak[AUD_TILES_MAX] = { 0 };
-    unsigned due[AUD_TILES_MAX] = { 0 }, sweep = 0;
-    aud_slot_t head[AUD_TILES_MAX];             /* each tile's head as the writer last wrote it */
-    for (int i = 0; i < A.tiles; i++) memcpy(&head[i], aud_slot(A.map, i), sizeof head[i]);
-
-    struct { unsigned hops, fields, misses, restarts, slow; uint64_t hop_sum, visit_sum, tune_sum; unsigned hop_max; } S = { 0 };
-    int64_t log_at = mono_ms();
-    int round_hops = 0, round_sum = 0, visited = 0;     /* visited: this sweep had a tile due (cycle counts those) */
-    while (!*stop && !atomic_load(&A.end)) {
-        if (due[slot] > sweep) {                    /* skipped this sweep: no time passes here */
-            if (++slot == A.tiles) {
-                slot = 0;
-                sweep++;
-                if (visited) {
-                    if (round_hops) atomic_store(&A.round_hop_ms, round_sum / round_hops);
-                    round_hops = round_sum = 0;
-                    atomic_fetch_add_explicit(&aud_hdr(A.map)->cycle, 1, memory_order_release);
-                    visited = 0;
-                }
-            }
-            continue;
-        }
-        const visit_t v = visit(&A.tile[slot], &g_pic[slot], gain[slot], want, dwell, stop);
-        if (*stop || atomic_load(&A.end)) break;
-        atomic_fetch_add_explicit(&A.visits, 1, memory_order_relaxed);
-        S.hops++;
-        S.visit_sum += (uint64_t)v.visit_ms;
-        S.restarts += v.restarts;
-        if (v.visit_ms > SLOW_VISIT_MS) S.slow++;
-        if (!v.failed) {
-            S.hop_sum += (uint64_t)v.hop_ms;
-            S.tune_sum += (uint64_t)v.tune_ms;
-            if ((unsigned)v.hop_ms > S.hop_max) S.hop_max = (unsigned)v.hop_ms;
-            round_hops++;
-            round_sum += v.hop_ms;
-        }
-        /* a radio that gave nothing for a whole round needs a new load, as for a search that measures nothing */
-        empty = v.failed || !v.frames ? empty + 1 : 0;
-        if (empty >= (A.tiles > 2 ? A.tiles : 2)) {
-            fprintf(stderr, "audience: t=%lld the radio gave nothing\n", (long long)mono_ms());
-            rc = SCAN_DEAF;
-            break;
-        }
-        aud_slot_t *m = &head[slot];
-        m->hop_ms = (uint32_t)v.hop_ms;
-        if (v.level > 0) {
-            m->dbm = (int8_t)aud_dbm(v.level);
-            gain[slot] = clamp_gain(aud_gain_for(v.level));
-        }
-        if (v.good) {
-            have[slot] = 1;
-            S.fields++;
-            m->state = AUD_LIVE;
-            m->standard = (uint8_t)v.std;
-            m->pts_us = cast_now_us();
-            aud_ring_write(A.map, slot, m, g_px);
-        } else {
-            if (!v.failed) S.misses++;
-            m->state = have[slot] ? AUD_STALE : AUD_NONE;
-            aud_ring_write(A.map, slot, m, NULL);
-        }
-        if (v.good) streak[slot] = 0;
-        else if (!v.failed && streak[slot] < 2) streak[slot]++;
-        due[slot] = sweep + (1u << streak[slot]);
-        visited = 1;
-        const int sw = atomic_exchange(&A.sel_want, -1);
-        if (sw >= 0 && sw < A.tiles && sw != slot) {
-            slot = sw;                      /* the ring moved: show that channel next, even if it is backed off */
-            if (due[slot] > sweep) due[slot] = sweep;
-        } else if (++slot == A.tiles) {
-            slot = 0;
-            sweep++;
-            if (round_hops) atomic_store(&A.round_hop_ms, round_sum / round_hops);
-            round_hops = round_sum = 0;
-            atomic_fetch_add_explicit(&aud_hdr(A.map)->cycle, 1, memory_order_release);
-            visited = 0;
-        }
-        const int64_t now = mono_ms();
-        if (now - log_at >= LOG_MS) {
-            fprintf(stderr, "audience: t=%lld %d tiles, %u hops, hop ms mean %.0f (radio wait %.0f) max %u, visit ms mean %.0f, %u fields, %u misses, %u slow visits, %u radio restarts\n",
-                    (long long)now, A.tiles, S.hops, S.hops ? (double)S.hop_sum / S.hops : 0.0, S.hops ? (double)S.tune_sum / S.hops : 0.0, S.hop_max, S.hops ? (double)S.visit_sum / S.hops : 0.0,
-                    S.fields, S.misses, S.slow, S.restarts);
-            memset(&S, 0, sizeof S);
-            log_at = now;
-        }
-    }
+    const int rc = live ? live_loop(live_max, rem, cands, ncands, want, dwell, stop) : fixed_loop(want, dwell, stop);
     fprintf(stderr, "audience: t=%lld end\n", (long long)mono_ms());
     /* A pick or a stop is followed straight away by the picture child: leave the radio on the picked channel, tuned
      * and with our gain, instead of restoring the stock gains and parking it, only for the picture to tune again. */
     const int swept = atomic_load(&A.leave_tuned) && rc == 0;
     const int ps = atomic_load(&A.pick_want) - 1;
-    if (swept && ps >= 0 && ps < A.tiles && H.last_mhz != A.tile[ps].mhz) {
+    const int pm = A.picked.mhz;
+    if (swept && ps >= 0 && pm >= 5000 && pm < 6000 && H.last_mhz != pm) {
         const int64_t wait = aud_hop_wait_ms(H.last_tune_ms, mono_ms(), AUD_MIN_HOP_MS);
         if (wait > 0) usleep((useconds_t)wait * 1000);
         H.last_tune_ms = mono_ms();
-        radio_gain(gain[ps]);
-        if (radio_tune(A.tile[ps].mhz) == 0) { H.last_mhz = A.tile[ps].mhz; H.last_gain = gain[ps]; }
+        const int g = G_gain[pm - 5000];
+        radio_gain(g);
+        if (radio_tune(pm) == 0) { H.last_mhz = pm; H.last_gain = g; }
     }
     teardown(1);
     if (swept) {

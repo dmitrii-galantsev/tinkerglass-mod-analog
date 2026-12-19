@@ -56,18 +56,19 @@ _Static_assert(sizeof(aud_slot_t) == 64, "aud_slot_t");
 /* ---- the tile set ---- */
 
 typedef struct { char band; int ch; int mhz; double level; } aud_tile_t;   /* ch 1..8; level: scan's, 0 unknown */
-typedef enum { AUD_SRC_DETECTED, AUD_SRC_RACEBAND, AUD_SRC_FATSHARK, AUD_SRC_BOSCAM_A, AUD_SRC_BOSCAM_B, AUD_SRC_BOSCAM_E } aud_source_t;
+typedef enum { AUD_SRC_LIVE, AUD_SRC_DETECTED, AUD_SRC_RACEBAND, AUD_SRC_FATSHARK, AUD_SRC_BOSCAM_A, AUD_SRC_BOSCAM_B, AUD_SRC_BOSCAM_E } aud_source_t;
 
-/* mod.json's audience_channels labels; anything else is Detected */
+/* mod.json's audience_channels labels; anything else is Live */
 static inline aud_source_t aud_source_parse(const char *v)
 {
     static const struct { const char *name; aud_source_t src; } T[] = {
+        { "Detected", AUD_SRC_DETECTED },
         { "Raceband", AUD_SRC_RACEBAND }, { "Fatshark", AUD_SRC_FATSHARK },
         { "Boscam A", AUD_SRC_BOSCAM_A }, { "Boscam B", AUD_SRC_BOSCAM_B }, { "Boscam E", AUD_SRC_BOSCAM_E },
     };
     for (unsigned i = 0; v && i < sizeof T / sizeof *T; i++)
         if (!strcmp(v, T[i].name)) return T[i].src;
-    return AUD_SRC_DETECTED;
+    return AUD_SRC_LIVE;
 }
 
 static inline int aud_source_band(aud_source_t s)
@@ -162,6 +163,200 @@ static inline int aud_tiles_build(aud_source_t src, const char *scan_text, int r
     return nt;
 }
 
+/* ---- Live: every channel swept, the ones with a picture on tiles ---- */
+
+#define AUD_CANDS_MAX   (ANALOG_BANDS * 8)
+#define AUD_BLANK_MS    3000                /* a tile without a picture this long gives its place up */
+#define AUD_FRESH_MS    10000               /* a channel seen live this recently may take a blank tile's place */
+#define AUD_SAME_MHZ    3
+#define AUD_SCAN_OPEN   2                   /* live visits between two sweep visits while a tile is free */
+#define AUD_SCAN_FULL   6                   /* the same once every tile has a channel */
+
+/* The channels a sweep looks at, in the order the first sweep does: the remembered one, the last search's hits
+ * (strongest first), Raceband, then the other common bands (A B E F) in table order. The rare bands only through the
+ * first two. One per frequency: a channel within AUD_SAME_MHZ of one already in is the same picture to a 10 MHz
+ * capture (scan.c). *rem: the remembered one's index, or -1. */
+static inline int aud_cands_build(const char *scan_text, int rem_band, int rem_ch0, aud_tile_t out[AUD_CANDS_MAX], int *rem)
+{
+    int n = 0;
+    *rem = -1;
+#define AUD_ADD(b, c, lv) do { \
+        int k_ = 0; \
+        while (k_ < n && abs(out[k_].mhz - (int)ANALOG_MHZ[b][c]) > AUD_SAME_MHZ) k_++; \
+        if (k_ == n && analog_tunable(b, c)) out[n++] = aud_tile_of(b, c, lv); \
+    } while (0)
+    if (rem_band >= 0 && analog_tunable(rem_band, rem_ch0)) { AUD_ADD(rem_band, rem_ch0, 0); *rem = 0; }
+    aud_hit_t hits[AUD_CANDS_MAX];
+    int nh = aud_scan_parse(scan_text, hits, AUD_CANDS_MAX), m = 0;
+    for (int i = 0; i < nh; i++) if (hits[i].hit) hits[m++] = hits[i];
+    for (int i = 1; i < m; i++) {
+        const aud_hit_t h = hits[i];
+        int k = i;
+        for (; k > 0 && hits[k - 1].dbm < h.dbm; k--) hits[k] = hits[k - 1];
+        hits[k] = h;
+    }
+    for (int i = 0; i < m; i++) AUD_ADD(hits[i].band, hits[i].ch0, hits[i].level);
+    const int r = analog_band_index('R');
+    for (int c = 0; c < 8; c++) AUD_ADD(r, c, 0);
+    for (int b = 0; b < ANALOG_COMMON; b++)
+        for (int c = 0; c < 8; c++) AUD_ADD(b, c, 0);
+#undef AUD_ADD
+    return n;
+}
+
+/* A visit's worth for ranking: clear fields first, then the signal */
+static inline int aud_score(int good, int dbm) { return good > 0 ? 1000 + good * 100 + (dbm + 128) : 0; }
+
+typedef struct {
+    int n;                                  /* channels */
+    aud_tile_t c[AUD_CANDS_MAX];
+    int score[AUD_CANDS_MAX];               /* the last visit's aud_score */
+    int64_t live_ms[AUD_CANDS_MAX];         /* the last visit with a picture; -1 never */
+    int max;                                /* tiles at most */
+    int shown;                              /* tiles in use: slot[0 .. shown - 1] */
+    int slot[AUD_TILES_MAX];                /* the channel of each tile */
+    int64_t since_ms[AUD_TILES_MAX];        /* when the tile got it */
+    int rem;                                /* the remembered channel, -1 */
+    int swept, wrapped;                     /* the first sweep is done; the last channel of a sweep was handed out */
+    int scan_pos, live_pos, live_run;
+} aud_sched_t;
+
+static inline void aud_sched_init(aud_sched_t *s, const aud_tile_t *c, int n, int rem, int max)
+{
+    memset(s, 0, sizeof *s);
+    s->n = n < AUD_CANDS_MAX ? n : AUD_CANDS_MAX;
+    memcpy(s->c, c, (size_t)s->n * sizeof *c);
+    for (int i = 0; i < s->n; i++) s->live_ms[i] = -1;
+    s->max = max < 1 ? 1 : max > AUD_TILES_MAX ? AUD_TILES_MAX : max;
+    s->rem = rem;
+}
+
+static inline int aud_sched_tile(const aud_sched_t *s, int c)
+{
+    for (int t = 0; t < s->shown; t++) if (s->slot[t] == c) return t;
+    return -1;
+}
+
+/* The channel to visit next; *scan 1 when it is a sweep visit (not on a tile). Until the first sweep is done every
+ * other visit sweeps; then one in AUD_SCAN_OPEN + 1 while a tile is free, one in AUD_SCAN_FULL + 1 when none is. */
+static inline int aud_sched_next(aud_sched_t *s, int *scan)
+{
+    const int every = !s->swept ? 1 : s->shown < s->max ? AUD_SCAN_OPEN : AUD_SCAN_FULL;
+    if (s->shown > 0 && (s->live_run < every || s->shown >= s->n)) {
+        s->live_run++;
+        *scan = 0;
+        if (s->live_pos >= s->shown) s->live_pos = 0;
+        return s->slot[s->live_pos++];
+    }
+    s->live_run = 0;
+    *scan = 1;
+    for (int k = 0; k < s->n; k++) {
+        const int c = s->scan_pos;
+        s->scan_pos = (s->scan_pos + 1) % s->n;
+        if (s->scan_pos == 0) s->wrapped = 1;
+        if (aud_sched_tile(s, c) < 0) return c;
+    }
+    *scan = 0;
+    return s->slot[0];
+}
+
+static inline int aud_sched_blank(const aud_sched_t *s, int t, int64_t now)
+{
+    const int64_t seen = s->live_ms[s->slot[t]] > s->since_ms[t] ? s->live_ms[s->slot[t]] : s->since_ms[t];
+    return now - seen > AUD_BLANK_MS;
+}
+
+/* The best channel seen live lately that has no tile, or -1 */
+static inline int aud_sched_spare(const aud_sched_t *s, int64_t now)
+{
+    int best = -1;
+    for (int c = 0; c < s->n; c++) {
+        if (s->live_ms[c] < 0 || now - s->live_ms[c] > AUD_FRESH_MS || aud_sched_tile(s, c) >= 0) continue;
+        if (best < 0 || s->score[c] > s->score[best]) best = c;
+    }
+    return best;
+}
+
+static inline void aud_sched_put(aud_sched_t *s, int t, int c, int64_t now)
+{
+    s->slot[t] = c;
+    s->since_ms[t] = now;
+}
+
+/* The tiles after the first sweep: the best live channels, the remembered one first; a channel already on a tile
+ * keeps its place among them */
+static inline void aud_sched_rank(aud_sched_t *s, int64_t now)
+{
+    int want[AUD_CANDS_MAX], nw = 0;
+    for (int c = 0; c < s->n; c++)
+        if (s->live_ms[c] >= 0 && now - s->live_ms[c] <= AUD_FRESH_MS) want[nw++] = c;
+    for (int i = 1; i < nw; i++) {
+        const int c = want[i];
+        int k = i;
+        for (; k > 0 && s->score[want[k - 1]] < s->score[c]; k--) want[k] = want[k - 1];
+        want[k] = c;
+    }
+    if (nw > s->max) nw = s->max;
+    int slot[AUD_TILES_MAX], ns = 0;
+    int64_t since[AUD_TILES_MAX];
+    int inw[AUD_CANDS_MAX] = { 0 };
+    for (int i = 0; i < nw; i++) inw[want[i]] = 1;
+    if (s->rem >= 0 && !inw[s->rem] && s->live_ms[s->rem] >= 0 && now - s->live_ms[s->rem] <= AUD_FRESH_MS && nw > 0) {
+        inw[want[nw - 1]] = 0;              /* the remembered one is live: it is shown, in place of the weakest */
+        inw[s->rem] = 1;
+    }
+    if (s->rem >= 0 && inw[s->rem]) { const int t = aud_sched_tile(s, s->rem); slot[ns] = s->rem; since[ns++] = t >= 0 ? s->since_ms[t] : now; }
+    for (int t = 0; t < s->shown; t++)
+        if (inw[s->slot[t]] && s->slot[t] != s->rem) { slot[ns] = s->slot[t]; since[ns++] = s->since_ms[t]; }
+    for (int c = 0; c < s->n && ns < s->max; c++)
+        if (inw[c] && c != s->rem && aud_sched_tile(s, c) < 0) { slot[ns] = c; since[ns++] = now; }
+    memcpy(s->slot, slot, sizeof slot);
+    memcpy(s->since_ms, since, sizeof since);
+    s->shown = ns;
+}
+
+/* What a visit of channel c found. Returns 1 when the tiles changed (another channel, one more, one less). */
+static inline int aud_sched_report(aud_sched_t *s, int c, int64_t now, int good, int dbm)
+{
+    int changed = 0;
+    s->score[c] = aud_score(good, dbm);
+    if (good > 0) s->live_ms[c] = now;
+    const int t = aud_sched_tile(s, c);
+    if (good > 0 && t < 0) {
+        if (s->shown < s->max) {
+            aud_sched_put(s, s->shown++, c, now);
+            changed = 1;
+        } else {
+            int worst = -1;                 /* the tile blank the longest gives way */
+            for (int k = 0; k < s->shown; k++)
+                if (aud_sched_blank(s, k, now) && (worst < 0 || s->live_ms[s->slot[k]] < s->live_ms[s->slot[worst]])) worst = k;
+            if (worst >= 0) { aud_sched_put(s, worst, c, now); changed = 1; }
+        }
+    }
+    for (int k = 0; k < s->shown; k++) {    /* every blank tile, not just this one: a sweep visit may be what ran out */
+        if (!aud_sched_blank(s, k, now)) continue;
+        const int r = aud_sched_spare(s, now);
+        if (r >= 0) aud_sched_put(s, k, r, now);
+        else {
+            for (int j = k; j + 1 < s->shown; j++) { s->slot[j] = s->slot[j + 1]; s->since_ms[j] = s->since_ms[j + 1]; }
+            s->shown--;
+            k--;
+        }
+        changed = 1;
+    }
+    if (s->wrapped) {
+        s->wrapped = 0;
+        if (!s->swept) {
+            s->swept = 1;
+            int before[AUD_TILES_MAX], nb = s->shown;
+            memcpy(before, s->slot, sizeof before);
+            aud_sched_rank(s, now);
+            changed |= nb != s->shown || memcmp(before, s->slot, (size_t)nb * sizeof *before) != 0;
+        }
+    }
+    return changed;
+}
+
 /* Two files share the name analog.conf: the mod's settings in TG_PATH_CONFIG (audience_channels, audience_dwell,
  * audience_colour; written by the console and `tg config analog`) and the state file in the mod's data directory
  * (mode, band, channel, locked: the remembered channel, as channels.c reads it). */
@@ -180,7 +375,7 @@ static inline const char *aud_kv(const char *text, const char *key)
 
 static inline void aud_conf_reset(aud_conf_t *c)
 {
-    *c = (aud_conf_t){ .src = AUD_SRC_DETECTED, .smooth = 0, .colour = 1, .rem_band = -1, .rem_ch0 = 0 };
+    *c = (aud_conf_t){ .src = AUD_SRC_LIVE, .smooth = 0, .colour = 1, .rem_band = -1, .rem_ch0 = 0 };
 }
 
 /* the settings file: keys not there keep what c holds */

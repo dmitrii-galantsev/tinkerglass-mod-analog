@@ -421,8 +421,9 @@
       "type": "enum",
       "label": "Channels",
       "section": "audience",
-      "default": "Detected",
+      "default": "Live",
       "options": [
+        "Live",
         "Detected",
         "Raceband",
         "Fatshark",
@@ -430,7 +431,7 @@
         "Boscam B",
         "Boscam E"
       ],
-      "help": "Which channels the Audience shows, at most 8. Detected: those the last search found, and your own channel. Or one whole band. Applies when the Audience opens."
+      "help": "Live: the Audience sweeps every channel and shows the ones with a picture, and keeps looking. Detected: those the last search found, and your own channel. Or one whole band. Applies when the Audience opens."
     },
     "audience_dwell": {
       "type": "enum",

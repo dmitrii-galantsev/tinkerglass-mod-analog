@@ -195,21 +195,25 @@ static void tile_set(void) {
     CHECK(n == 8 && t[0].band == 'B' && t[0].mhz == 5733 && t[7].mhz == 5866);
     n = aud_tiles_build(AUD_SRC_RACEBAND, "", -1, 0, t);
     CHECK(n == 8 && t[4].mhz == 5806);
-    CHECK(aud_source_parse("Fatshark") == AUD_SRC_FATSHARK && aud_source_parse("Boscam E") == AUD_SRC_BOSCAM_E && aud_source_parse("x") == AUD_SRC_DETECTED);
+    CHECK(aud_source_parse("Fatshark") == AUD_SRC_FATSHARK && aud_source_parse("Boscam E") == AUD_SRC_BOSCAM_E && aud_source_parse("x") == AUD_SRC_LIVE && aud_source_parse("Detected") == AUD_SRC_DETECTED);
     n = aud_tiles_build(AUD_SRC_FATSHARK, "", -1, 0, t);
     CHECK(n == 8 && t[0].band == 'F' && t[0].mhz == 5740);
 
     aud_conf_t c;
     aud_conf_reset(&c);
     aud_conf_parse("mode=1\nband=R\nchannel=4\n", &c);          /* the state file: the remembered channel */
-    CHECK(c.src == AUD_SRC_DETECTED && !c.smooth && c.colour && c.rem_band == analog_band_index('R') && c.rem_ch0 == 4);
+    CHECK(c.src == AUD_SRC_LIVE && !c.smooth && c.colour && c.rem_band == analog_band_index('R') && c.rem_ch0 == 4);
     aud_conf_parse_settings("audience_channels=Boscam A\naudience_dwell=Smooth\naudience_colour=0\n", &c);
     CHECK(c.src == AUD_SRC_BOSCAM_A && c.smooth && !c.colour && c.rem_band == analog_band_index('R') && c.rem_ch0 == 4);
     aud_conf_reset(&c);
     aud_conf_parse("band=R\nchannel=4\n", &c);          /* analog was never on: nothing remembered */
-    CHECK(c.src == AUD_SRC_DETECTED && !c.smooth && c.colour && c.rem_band == -1);
+    CHECK(c.src == AUD_SRC_LIVE && !c.smooth && c.colour && c.rem_band == -1);
     aud_conf_parse_settings(NULL, &c);                  /* no settings file: defaults stay */
-    CHECK(c.src == AUD_SRC_DETECTED && !c.smooth && c.colour);
+    CHECK(c.src == AUD_SRC_LIVE);
+    aud_conf_parse_settings("audience_channels=Detected\n", &c);
+    CHECK(c.src == AUD_SRC_DETECTED);
+    aud_conf_parse_settings("audience_channels=Live\n", &c);
+    CHECK(c.src == AUD_SRC_LIVE && !c.smooth && c.colour);
 }
 
 /* ---- scale ---- */
@@ -1027,6 +1031,195 @@ static void clean(void) {
     memset((void *)g_bright, 0, sizeof g_bright);
 }
 
+/* ---- Live ---- */
+
+/* The tests before Live ran on the fixed sets; they say so in the settings file */
+static char g_fixed_dir[120];
+static void fixed_settings(void) {
+    snprintf(g_fixed_dir, sizeof g_fixed_dir, "/tmp/tg-aud-fixed-XXXXXX");
+    assert(mkdtemp(g_fixed_dir));
+    snprintf(g_settings, sizeof g_settings, "%s/analog.conf", g_fixed_dir);
+    put(g_settings, "audience_channels=Detected\n");
+}
+
+/* A pretended air for the schedule: on[c] says channel c has a picture at time now */
+typedef int (*air_fn)(int c, int64_t now);
+#define VISIT_MS 169                            /* hop120: one tune per L1C step */
+static unsigned g_visits[AUD_CANDS_MAX];
+static int64_t sim(aud_sched_t *s, air_fn air, int64_t t0, int64_t t1, unsigned *scans) {
+    int64_t now = t0;
+    for (; now < t1; now += VISIT_MS) {
+        int scan;
+        const int c = aud_sched_next(s, &scan);
+        g_visits[c]++;
+        if (scans) *scans += (unsigned)scan;
+        const int live = air(c, now);
+        aud_sched_report(s, c, now, live ? 4 : 0, live ? -60 + c % 7 : -100);
+    }
+    return now;
+}
+static int idx_of(const aud_sched_t *s, int mhz) {
+    for (int c = 0; c < s->n; c++) if (s->c[c].mhz == mhz) return c;
+    return -1;
+}
+static int g_live_mhz[8], g_nlive;
+static int64_t g_dark_at = -1, g_up_at = -1;   /* the first one goes dark at g_dark_at; the last comes up at g_up_at */
+static const aud_sched_t *g_sim_s;
+static int air_set(int c, int64_t now) {
+    const int mhz = g_sim_s->c[c].mhz;
+    for (int i = 0; i < g_nlive; i++) {
+        if (abs(g_live_mhz[i] - mhz) > AUD_SAME_MHZ) continue;
+        if (i == 0 && g_dark_at >= 0 && now >= g_dark_at) return 0;
+        if (i == g_nlive - 1 && g_up_at >= 0 && now < g_up_at) return 0;
+        return 1;
+    }
+    return 0;
+}
+
+static void live_sched(void) {
+    static aud_tile_t c[AUD_CANDS_MAX];
+    static aud_sched_t s;
+    int rem;
+    /* the sweep's channels: the remembered one, the hits, Raceband, the rest of the common bands; one per frequency */
+    int n = aud_cands_build(SCAN, analog_band_index('E'), 0, c, &rem);
+    CHECK(rem == 0 && c[0].band == 'E' && c[0].ch == 1);
+    CHECK(c[1].mhz == 5658 && c[2].mhz == 5806 && c[3].mhz == 5880);   /* hits by strength: R1 -48, R5 -55, F8/R7 -60 */
+    int seen = 0;
+    for (int i = 0; i < n; i++) {
+        for (int k = 0; k < i; k++) CHECK(abs(c[i].mhz - c[k].mhz) > AUD_SAME_MHZ);
+        CHECK(c[i].mhz >= ANALOG_RADIO_MIN && c[i].mhz <= ANALOG_RADIO_MAX);
+        seen += c[i].mhz == 5917;                                       /* R8 is in */
+    }
+    CHECK(seen == 1 && n >= 30 && n <= 40);
+    printf("live: %d channels to sweep\n", n);
+
+    /* refresh budget: 1, 2 and 4 live of the sweep, at the radio's ~5.9 visits a second */
+    static const int LIVE[] = { 5658, 5732, 5806, 5880 };
+    for (int k = 1; k <= 4; k *= 2) {
+        n = aud_cands_build("", -1, 0, c, &rem);
+        aud_sched_init(&s, c, n, rem, 4);
+        g_sim_s = &s;
+        g_nlive = k;
+        memcpy(g_live_mhz, LIVE, sizeof LIVE);
+        g_dark_at = g_up_at = -1;
+        int64_t now = sim(&s, air_set, 0, 20000, NULL);            /* the first sweep and a settled while */
+        CHECK(s.swept && s.shown == k);
+        memset(g_visits, 0, sizeof g_visits);
+        unsigned scans = 0;
+        sim(&s, air_set, now, now + 60000, &scans);
+        double min = 1e9, max = 0;
+        for (int i = 0; i < k; i++) {
+            const double hz = g_visits[idx_of(&s, LIVE[i])] / 60.0;
+            if (hz < min) min = hz;
+            if (hz > max) max = hz;
+        }
+        const double sweep_s = (double)(n - k) * 60.0 / (scans ? scans : 1);
+        printf("live: %d live of %d channels: each tile %.2f-%.2f visits/s, %.2f sweep visits/s, a sweep of the rest %.1f s\n",
+               k, n, min, max, scans / 60.0, sweep_s);
+        const double share = s.shown < s.max ? (double)AUD_SCAN_OPEN / (AUD_SCAN_OPEN + 1) : (double)AUD_SCAN_FULL / (AUD_SCAN_FULL + 1);
+        const double want = 1000.0 / VISIT_MS * share / k;
+        CHECK(min > 0.9 * want && max < 1.1 * want);              /* blank channels take no visits of their own */
+    }
+
+    /* ranking: six live, four tiles: the remembered one first, then the strongest; the others wait as spares */
+    n = aud_cands_build("", analog_band_index('R'), 6, c, &rem);   /* R7 5880 */
+    aud_sched_init(&s, c, n, rem, 4);
+    g_sim_s = &s;
+    static const int SIX[] = { 5658, 5695, 5732, 5769, 5806, 5880 };
+    g_nlive = 6;
+    memcpy(g_live_mhz, SIX, sizeof SIX);
+    g_dark_at = g_up_at = -1;
+    int64_t now = sim(&s, air_set, 0, 15000, NULL);
+    CHECK(s.shown == 4 && s.slot[0] == rem);
+    for (int i = 0; i < s.n; i++)                                   /* nobody left out is stronger than a tile */
+        if (aud_sched_tile(&s, i) < 0 && s.live_ms[i] >= 0)
+            for (int t = 1; t < 4; t++) CHECK(s.score[i] <= s.score[s.slot[t]]);
+
+    /* a tile that goes blank: a spare takes its place within ~3 s */
+    const int first = s.slot[1];
+    g_live_mhz[0] = s.c[first].mhz;                                /* that one goes dark */
+    int k2 = 1;
+    for (int i = 0; i < 6; i++) if (SIX[i] != s.c[first].mhz) g_live_mhz[k2++] = SIX[i];
+    g_dark_at = now;
+    int64_t gone = -1;
+    for (int64_t t = now; t < now + 10000 && gone < 0; t = sim(&s, air_set, t, t + VISIT_MS, NULL))
+        if (aud_sched_tile(&s, first) < 0) gone = t;
+    printf("live: a blank tile was replaced after %.1f s, by %c%d\n", (gone - now) / 1000.0, s.c[s.slot[1]].band, s.c[s.slot[1]].ch);
+    CHECK(gone >= now + AUD_BLANK_MS - 1000 && gone <= now + AUD_BLANK_MS + 1000);    /* 3 s from its last picture */
+    CHECK(s.shown == 4 && s.live_ms[s.slot[1]] >= 0);
+
+    /* fewer live than tiles: a blank one with no spare goes, the others close up */
+    n = aud_cands_build("", -1, 0, c, &rem);
+    aud_sched_init(&s, c, n, rem, 4);
+    g_sim_s = &s;
+    g_nlive = 2;
+    g_live_mhz[0] = 5658; g_live_mhz[1] = 5806;
+    g_dark_at = g_up_at = -1;
+    now = sim(&s, air_set, 0, 15000, NULL);
+    CHECK(s.shown == 2);
+    g_dark_at = now;
+    now = sim(&s, air_set, now, now + 5000, NULL);
+    CHECK(s.shown == 1 && s.c[s.slot[0]].mhz == 5806);
+
+    /* a pilot who powers up is on a tile within a sweep of the rest */
+    g_nlive = 3;
+    g_live_mhz[0] = 5806; g_live_mhz[1] = 5658; g_live_mhz[2] = 5945;  /* E8 comes up */
+    g_dark_at = -1;
+    g_up_at = now;
+    int64_t up = -1;
+    for (int64_t t = now; t < now + 60000 && up < 0; t = sim(&s, air_set, t, t + VISIT_MS, NULL))
+        if (aud_sched_tile(&s, idx_of(&s, 5945)) >= 0) up = t;
+    printf("live: a new pilot was on a tile after %.1f s\n", (up - now) / 1000.0);
+    CHECK(up >= 0 && up - now <= (int64_t)n * VISIT_MS * (AUD_SCAN_OPEN + 1) + 1000);
+}
+
+/* the child in Live against the pretended radio: two pictures among the channels become the only two tiles */
+static void live_child(void) {
+    snprintf(g_dir, sizeof g_dir, "/tmp/tg-aud-XXXXXX");
+    assert(mkdtemp(g_dir));
+    snprintf(g_run, sizeof g_run, "%s/run", g_dir);
+    assert(mkdir(g_run, 0755) == 0);
+    char p[300];
+    snprintf(p, sizeof p, "%s/analog.conf", g_dir);
+    put(p, "mode=1\nband=R\nchannel=4\n");             /* R5, nothing on it */
+    g_settings[0] = 0;                                  /* no settings: Live, the default */
+    memset((void *)g_bright, 0, sizeof g_bright);
+    g_bright[5732 - 5000] = 75;                         /* R3 */
+    g_bright[5905 - 5000] = 60;                         /* E6 */
+    g_mute = g_stuck = 0;
+    pthread_t th;
+    start_child(&th);
+    snprintf(p, sizeof p, "%s/%s", g_run, TG_AUDIENCE_SOCKET);
+    int ring = -1;
+    const int s = connect_to(p, &ring);
+    uint8_t *map = mmap(NULL, AUD_MAP_SIZE, PROT_READ, MAP_SHARED, ring, 0);
+    assert(map != MAP_FAILED);
+    aud_row_t rows[AUD_TILES_MAX];
+    int tiles = 0;
+    int ok = 0;
+    for (int i = 0; i < 1000 && !ok; i++) {             /* the sweep finds them one after the other */
+        ok = status_until("ll", rows, &tiles, 1) == 0 && tiles == 2;
+        if (!ok) usleep(10000);
+    }
+    CHECK(ok && aud_hdr(map)->tiles == 2);
+    const int r3 = rows[0].mhz == 5732 ? 0 : 1;
+    CHECK(rows[r3].band == 'R' && rows[r3].ch == 3 && rows[1 - r3].band == 'E' && rows[1 - r3].ch == 6);
+    printf("live child: tiles %c%d %c%d\n", rows[0].band, rows[0].ch, rows[1].band, rows[1].ch);
+    char line[32];
+    snprintf(line, sizeof line, "pick %d\n", 1 - r3);
+    CHECK(send(s, line, strlen(line), 0) == (ssize_t)strlen(line));
+    end_child(th);
+    CHECK(g_rc == 0);
+    char cmd[512];
+    snprintf(p, sizeof p, "%s/analog.cmd", g_dir);
+    CHECK(get(p, cmd, sizeof cmd) > 0 && strstr(cmd, "set-mode analog band E ch 6 freq 5905") != NULL);
+    close(s);
+    munmap(map, AUD_MAP_SIZE);
+    close(ring);
+    memset((void *)g_bright, 0, sizeof g_bright);
+    rm_rf(g_dir);
+}
+
 int main(void) {
     tile_set();
     scale();
@@ -1036,12 +1229,16 @@ int main(void) {
     ring();
     pick_tile();
     clean();
+    live_sched();
+    fixed_settings();
     end_to_end();
     idle();
     early();
     adapt();
     watchdog();
     settings_files();
+    live_child();
+    rm_rf(g_fixed_dir);
     if (fails) { printf("%d checks failed\n", fails); return 1; }
     puts("ok");
     return 0;

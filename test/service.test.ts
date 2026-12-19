@@ -48,8 +48,8 @@ test("the Audience is declared: bin, menu entry after the ones C code counts, se
   assert.ok(priority("audience") > priority("channels"), "the Audience is listed above the channel list");
   assert.equal(mod.sections.audience.label, "Audience");
   const c = mod.config;
-  assert.deepEqual(c.audience_channels.options, ["Detected", "Raceband", "Fatshark", "Boscam A", "Boscam B", "Boscam E"]);
-  assert.equal(c.audience_channels.default, "Detected");
+  assert.deepEqual(c.audience_channels.options, ["Live", "Detected", "Raceband", "Fatshark", "Boscam A", "Boscam B", "Boscam E"]);
+  assert.equal(c.audience_channels.default, "Live");
   assert.deepEqual(c.audience_dwell.options, ["Snapshot", "Smooth"]);
   assert.equal(c.audience_dwell.default, "Snapshot");
   assert.equal(c.audience_colour.type, "bool");
