@@ -41,6 +41,7 @@
 #include "pace.h"
 #include "picture.h"
 #include "cast.h"
+#include "audtile.h"
 #include "fields.h"
 #include "radio.h"
 #include "scan.h"
@@ -215,12 +216,31 @@ static const char *shape_name(int shape) {
     return shape == PIC_SHAPE_169 ? "16:9" : shape == PIC_SHAPE_2X ? "Native 2x" : "4:3";
 }
 
+static void flight_log(const char *f, ...);
 static void show_black(void) {
     screen_buf_t *b = screen_get();
     if (!b) return;
     memset(b->y, 16, (size_t)b->stride * g_height);
     memset(b->uv, 128, (size_t)b->stride * g_height / 2);
     screen_push(b);
+}
+
+/* The audience's picked tile, scaled to the picture, shown until the first decoded field replaces it: the panel does
+ * not go black between the grid and the locked picture. */
+static void show_start_tile(int mhz) {
+    const char *root = getenv("TG_RUN_ROOT");
+    char path[300];
+    snprintf(path, sizeof path, "%s/analog/%s", root && *root ? root : TG_PATH_RUN, AUD_PICK_FILE);
+    FILE *f = fopen(path, "rb");
+    if (!f) { show_black(); return; }
+    static uint8_t raw[sizeof(aud_pick_t)], tile[AUD_TILE_BYTES];
+    const size_t n = fread(raw, 1, sizeof raw, f);
+    fclose(f);
+    unlink(path);                       /* one picture takes it; a stale one never shows */
+    screen_buf_t *b = aud_pick_parse(raw, n, mhz, tile) ? screen_get() : NULL;
+    if (!b) { show_black(); return; }
+    aud_tile_to_picture(tile, b->y, b->uv, b->stride, g_width, g_height);
+    if (screen_push(b) != 0) show_black();
 }
 
 /* Screen Cast's copy of a shown field, on a thread of its own: on the scaler's it took the time in which the next field's
@@ -343,7 +363,10 @@ static void *scaler(void *arg) {
         } else if (b && state == SHOW) {
             const int ok = screen_push(b) == 0;
             const uint64_t lat = now_us() - f->t_us;
-            if (ok) { g_out.shown++; g_out.lat_sum += lat; if (lat > g_out.lat_max) g_out.lat_max = lat; }
+            if (ok) {
+                if (!g_out.shown) flight_log("first picture shown, t=%llu", (unsigned long long)(now_us() / 1000));
+                g_out.shown++; g_out.lat_sum += lat; if (lat > g_out.lat_max) g_out.lat_max = lat;
+            }
             g_out.scale_us += busy;
         } else if (b) screen_put_back(b);
         if (state == SHOW) cast_hand(f);
@@ -1095,7 +1118,8 @@ int main(int argc, char **argv) {
         snprintf(cast_path, sizeof cast_path, "%s/analog/%s", root && *root ? root : TG_PATH_RUN, TG_CAST_SOCKET);
         (void)cast_open(cast_path, set.shape == PIC_SHAPE_169);
     }
-    show_black();
+    if (!file) show_start_tile(mhz);
+    else show_black();
     int h, v;
     if (g_status) beside_status(g_clock, sizeof g_clock, "radio-clock");
     clock_read();
@@ -1128,7 +1152,7 @@ int main(int argc, char **argv) {
         if (iqcap_start(&iq) < 0) fprintf(stderr, "iqcap: not available\n");
     }
     if (!file && g_status) hud_start(hud_sample, TG_PATH_CONFIG "/" SETTINGS_FILE);   /* before first_in_line: not real-time */
-    if (!file && g_status) flight_log("picture starts: %s, %d MHz, %s MHz wide, gain %d, %s", g_name, mhz, (flags & IQP_F_BW(15)) == IQP_F_BW(5) ? "20" : "10", g_gain, shape_name(set.shape));
+    if (!file && g_status) flight_log("picture starts: %s, %d MHz, %s MHz wide, gain %d, %s, t=%llu", g_name, mhz, (flags & IQP_F_BW(15)) == IQP_F_BW(5) ? "20" : "10", g_gain, shape_name(set.shape), (unsigned long long)(now_us() / 1000));
     if (!file && g_status && (flags & (IQP_F_COMBINE | IQP_F_FOUR)))
         flight_log("antennas: %s combined%s", (flags & IQP_F_FOUR) ? "all four" : "the best two",
                    (flags & IQP_F_CP_OFFLOAD) ? " (CP offload)" : "");

@@ -46,6 +46,7 @@ static struct {
     pthread_mutex_t mu; pthread_cond_t cv;
     radio_frame_t *ring; unsigned wr, rd;
     int gain_want, gain_now, gain_ok;
+    int tuned;                          /* nf the radio is on now, 0: not known */
     uint32_t epoch, epoch_wait;         /* radio_frame_t.gain_epoch; frames until it counts the last change */
     int gain_in;                        /* radio_frame_t.gain */
     int hasty;                          /* only looking: the stock firmware never answers */
@@ -221,6 +222,8 @@ int radio_open(void) {
     R.gain_ok = gain_known();
     if (!R.gain_ok) fprintf(stderr, "radio: unknown firmware, the gain stays automatic\n");
     else R.gain_want = 0;
+    uint32_t v = 0;
+    R.tuned = read_word(TUNED, &v) == 0 ? (int)(v & 0xffffu) : 0;
     if (R.buf && R.ring) return 0;
     release();
     return -1;
@@ -229,12 +232,19 @@ int radio_open(void) {
 int radio_tune(int mhz) {
     uint32_t st = 1;
     if (mhz < 5470 || mhz > 5969) return -1;
+    const uint32_t nf = 2284u + (uint32_t)(mhz - 5470);
+    /* the gain tables are written while the search is held; radio_start's pk_start releases the search and opens the
+     * new window, so it takes the new gain */
     if (R.gain_ok && gain_set_idle(R.gain_want) < 0) return -1;     /* tuning opens a window with it */
     R.gain_now = R.gain_want;
+    if (R.tuned == (int)nf) {           /* an audience child left the radio here: no tune, no CUR_NF wait, no 35 ms */
+        fprintf(stderr, "radio: %d MHz was already tuned\n", mhz);
+        return 0;
+    }
     /* just after the radio's start its search takes a second or two to begin */
     for (int i = 0; i < 5; i++) {
-        if (command(CMD_TUNE, 2284u + (uint32_t)(mhz - 5470), &st) < 0) return -1;
-        if (st == 0) return 0;
+        if (command(CMD_TUNE, nf, &st) < 0) return -1;
+        if (st == 0) { R.tuned = (int)nf; return 0; }
     }
     return -1;
 }
@@ -585,5 +595,11 @@ void radio_close(void) {
     if (R.gain_ok && gain_set_idle(RADIO_GAIN_NONE) < 0) fprintf(stderr, "radio: the stock gains were not restored\n");
     /* not back to O4's channels: it would link with an aircraft. Leaving analog restarts the radio anyway. */
     if (command(CMD_TUNE, PARK, NULL) < 0) fprintf(stderr, "radio: its search did not leave the channel\n");
+    release();
+}
+
+void radio_close_tuned(void) {
+    if (R.fd < 0) return;
+    radio_stop();
     release();
 }

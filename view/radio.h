@@ -59,5 +59,6 @@ void radio_fields(uint32_t run, uint32_t at, uint32_t len16);
 void radio_stats(radio_stats_t *s);
 void radio_stop(void);                  /* stream off, the O4 search runs again */
 void radio_close(void);                 /* stop, and the stock channels back */
+void radio_close_tuned(void);           /* stop and let go as it is: tuned channel and gain stay for the next child */
 uint64_t now_us(void);
 #endif

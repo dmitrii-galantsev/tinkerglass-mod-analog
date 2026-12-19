@@ -128,6 +128,26 @@ static int child(int argc, char **argv) {
 #define R5 "set-mode analog band R ch 5 freq 5806\n"
 #define R6 "set-mode analog band R ch 6 freq 5843\n"
 
+/* Every service line carries the monotonic ms, so a pick's lines line up with the child's and the picture's. */
+static void service_lines_have_a_stamp(void) {
+    char p[128], b[512];
+    snprintf(p, sizeof p, "%s/service.log", g_dir);
+    const int was = dup(STDERR_FILENO), fd = open(p, O_RDWR | O_CREAT | O_TRUNC, 0644);
+    if (fd < 0) { fails++; return; }
+    dup2(fd, STDERR_FILENO);
+    close(fd);
+    say("asked for the audience");
+    say("the audience ended: back to the picture");
+    fflush(stderr);
+    dup2(was, STDERR_FILENO);
+    close(was);
+    const int n = get(p, b, sizeof b);
+    CHECK(n > 0 && !strncmp(b, "service: t=", 11));
+    char *a = strstr(b, "service: t="), *e = a ? strstr(a + 1, "service: t=") : NULL;
+    CHECK(a && e && strstr(e, "the audience ended: back to the picture"));
+    CHECK(a && e && strtoll(a + 11, NULL, 10) <= strtoll(e + 11, NULL, 10));     /* the same clock, never backwards */
+}
+
 static void log_stays_small(void) {
     char p[128];
     snprintf(p, sizeof p, "%s/service.log", g_dir);
@@ -680,7 +700,7 @@ int main(int argc, char **argv) {
     if (!mkdtemp(g_dir)) return 1;
     snprintf(g_settings, sizeof g_settings, "%s/settings.conf", g_dir);
     setenv("SETTINGS", g_settings, 1);
-    giving_up_keeps_unknown_keys();
+    giving_up_keeps_unknown_keys(); service_lines_have_a_stamp();
     log_stays_small(); log_stays_small_while_viewing(); linked_radio_is_loaded_again(); no_command_is_lost(); half_a_command_is_taken_back(); giving_up_spares_a_newer_choice(); an_armed_aircraft_keeps_its_radio(); nor_is_it_taken_by_a_second_try(); commands(); view_retune_leave(); a_clock_that_stays_is_no_reason_to_stop(); search_then_choose(); live_spectrum_then_choose(); live_spectrum_no_ipc_keeps_mode(); live_spectrum_stops_when_requester_gone(); crashes_end_in_digital(); hang_is_restarted();
     stop_always_restores(); radio_that_does_not_load(); after_a_killed_service(); only_one(); list_gets_the_plane();
     narrow_after_wide_gets_a_fresh_radio(); search_without_samples_gets_a_fresh_radio();

@@ -73,12 +73,15 @@ static struct {
     aud_tile_t tile[AUD_TILES_MAX];
     int tiles;
     uint8_t *map;
-    int fd, listen_fd;
-    char sock[300], status[300], cmd[300], conf[300], alive[300];
+    int fd, listen_fd, wake[2];         /* teardown wakes the service thread out of its poll */
+    char sock[300], status[300], cmd[300], conf[300], alive[300], pick[300];
     pthread_t th;
     _Atomic int quit;                   /* the service thread ends */
     _Atomic int end;                    /* a pick or a stop: the hop loop ends */
     _Atomic int round_hop_ms;
+    _Atomic int sel_want;               /* a slot the ring just moved to: visit it after this one, not a round later */
+    _Atomic int pick_want;              /* a picked slot + 1: tune there before leaving, for the picture */
+    _Atomic int leave_tuned;            /* a pick or a stop: the picture child takes the radio tuned, not parked */
     _Atomic unsigned visits;            /* the hop loop's progress: the service's watchdog is told only while it moves */
 } A;
 
@@ -153,18 +156,34 @@ static void control(const char *line) {
     switch (aud_ctl_parse(line, A.tiles, &slot)) {
     case AUD_CTL_SEL:
         atomic_store_explicit(&aud_hdr(A.map)->selected, (uint32_t)slot, memory_order_relaxed);
+        atomic_store(&A.sel_want, slot);
         break;
-    case AUD_CTL_PICK:
+    case AUD_CTL_PICK: {
+        /* the tile as the grid last showed it, for the picture child to put on the panel until it locks */
+        if (A.pick[0]) {
+            static uint8_t hand[AUD_TILE_BYTES], file[sizeof(aud_pick_t)];
+            aud_slot_t m;
+            if (aud_ring_read(A.map, slot, &m, hand) == 0 && m.state != AUD_NONE) {
+                aud_pick_format(file, A.tile[slot].mhz, A.tile[slot].band, A.tile[slot].ch, hand);
+                if (files_replace(A.pick, (const char *)file, sizeof file) != 0) fprintf(stderr, "audience: the tile was not saved for the picture\n");
+            }
+        } else fprintf(stderr, "audience: the tile was not saved for the picture\n");
         aud_pick_line(&A.tile[slot], cmd, sizeof cmd);
         if (cmd_append(A.cmd, cmd) == 0) {
-            fprintf(stderr, "audience: picked %c%d %d MHz\n", A.tile[slot].band, A.tile[slot].ch, A.tile[slot].mhz);
+            fprintf(stderr, "audience: t=%lld picked %c%d %d MHz\n", (long long)mono_ms(), A.tile[slot].band, A.tile[slot].ch, A.tile[slot].mhz);
             if (remember(&A.tile[slot]) != 0) fprintf(stderr, "audience: %c%d was not saved\n", A.tile[slot].band, A.tile[slot].ch);
+            atomic_store(&A.pick_want, slot + 1);
+            atomic_store(&A.leave_tuned, 1);
             atomic_store(&A.end, 1);
         } else fprintf(stderr, "audience: pick: %s was not written\n", A.cmd);
         break;
+    }
     case AUD_CTL_STOP:
-        if (cmd_append(A.cmd, "audience stop") == 0) atomic_store(&A.end, 1);
-        else fprintf(stderr, "audience: stop: %s was not written\n", A.cmd);
+        if (cmd_append(A.cmd, "audience stop") == 0) {
+            fprintf(stderr, "audience: t=%lld stop\n", (long long)mono_ms());
+            atomic_store(&A.leave_tuned, 1);
+            atomic_store(&A.end, 1);
+        } else fprintf(stderr, "audience: stop: %s was not written\n", A.cmd);
         break;
     default:
         break;
@@ -221,13 +240,15 @@ static void *service_thread(void *unused) {
     int64_t next_mosaic = 0, status_at = 0, alive_at = 0;
     unsigned status_cycle = ~0u, visits = 0;
     while (!atomic_load(&A.quit)) {
-        struct pollfd pf[1 + AUD_CLIENTS_MAX];
+        struct pollfd pf[2 + AUD_CLIENTS_MAX];
         pf[0] = (struct pollfd){ .fd = A.listen_fd, .events = POLLIN };
-        for (int i = 0; i < n; i++) pf[1 + i] = (struct pollfd){ .fd = cl[i], .events = POLLIN };
+        pf[1] = (struct pollfd){ .fd = A.wake[0], .events = POLLIN };
+        for (int i = 0; i < n; i++) pf[2 + i] = (struct pollfd){ .fd = cl[i], .events = POLLIN };
         const int polled = n;
-        if (poll(pf, (nfds_t)(1 + polled), 50) > 0) {
+        if (poll(pf, (nfds_t)(2 + polled), 50) > 0) {
+            if (pf[1].revents & POLLIN) { char b[16]; while (read(A.wake[0], b, sizeof b) > 0) { } }
             for (int i = polled - 1; i >= 0; i--) {         /* downwards: a removed client is replaced by one already handled */
-                if (!(pf[1 + i].revents & (POLLIN | POLLHUP | POLLERR | POLLNVAL))) continue;
+                if (!(pf[2 + i].revents & (POLLIN | POLLHUP | POLLERR | POLLNVAL))) continue;
                 const ssize_t r = recv(cl[i], buf[i] + len[i], sizeof buf[i] - 1 - (size_t)len[i], MSG_DONTWAIT);
                 if (r > 0) {
                     len[i] += (int)r;
@@ -242,7 +263,7 @@ static void *service_thread(void *unused) {
                     if (len[i] >= (int)sizeof buf[i] - 1) len[i] = 0;     /* a line that long is nobody's */
                     continue;
                 }
-                if (r < 0 && (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR) && !(pf[1 + i].revents & (POLLHUP | POLLERR | POLLNVAL))) continue;
+                if (r < 0 && (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR) && !(pf[2 + i].revents & (POLLHUP | POLLERR | POLLNVAL))) continue;
                 close(cl[i]);
                 --n;
                 cl[i] = cl[n]; len[i] = len[n]; memcpy(buf[i], buf[n], sizeof buf[i]);
@@ -418,7 +439,11 @@ static char *slurp(const char *path) {
 
 static void teardown(int have_thread) {
     atomic_store(&A.quit, 1);
+    if (A.wake[1] >= 0 && write(A.wake[1], "x", 1) < 0) { }
     if (have_thread) pthread_join(A.th, NULL);
+    if (A.wake[0] >= 0) close(A.wake[0]);
+    if (A.wake[1] >= 0) close(A.wake[1]);
+    A.wake[0] = A.wake[1] = -1;
     cast_close();
     if (A.listen_fd >= 0) close(A.listen_fd);
     if (A.sock[0]) unlink(A.sock);
@@ -430,11 +455,16 @@ static void teardown(int have_thread) {
 int audience_run(const char *dir, const char *run, const volatile int *stop) {
     memset(&A, 0, sizeof A);
     A.fd = A.listen_fd = -1;
+    A.wake[0] = A.wake[1] = -1;
+    A.sel_want = -1;
+    A.pick_want = 0;
+    A.leave_tuned = 0;
     snprintf(A.sock, sizeof A.sock, "%s/%s", run, TG_AUDIENCE_SOCKET);
     snprintf(A.status, sizeof A.status, "%s/%s", run, TG_AUDIENCE_STATUS);
     snprintf(A.cmd, sizeof A.cmd, "%s/analog.cmd", dir);
     snprintf(A.conf, sizeof A.conf, "%s/analog.conf", dir);
     snprintf(A.alive, sizeof A.alive, "%s/analog.status", dir);
+    snprintf(A.pick, sizeof A.pick, "%s/%s", run, AUD_PICK_FILE);
     char path[300];
     char *conf_text = slurp(A.conf);                    /* the state file: mode and the remembered channel */
     snprintf(path, sizeof path, "%s", AUD_SETTINGS);
@@ -478,6 +508,11 @@ int audience_run(const char *dir, const char *run, const volatile int *stop) {
     char cast_path[300];
     snprintf(cast_path, sizeof cast_path, "%s/%s", run, TG_CAST_SOCKET);
     if (cast_open(cast_path, 0) < 0) fprintf(stderr, "audience: no mosaic for Screen Cast\n");
+    if (pipe2(A.wake, O_CLOEXEC | O_NONBLOCK) < 0) {
+        teardown(0);
+        radio_close();
+        return 1;
+    }
     /* before first_in_line: the service thread is not real-time */
     if (pthread_create(&A.th, NULL, service_thread, NULL) != 0) {
         teardown(0);
@@ -485,8 +520,8 @@ int audience_run(const char *dir, const char *run, const volatile int *stop) {
         return 1;
     }
     first_in_line(PRIO_WORK);
-    fprintf(stderr, "audience: %d tiles, %s, %s, %u ms a visit at most\n", A.tiles, conf.smooth ? "smooth" : "snapshot",
-            conf.colour ? "colour" : "luma", dwell);
+    fprintf(stderr, "audience: t=%lld %d tiles, %s, %s, %u ms a visit at most\n", (long long)mono_ms(), A.tiles,
+            conf.smooth ? "smooth" : "snapshot", conf.colour ? "colour" : "luma", dwell);
 
     int gain[AUD_TILES_MAX], have[AUD_TILES_MAX] = { 0 }, slot = 0, rc = 0, empty = 0;
     for (int i = 0; i < A.tiles; i++) gain[i] = clamp_gain(A.tile[i].level > 0 ? aud_gain_for(A.tile[i].level) : AUD_SCAN_GAIN);
@@ -519,7 +554,7 @@ int audience_run(const char *dir, const char *run, const volatile int *stop) {
         /* a radio that gave nothing for a whole round needs a new load, as for a search that measures nothing */
         empty = v.failed || !v.frames ? empty + 1 : 0;
         if (empty >= (A.tiles > 2 ? A.tiles : 2)) {
-            fprintf(stderr, "audience: the radio gave nothing\n");
+            fprintf(stderr, "audience: t=%lld the radio gave nothing\n", (long long)mono_ms());
             rc = SCAN_DEAF;
             break;
         }
@@ -544,7 +579,11 @@ int audience_run(const char *dir, const char *run, const volatile int *stop) {
         if (v.good) streak[slot] = 0;
         else if (!v.failed && streak[slot] < 2) streak[slot]++;
         due[slot] = sweep + (1u << streak[slot]);
-        if (++slot == A.tiles) {
+        const int sw = atomic_exchange(&A.sel_want, -1);
+        if (sw >= 0 && sw < A.tiles && sw != slot) {
+            slot = sw;                      /* the ring moved: show that channel next, even if it is backed off */
+            if (due[slot] > sweep) due[slot] = sweep;
+        } else if (++slot == A.tiles) {
             slot = 0;
             sweep++;
             if (round_hops) atomic_store(&A.round_hop_ms, round_sum / round_hops);
@@ -553,14 +592,30 @@ int audience_run(const char *dir, const char *run, const volatile int *stop) {
         }
         const int64_t now = mono_ms();
         if (now - log_at >= LOG_MS) {
-            fprintf(stderr, "audience: %d tiles, %u hops, hop ms mean %.0f max %u, visit ms mean %.0f, %u fields, %u misses, %u radio restarts\n",
-                    A.tiles, S.hops, S.hops ? (double)S.hop_sum / S.hops : 0.0, S.hop_max, S.hops ? (double)S.visit_sum / S.hops : 0.0,
+            fprintf(stderr, "audience: t=%lld %d tiles, %u hops, hop ms mean %.0f max %u, visit ms mean %.0f, %u fields, %u misses, %u radio restarts\n",
+                    (long long)now, A.tiles, S.hops, S.hops ? (double)S.hop_sum / S.hops : 0.0, S.hop_max, S.hops ? (double)S.visit_sum / S.hops : 0.0,
                     S.fields, S.misses, S.restarts);
             memset(&S, 0, sizeof S);
             log_at = now;
         }
     }
+    fprintf(stderr, "audience: t=%lld end\n", (long long)mono_ms());
+    /* A pick or a stop is followed straight away by the picture child: leave the radio on the picked channel, tuned
+     * and with our gain, instead of restoring the stock gains and parking it, only for the picture to tune again. */
+    const int swept = atomic_load(&A.leave_tuned) && rc == 0;
+    const int ps = atomic_load(&A.pick_want) - 1;
+    if (swept && ps >= 0 && ps < A.tiles && H.last_mhz != A.tile[ps].mhz) {
+        const int64_t wait = aud_hop_wait_ms(H.last_tune_ms, mono_ms(), AUD_MIN_HOP_MS);
+        if (wait > 0) usleep((useconds_t)wait * 1000);
+        H.last_tune_ms = mono_ms();
+        radio_gain(gain[ps]);
+        if (radio_tune(A.tile[ps].mhz) == 0) { H.last_mhz = A.tile[ps].mhz; H.last_gain = gain[ps]; }
+    }
     teardown(1);
-    radio_close();
+    if (swept) {
+        radio_close_tuned();
+        fprintf(stderr, "audience: t=%lld left tuned %d MHz\n", (long long)mono_ms(), H.last_mhz);
+    } else radio_close();
+    fprintf(stderr, "audience: t=%lld ended\n", (long long)mono_ms());
     return rc;
 }

@@ -48,6 +48,7 @@ typedef struct {
 static struct {
     int fd;
     int listen_fd;
+    int wake[2];                    /* cast_close wakes the thread out of its poll */
     pthread_t thread;
     int started;
     _Atomic int stop;
@@ -126,13 +127,15 @@ static void *cast_thread(void *unused) {
     unsigned rounds = 0;
     while (!atomic_load_explicit(&C.stop, memory_order_relaxed)) {
         if (++rounds % 5 == 0) keep_name();
-        struct pollfd pf[1 + TG_CAST_CLIENTS_MAX];
+        struct pollfd pf[2 + TG_CAST_CLIENTS_MAX];
         pf[0] = (struct pollfd){ .fd = C.listen_fd, .events = POLLIN };
-        for (int i = 0; i < n; i++) pf[1 + i] = (struct pollfd){ .fd = clients[i], .events = POLLIN };
+        pf[1] = (struct pollfd){ .fd = C.wake[0], .events = POLLIN };
+        for (int i = 0; i < n; i++) pf[2 + i] = (struct pollfd){ .fd = clients[i], .events = POLLIN };
         const int polled = n;               /* a client accepted below has no pf entry this round */
-        if (poll(pf, (nfds_t)(1 + polled), 200) <= 0) continue;
+        if (poll(pf, (nfds_t)(2 + polled), 200) <= 0) continue;
+        if (pf[1].revents & POLLIN) { char b[16]; while (read(C.wake[0], b, sizeof b) > 0) { } }
         for (int i = 0; i < polled; i++) {
-            if (!(pf[1 + i].revents & (POLLIN | POLLHUP | POLLERR | POLLNVAL))) continue;
+            if (!(pf[2 + i].revents & (POLLIN | POLLHUP | POLLERR | POLLNVAL))) continue;
             char b[64];
             ssize_t r = recv(clients[i], b, sizeof b, MSG_DONTWAIT);
             int gone = r == 0 || (r < 0 && errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR) ||
@@ -191,6 +194,7 @@ int cast_open(const char *socket_path, int wide) {
     memset(&C, 0, sizeof C);
     C.fd = -1;
     C.listen_fd = -1;
+    C.wake[0] = C.wake[1] = -1;
     C.width = TG_CAST_WIDTH;
     C.height = wide ? TG_CAST_HEIGHT_169 : TG_CAST_HEIGHT_43;
     C.frame_bytes = (size_t)C.width * (size_t)C.height * 3 / 2;
@@ -234,6 +238,7 @@ int cast_open(const char *socket_path, int wide) {
     snprintf(C.path, sizeof C.path, "%s", socket_path);
     C.listen_fd = listen_on(C.path, &C.listen_ino);
     if (C.listen_fd < 0) goto fail;
+    if (pipe2(C.wake, O_CLOEXEC | O_NONBLOCK) < 0) goto fail;
     atomic_store(&C.stop, 0);
     atomic_store(&C.clients, 0);
     C.next_us = 0;
@@ -244,6 +249,9 @@ int cast_open(const char *socket_path, int wide) {
 
 fail:
     if (C.listen_fd >= 0) close(C.listen_fd);
+    if (C.wake[0] >= 0) close(C.wake[0]);
+    if (C.wake[1] >= 0) close(C.wake[1]);
+    C.wake[0] = C.wake[1] = -1;
     munmap(C.map, C.map_size);
     close(C.fd);
     C.listen_fd = C.fd = -1;
@@ -254,8 +262,12 @@ fail:
 void cast_close(void) {
     if (!C.started) return;
     atomic_store(&C.stop, 1);
+    if (C.wake[1] >= 0 && write(C.wake[1], "x", 1) < 0) { }
     pthread_join(C.thread, NULL);
     C.started = 0;
+    if (C.wake[0] >= 0) close(C.wake[0]);
+    if (C.wake[1] >= 0) close(C.wake[1]);
+    C.wake[0] = C.wake[1] = -1;
     if (C.listen_fd >= 0) close(C.listen_fd);
     struct stat st;
     if (C.path[0] && stat(C.path, &st) == 0 && st.st_ino == C.listen_ino) unlink(C.path);

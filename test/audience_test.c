@@ -14,6 +14,7 @@ static char g_settings[240];            /* the mod's settings file (TG_PATH_CONF
 #include <ftw.h>
 #include <math.h>
 #include <sys/wait.h>
+#include <time.h>
 
 static int fails;
 #define CHECK(c) do { if (!(c)) { printf("FAIL %s:%d %s\n", __func__, __LINE__, #c); fails++; } } while (0)
@@ -23,6 +24,7 @@ static int fails;
 static const double PL = FS / 15734.2657;
 static const double US = FS / 1e6;
 static _Atomic int g_mhz, g_streaming, g_mute, g_tunes, g_starts, g_stuck;   /* stuck: radio_tune does not return */
+static _Atomic int g_trace[1024], g_trace_n;                                  /* channel of each tune, in order */
 static double g_n0, g_phase;
 static long g_fed;
 static uint64_t g_rs = 88172645463325252ull;
@@ -46,11 +48,18 @@ static double video(double n, double b) {
     return -0.65;
 }
 
+static _Atomic int g_closes, g_tuned_closes;
 int radio_open(void) { return 0; }
-void radio_close(void) { g_streaming = 0; }
+void radio_close(void) { g_streaming = 0; g_closes++; }
+void radio_close_tuned(void) { g_streaming = 0; g_tuned_closes++; }
 void radio_gain(int db) { (void)db; }
 void radio_gain_again(int db) { (void)db; }
-int radio_tune(int mhz) { usleep(5000); while (g_stuck) usleep(1000); g_mhz = mhz; g_tunes++; return 0; }
+int radio_tune(int mhz) {
+    usleep(5000); while (g_stuck) usleep(1000);
+    const int n = atomic_load(&g_trace_n);
+    if (n < 1024) { atomic_store(&g_trace[n], mhz); atomic_store(&g_trace_n, n + 1); }
+    g_mhz = mhz; g_tunes++; return 0;
+}
 int radio_start(int antennas, uint32_t flags) {
     (void)antennas; (void)flags;
     g_streaming = !g_mute;
@@ -396,6 +405,48 @@ static void ring(void) {
     g_ring_stop = 0;
 }
 
+/* ---- the picked tile handed to the picture child ---- */
+static void pick_tile(void) {
+    static uint8_t tile[AUD_TILE_BYTES], file[sizeof(aud_pick_t)], out[AUD_TILE_BYTES];
+    for (int y = 0; y < AUD_H; y++)
+        for (int x = 0; x < AUD_W; x++) tile[y * AUD_W + x] = (uint8_t)((x * 3 + y * 5) & 255);
+    for (int i = 0; i < AUD_W * AUD_H / 4; i++) {
+        tile[AUD_W * AUD_H + 2 * i] = (uint8_t)((i + 7) & 255);
+        tile[AUD_W * AUD_H + 2 * i + 1] = (uint8_t)((i * 3 + 11) & 255);
+    }
+    aud_pick_format(file, 5880, 'R', 7, tile);
+    CHECK(aud_pick_parse(file, sizeof file, 5880, out) == 1 && !memcmp(out, tile, AUD_TILE_BYTES));
+    CHECK(aud_pick_parse(file, sizeof file, 5806, NULL) == 0);
+    CHECK(aud_pick_parse(file, sizeof file - 1, 5880, NULL) == 0);
+    file[0] ^= 1;
+    CHECK(aud_pick_parse(file, sizeof file, 5880, NULL) == 0);
+    file[0] ^= 1;
+
+    /* 2x the tile: exactly every second pixel of the source */
+    static uint8_t y2[640 * 480], uv2[640 * 240];
+    aud_tile_to_picture(tile, y2, uv2, 640, 640, 480);
+    for (int y = 0; y < 480; y += 71)
+        for (int x = 0; x < 640; x += 67) CHECK(y2[y * 640 + x] == tile[(y / 2) * AUD_W + x / 2]);
+    for (int y = 0; y < 240; y += 37)
+        for (int x = 0; x < 640; x += 41) {
+            const int sx = (x / 2) * (AUD_W / 2) / (640 / 2), sy = y * (AUD_H / 2) / 240;
+            CHECK(uv2[y * 640 + x] == tile[AUD_W * AUD_H + sy * AUD_W + 2 * sx + (x & 1)]);
+        }
+    /* the 4:3 picture: nearest neighbour against the exact source pixel of each destination pixel */
+    static uint8_t bigy[1440 * 1080], biguv[1440 * 540];
+    aud_tile_to_picture(tile, bigy, biguv, 1440, 1440, 1080);
+    for (int y = 0; y < 1080; y += 53)
+        for (int x = 0; x < 1440; x += 97) {
+            const int sx = (int)((long)x * AUD_W / 1440), sy = (int)((long)y * AUD_H / 1080);
+            CHECK(bigy[(size_t)y * 1440 + x] == tile[sy * AUD_W + sx]);
+        }
+    for (int y = 0; y < 540; y += 29)
+        for (int x = 0; x < 1440; x += 61) {
+            const int p = (x / 2) * 160 / 720, sy = (int)((long)y * 120 / 540);
+            CHECK(biguv[(size_t)y * 1440 + x] == tile[AUD_W * AUD_H + sy * AUD_W + 2 * p + (x & 1)]);
+        }
+}
+
 /* ---- the child with a pretended radio ---- */
 static char g_dir[120], g_run[200];
 static volatile int g_stop;
@@ -523,10 +574,24 @@ static void end_to_end(void) {
     munmap(cmap, (size_t)cst.st_size);
     close(cring);
 
-    /* sel through the socket */
-    CHECK(send(s, "sel 6\n", 6, 0) == 6);
-    for (int i = 0; i < 300 && atomic_load(&h->selected) != 6; i++) usleep(10000);
-    CHECK(atomic_load(&h->selected) == 6);
+    /* sel through the socket: the ring's new channel is visited next, not a round later, so a pick lands warm */
+    {
+        static const int RMHZ[8] = { 5658, 5695, 5732, 5769, 5806, 5843, 5880, 5917 };
+        int cur = 0;
+        while (cur < 8 && RMHZ[cur] != atomic_load(&g_mhz)) cur++;
+        CHECK(cur < 8);
+        const int target = (cur + 4) % 8, want_mhz = RMHZ[target];
+        const int n0 = atomic_load(&g_trace_n);
+        char line[24];
+        const int ln = snprintf(line, sizeof line, "sel %d\n", target);
+        CHECK(send(s, line, (size_t)ln, 0) == ln);
+        for (int i = 0; i < 300 && atomic_load(&h->selected) != (uint32_t)target; i++) usleep(10000);
+        CHECK(atomic_load(&h->selected) == (uint32_t)target);
+        for (int i = 0; i < 400 && atomic_load(&g_trace_n) < n0 + 2; i++) usleep(5000);
+        const int n = atomic_load(&g_trace_n);
+        CHECK(n >= n0 + 2 && n0 + 2 <= 1024);
+        CHECK(atomic_load(&g_trace[n0]) == want_mhz || atomic_load(&g_trace[n0 + 1]) == want_mhz);
+    }
 
     /* R3 goes away: its tile keeps its last picture and is marked stale; R1 stays live */
     static uint8_t kept[AUD_TILE_BYTES];
@@ -542,10 +607,38 @@ static void end_to_end(void) {
     CHECK(memcmp(px, kept, sizeof px) == 0);                        /* the last good picture, untouched */
     CHECK(rows[2].age_ms > 0);
 
-    /* pick: the line is appended and the child ends with 0 */
+    /* R7 gets a picture, so a pick of it hands a tile to the picture child */
+    g_bright[5880 - 5000] = 75;
+    const unsigned cyc7 = atomic_load(&h->cycle);
+    CHECK(status_until("lnsnlnln", rows, &tiles, cyc7 + 1) == 0);
+    static uint8_t picked[AUD_TILE_BYTES];
+    {
+        aud_slot_t pm;
+        CHECK(aud_ring_read((uint8_t *)map, 6, &pm, picked) == 0 && pm.state == AUD_LIVE);
+    }
+
+    /* pick: the line is appended and the child ends with 0, without waiting out the threads' polls, with the radio
+     * left tuned to the picked channel and the tile saved for the picture child */
+    const int closes0 = atomic_load(&g_closes), tuned0 = atomic_load(&g_tuned_closes);
+    struct timespec pt0, pt1;
+    clock_gettime(CLOCK_MONOTONIC, &pt0);
     CHECK(send(s, "pick 6\n", 7, 0) == 7);
     end_child(th);
+    clock_gettime(CLOCK_MONOTONIC, &pt1);
+    const double pick_ms = (double)(pt1.tv_sec - pt0.tv_sec) * 1000.0 + (double)(pt1.tv_nsec - pt0.tv_nsec) / 1e6;
+    printf("pick to child exit: %.1f ms, tuned to %d MHz\n", pick_ms, atomic_load(&g_mhz));
+    CHECK(pick_ms < 150.0);
     CHECK(g_rc == 0);
+    CHECK(atomic_load(&g_mhz) == 5880);
+    CHECK(atomic_load(&g_tuned_closes) == tuned0 + 1 && atomic_load(&g_closes) == closes0);
+    {
+        static uint8_t handfile[sizeof(aud_pick_t)], handed[AUD_TILE_BYTES];
+        snprintf(p, sizeof p, "%s/%s", g_run, AUD_PICK_FILE);
+        FILE *hf = fopen(p, "rb");
+        CHECK(hf && fread(handfile, 1, sizeof handfile, hf) == sizeof handfile);
+        if (hf) fclose(hf);
+        CHECK(aud_pick_parse(handfile, sizeof handfile, 5880, handed) == 1 && !memcmp(handed, picked, AUD_TILE_BYTES));
+    }
     char b[256];
     snprintf(p, sizeof p, "%s/analog.cmd", g_dir);
     get(p, b, sizeof b);
@@ -563,9 +656,10 @@ static void end_to_end(void) {
     munmap(map, AUD_MAP_SIZE);
     close(ring);
 
-    /* stop: appended too */
+    /* stop: appended too, and the radio is left tuned for the picture as after a pick */
     snprintf(p, sizeof p, "%s/analog.cmd", g_dir);
     unlink(p);
+    const int closes1 = atomic_load(&g_closes), tuned1 = atomic_load(&g_tuned_closes);
     start_child(&th);
     snprintf(p, sizeof p, "%s/audience.sock", g_run);
     const int s2 = connect_to(p, &ring);
@@ -574,11 +668,13 @@ static void end_to_end(void) {
     snprintf(p, sizeof p, "%s/analog.cmd", g_dir);
     get(p, b, sizeof b);
     CHECK(g_rc == 0 && !strcmp(b, "audience stop\n"));
+    CHECK(atomic_load(&g_tuned_closes) == tuned1 + 1 && atomic_load(&g_closes) == closes1);
     close(s2);
     close(ring);
 
-    /* the signal to end: no command, 0 */
+    /* the signal to end: no command, 0, and the radio is put back as every other exit leaves it */
     unlink(p);
+    const int closes2 = atomic_load(&g_closes), tuned2 = atomic_load(&g_tuned_closes);
     g_stop = 0;
     start_child(&th);
     usleep(300000);
@@ -588,13 +684,16 @@ static void end_to_end(void) {
     pthread_join(th, NULL);
     g_stop = 0;
     CHECK(g_rc == 0 && access(p, F_OK) != 0);
+    CHECK(atomic_load(&g_closes) == closes2 + 1 && atomic_load(&g_tuned_closes) == tuned2);
 
     /* a radio that gives nothing: SCAN_DEAF after a round, no files left */
     g_stop = 0;
     g_mute = 1;
+    const int closes3 = atomic_load(&g_closes), tuned3 = atomic_load(&g_tuned_closes);
     start_child(&th);
     end_child(th);
     CHECK(g_rc == SCAN_DEAF);
+    CHECK(atomic_load(&g_closes) == closes3 + 1 && atomic_load(&g_tuned_closes) == tuned3);
     snprintf(p, sizeof p, "%s/%s", g_run, TG_AUDIENCE_STATUS);
     CHECK(access(p, F_OK) != 0);
     g_mute = 0;
@@ -772,6 +871,7 @@ int main(void) {
     status_text();
     controls();
     ring();
+    pick_tile();
     end_to_end();
     early();
     adapt();

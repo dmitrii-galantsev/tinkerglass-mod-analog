@@ -15,16 +15,24 @@ const DIR = resolve(dirname(fileURLToPath(import.meta.url)));
 const BIN = tmpDir("tg-analog-service-");
 
 before(() => {
-  execFileSync("cc", [
-    "-O1", "-Wall", "-Wextra", "-std=gnu11", "-D_GNU_SOURCE", "-I", join(DIR, "../../../device/sdk"),
-    "-o", join(BIN, "service_test"), join(DIR, "service_test.c"), "-lpthread",
-  ], { stdio: "inherit" });
+  for (const [src, out] of [["service_test.c", "service_test"], ["pick_test.c", "pick_test"]]) {
+    execFileSync("cc", [
+      "-O1", "-Wall", "-Wextra", "-std=gnu11", "-D_GNU_SOURCE", "-I", join(DIR, "../../../device/sdk"),
+      "-o", join(BIN, out), join(DIR, src), "-lpthread",
+    ], { stdio: "inherit" });
+  }
 });
 after(() => rmSync(BIN, { recursive: true, force: true }));
 
 test("the radio always ends up stock", () => {
   const r = spawnSync(join(BIN, "service_test"), { encoding: "utf8", timeout: 60_000 });
   assert.equal(r.status, 0, `the C test failed:\n${r.stdout ?? ""}${r.stderr ?? ""}`);
+});
+
+test("a pick reaches the picture child in a fifth of the poll period", () => {
+  const r = spawnSync(join(BIN, "pick_test"), { encoding: "utf8", timeout: 30_000 });
+  assert.equal(r.status, 0, `the C test failed:\n${r.stdout ?? ""}${r.stderr ?? ""}`);
+  assert.match(r.stdout ?? "", /set-mode line written to picture child spawned: \d+ ms/);
 });
 
 test("the Audience is declared: bin, menu entry after the ones C code counts, settings, contract values", () => {
