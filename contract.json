@@ -64,5 +64,20 @@
     "max_bytes": 100663296,
     "mem_margin_bytes": 50331648,
     "sd_margin_bytes": 268435456
+  },
+  "audience": {
+    "$comment": "Hopping over several channels for tiles (view/audience.c, README.md \"Audience\"): the child's Unix stream socket (socket) and status file (status) in the mod's run directory (run/analog). A client gets a memfd (SCM_RIGHTS) with a 64-byte header (magic 0x54474155, version, tiles, width, height, slot_size, selected, cycle), then tiles slots of a 64-byte head (seq, band, ch, mhz, state, standard, dbm, pts_us, hop_ms) and an NV12 tile (Y width x height, then interleaved UV), for at most clients_max clients; tiles_max tiles at most. The radio is tuned at most once in min_hop_ms; a tile looks for dwell_ms (dwell_smooth_ms with Tile rate Smooth). The mosaic goes to cast.sock at most mosaic_fps a second.",
+    "socket": "audience.sock",
+    "status": "audience.status",
+    "magic": 1413955925,
+    "version": 1,
+    "tiles_max": 8,
+    "width": 320,
+    "height": 240,
+    "clients_max": 4,
+    "min_hop_ms": 100,
+    "dwell_ms": 60,
+    "dwell_smooth_ms": 120,
+    "mosaic_fps": 5
   }
 }

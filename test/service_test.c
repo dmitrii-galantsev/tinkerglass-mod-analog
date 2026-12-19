@@ -46,13 +46,14 @@ static void file(const char *name, const char *text) { char p[128]; snprintf(p, 
 static int has(const char *name, const char *text) { char p[128], b[512]; snprintf(p, sizeof p, "%s/%s", g_dir, name); return get(p, b, sizeof b) >= 0 && strstr(b, text) != NULL; }
 static void gone(const char *name) { char p[128]; snprintf(p, sizeof p, "%s/%s", g_dir, name); unlink(p); }
 
+static const char *g_conf = "locked=1\nband=R\nmode=1\n";
 static pthread_t T; static int g_rc;
 static void *run(void *a) { (void)a; g_rc = service(g_dir, "/proc/self/exe", "hook", &g_quit); return NULL; }
 static void start(const char *cmd, const char *child) {
     g_loads = 0; g_stocks = 0; g_quiets = 0; g_hooked = 0; g_quit = 0; g_load_ms = 5; g_backs = 0;
-    gone("analog.status"); gone("scan-results.txt");
+    gone("analog.status"); gone("scan-results.txt"); gone("audience.spawns"); gone("audience.deaf");
     setenv("CHILD", child, 1);
-    file("analog.conf", "locked=1\nband=R\nmode=1\n");
+    file("analog.conf", g_conf);
     if (cmd) file("analog.cmd", cmd);
     pthread_create(&T, NULL, run, NULL);
 }
@@ -66,6 +67,28 @@ static volatile int c_term;
 static void on_term(int s) { (void)s; c_term = 1; }
 static int child(int argc, char **argv) {
     const char *how = getenv("CHILD");
+    if (!strcmp(argv[1], "audience")) {
+        char p[300];
+        if (argc != 4) return 2;
+        snprintf(p, sizeof p, "%s/audience.spawns", argv[2]);
+        FILE *f = fopen(p, "a");
+        fprintf(f, "%s %s\n", argv[2], argv[3]);
+        fclose(f);
+        snprintf(p, sizeof p, "%s/audience.deaf", argv[2]);
+        if (!strcmp(how, "aud-crash")) return 1;
+        if (!strcmp(how, "aud-ends")) return 0;
+        if (!strcmp(how, "aud-deaf-once")) {
+            const int fd = open(p, O_WRONLY | O_CREAT | O_EXCL, 0600);
+            if (fd >= 0) { close(fd); return SCAN_DEAF; }
+        }
+        if (!strcmp(how, "aud-pick")) {
+            snprintf(p, sizeof p, "%s/analog.cmd", argv[2]);
+            return cmd_append(p, "set-mode analog band R ch 6 freq 5843") == 0 ? 0 : 1;
+        }
+        signal(SIGTERM, on_term);
+        while (!c_term) usleep(10000);
+        return 0;
+    }
     if (!strcmp(argv[1], "scan")) {
         char once[300];
         snprintf(once, sizeof once, "%s.deaf", argv[2]);
@@ -261,6 +284,8 @@ static void commands(void) {
     CHECK(parse("search live common 1a2b3c").req_id == 0x1a2b3cULL && parse("search live common 1a2b3c").common);
     CHECK(parse("search live bogus").what == W_NOTHING);
     CHECK(parse("rm -rf").what == W_NOTHING);
+    CHECK(parse("audience start").what == W_AUDIENCE && parse("audience stop").what == W_AUDIENCE_STOP);
+    CHECK(parse("audience").what == W_NOTHING && parse("audience start now").what == W_NOTHING && parse("audience pick 2").what == W_NOTHING);
 }
 static void view_retune_leave(void) {
     start(R5 "search all\n" R5, "good");
@@ -520,6 +545,112 @@ static void module_that_stays_is_no_reason_to_stop(void) {
     g_quiet_fails = 0;
 }
 
+/* The audience: a third kind of child, on the radio like a search */
+static int spawns(void) {
+    char p[128], b[512];
+    snprintf(p, sizeof p, "%s/audience.spawns", g_dir);
+    if (get(p, b, sizeof b) <= 0) return 0;
+    int n = 0;
+    for (const char *c = b; (c = strchr(c, '\n')); c++) n++;
+    return n;
+}
+static int spawned(int n) { for (int i = 0; i < 400 && spawns() < n; i++) usleep(5000); return spawns() >= n; }
+
+static void audience_runs_on_the_radio(void) {
+    start(R5, "good");
+    CHECK(until("analog.status", "name=R5") && g_loads == 1);
+    file("analog.cmd", "audience start\n");
+    CHECK(until("analog.status", "state=audience") && spawned(1));
+    CHECK(has("audience.spawns", g_dir) && has("audience.spawns", "/analog\n"));         /* analog_view audience <dir> <run> */
+    CHECK(g_loads == 2 && g_stocks == 0);                   /* the picture's 20 MHz left the radio spent for a 10 MHz stream */
+    file("analog.cmd", "audience stop\n");
+    CHECK(until("analog.status", "freq=5806 name=R5"));     /* the picture it left */
+    CHECK(spawns() == 1 && g_loads == 2 && g_stocks == 0);
+    end();
+    CHECK(g_rc == 0 && g_stocks == 1 && has("analog.conf", "mode=1"));
+}
+static void audience_is_refused_without_analog_or_while_flying(void) {
+    g_conf = "locked=1\nband=R\nmode=0\n";
+    start(R5, "good");
+    CHECK(until("analog.status", "name=R5"));
+    file("analog.cmd", "audience start\n");                 /* not in analog mode */
+    usleep(80000);
+    CHECK(!spawns() && !has("analog.status", "state=audience") && has("analog.status", "name=R5"));
+    end();
+    g_conf = "locked=1\nband=R\nmode=1\n";
+    start(R5, "good");
+    CHECK(until("analog.status", "name=R5"));
+    file("flying", "");
+    file("analog.cmd", "audience start\n");                 /* an O4 aircraft is armed */
+    usleep(80000);
+    CHECK(!spawns() && !has("analog.status", "state=audience") && has("analog.status", "name=R5"));
+    file("analog.cmd", "audience stop\n");                  /* nothing to stop */
+    usleep(80000);
+    CHECK(g_loads == 1 && has("analog.status", "name=R5"));
+    end();
+    gone("flying");
+    CHECK(g_stocks == 1);
+}
+static void audience_that_ends_returns_to_the_picture(void) {
+    start(R5 R6, "aud-ends");
+    CHECK(until("analog.status", "name=R6"));
+    file("analog.cmd", "audience start\n");
+    CHECK(spawned(1));
+    CHECK(until("analog.status", "state=viewing") && has("analog.status", "name=R6"));   /* exit 0: the last picture */
+    usleep(40000);
+    CHECK(spawns() == 1 && g_stocks == 0);                  /* a clean end is no failure and starts nothing again */
+    end();
+}
+static void audience_picks_a_channel(void) {
+    start(R5, "aud-pick");
+    CHECK(until("analog.status", "name=R5"));
+    file("analog.cmd", "audience start\n");
+    CHECK(spawned(1) && until("analog.status", "freq=5843 name=R6"));
+    usleep(40000);
+    CHECK(spawns() == 1);
+    end();
+    CHECK(g_stocks == 1);
+}
+static void a_new_channel_ends_the_audience(void) {
+    start(R5, "good");
+    CHECK(until("analog.status", "name=R5"));
+    file("analog.cmd", "audience start\n");
+    CHECK(until("analog.status", "state=audience"));
+    file("analog.cmd", R6);
+    CHECK(until("analog.status", "freq=5843 name=R6"));
+    CHECK(g_loads == 2 && g_stocks == 0 && spawns() == 1);  /* the same radio, 20 MHz again after 10 */
+    end();
+}
+static void audience_returns_to_the_remembered_channel(void) {
+    g_conf = "mode=1\nlocked=1\nband=R\nchannel=4\nfreq_mhz=5806\n";     /* the channel list's: 0-based */
+    start("audience start\n", "good");                      /* the first command, no picture before it */
+    CHECK(until("analog.status", "state=audience"));
+    file("analog.cmd", "audience stop\n");
+    CHECK(until("analog.status", "freq=5806 name=R5"));
+    end();
+    g_conf = "mode=1\nlocked=1\nband=R\n";                  /* none remembered: a search */
+    start("audience start\n", "good");
+    CHECK(until("analog.status", "state=audience"));
+    file("analog.cmd", "audience stop\n");
+    CHECK(until("analog.status", "searched") && has("scan-results.txt", "common"));
+    end();
+    g_conf = "locked=1\nband=R\nmode=1\n";
+}
+static void audience_without_samples_gets_a_fresh_radio(void) {
+    start("audience start\n", "aud-deaf-once");
+    CHECK(spawned(2) && g_loads == 2 && has("analog.status", "state=audience"));     /* once at the start, once after */
+    end();
+    CHECK(g_rc == 0 && g_stocks == 1);
+}
+static void audience_that_dies_is_a_failure(void) {
+    start(R5, "aud-crash");
+    CHECK(until("analog.status", "name=R5"));
+    file("analog.cmd", "audience start\n");
+    pthread_join(T, NULL);
+    CHECK(spawns() == MAX_FAILS && g_rc == 1 && g_stocks == 1);    /* as often as a search is tried */
+    CHECK(has("analog.status", "state=failed") && has("analog.conf", "mode=0") && !has("analog.conf", "mode=1"));
+}
+
 int main(int argc, char **argv) {
     if (argc > 1) return child(argc, argv);
     signal(SIGUSR1, on_quit);
@@ -534,6 +665,9 @@ int main(int argc, char **argv) {
     narrow_after_wide_gets_a_fresh_radio(); search_without_samples_gets_a_fresh_radio();
     module_is_quiet_while_analog_is_on(); module_is_left_to_the_updater_at_the_start(); module_comes_back_after_a_killed_service();
     module_comes_back_for_an_armed_aircraft(); module_that_stays_is_no_reason_to_stop();
+    audience_runs_on_the_radio(); audience_is_refused_without_analog_or_while_flying(); audience_that_ends_returns_to_the_picture();
+    audience_picks_a_channel(); a_new_channel_ends_the_audience(); audience_returns_to_the_remembered_channel();
+    audience_without_samples_gets_a_fresh_radio(); audience_that_dies_is_a_failure();
     char c[100];
     snprintf(c, sizeof c, "rm -rf %s", g_dir);
     if (system(c) != 0) fails++;

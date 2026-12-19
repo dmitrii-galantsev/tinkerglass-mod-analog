@@ -40,10 +40,10 @@
 #define STEADY_MS   SERVICE_MS(30000)   /* ran this long: earlier failures don't count */
 #define MAX_FAILS   4
 
-typedef enum { W_NOTHING, W_DIGITAL, W_VIEW, W_SCAN } what_t;
+typedef enum { W_NOTHING, W_DIGITAL, W_VIEW, W_SCAN, W_AUDIENCE, W_AUDIENCE_STOP } what_t;
 typedef struct { what_t what; int mhz, common, live; uint64_t req_id; char name[8]; } want_t;
 
-static struct { char cmd[300], status[300], scan[300], conf[300], radio[300], flying[300], lock[300], list[300]; } F;
+static struct { char dir[300], cmd[300], status[300], scan[300], conf[300], radio[300], flying[300], lock[300], list[300]; } F;
 
 static int64_t mono_ms(void) {
     struct timespec t;
@@ -95,6 +95,8 @@ static want_t parse(const char *line) {
             w.req_id = n >= 2 ? (uint64_t)id : 0;
         }
     }
+    else if (!strcmp(line, "audience start")) w.what = W_AUDIENCE;
+    else if (!strcmp(line, "audience stop")) w.what = W_AUDIENCE_STOP;
     else if (!strncmp(line, "search ", 7)) { w.what = W_SCAN; w.common = !strncmp(line + 7, "common", 6); }
     else if (sscanf(line, "set-mode analog band %c ch %d freq %d", &band, &ch, &mhz) == 3 && mhz >= 5470 && mhz <= 5969 && ch >= 1 && ch <= 8) {
         w.what = W_VIEW;
@@ -104,8 +106,46 @@ static want_t parse(const char *line) {
     return w;
 }
 
-/* The last command counts */
-static int take(want_t *w) {
+/* analog.conf's `key=` at a line's start, else 0 */
+static const char *conf_find(const char *text, const char *key) {
+    const size_t n = strlen(key);
+    for (const char *p = text; p && *p; p = (p = strchr(p, '\n')) ? p + 1 : NULL)
+        if (!strncmp(p, key, n) && p[n] == '=') return p + n + 1;
+    return NULL;
+}
+
+/* The channel the picture returns to after the audience: the one shown last, else the one analog.conf remembers (what
+ * the channel list wrote). Nothing known: a search, as when analog is entered without one. */
+static want_t resume(const want_t *seen) {
+    if (seen->what == W_VIEW) return *seen;
+    char b[1024];
+    want_t w = { .what = W_SCAN, .common = 1 };
+    if (get(F.conf, b, sizeof b) < 0) return w;
+    const char *band = conf_find(b, "band"), *ch = conf_find(b, "channel"), *mhz = conf_find(b, "freq_mhz");
+    if (!band || !ch || !mhz) return w;
+    const int n = atoi(ch) + 1, f = atoi(mhz);                  /* channel is 0-based in the file, 1-based on the wire */
+    if (f < 5470 || f > 5969 || n < 1 || n > 8 || *band < 'A' || *band > 'Z') return w;
+    w.what = W_VIEW;
+    w.mhz = f;
+    snprintf(w.name, sizeof w.name, "%c%c", *band, (char)('0' + n));
+    return w;
+}
+
+/* Audience takes the radio from the picture the pilot is on: only while analog is on, and never with an O4 aircraft
+ * armed. A refusal leaves the picture as it is. */
+static int audience_allowed(void) {
+    char b[1024];
+    if (access(F.flying, F_OK) == 0) { say("audience refused: an O4 aircraft is armed"); return 0; }
+    const char *mode;
+    if (get(F.conf, b, sizeof b) < 0 || !(mode = conf_find(b, "mode")) || atoi(mode) != 1) {
+        say("audience refused: analog is not on");
+        return 0;
+    }
+    return 1;
+}
+
+/* The last command counts. `seen` is the last picture asked for: audience stop goes back to it. */
+static int take(want_t *w, want_t *seen) {
     static char b[65536];
     struct stat st;
     int got = 0;
@@ -119,7 +159,16 @@ static int take(want_t *w) {
     for (char *save = NULL, *l = strtok_r(b, "\r\n", &save); l; l = strtok_r(NULL, "\r\n", &save)) {
         want_t n = parse(l);
         if (n.what == W_NOTHING) say("not understood: %.60s", l);
-        else { *w = n; got = 1; }
+        else if (n.what == W_AUDIENCE && !audience_allowed()) continue;
+        else if (n.what == W_AUDIENCE_STOP) {
+            if (w->what != W_AUDIENCE) { say("audience stop: no audience"); continue; }
+            *w = resume(seen);
+            got = 1;
+        } else {
+            if (n.what == W_VIEW) *seen = n;
+            *w = n;
+            got = 1;
+        }
     }
     return got;
 }
@@ -139,13 +188,17 @@ static pid_t spawn(const char *self, const want_t *w) {
     snprintf(mhz, sizeof mhz, "%d", w->mhz);
     snprintf(req, sizeof req, "%llx", (unsigned long long)w->req_id);
     const char *view[] = { self, "-f", mhz, "-s", F.status, "-n", w->name, NULL };
+    const char *root = getenv("TG_RUN_ROOT");
+    char run[300];
+    snprintf(run, sizeof run, "%s/analog", root && *root ? root : TG_PATH_RUN);
+    const char *aud[] = { self, "audience", F.dir, run, NULL };
     const char *scan[] = { self, "scan", w->live ? F.status : F.scan, w->common ? "common" : "all",
                            w->live ? "live" : NULL, w->live && w->req_id ? req : NULL, NULL };
     const pid_t us = getpid(), p = fork();
     if (p == 0) {
         prctl(PR_SET_PDEATHSIG, SIGTERM);       /* a killed service takes the picture with it */
         if (getppid() != us) _exit(127);        /* it was killed before that */
-        execv(self, (char *const *)(w->what == W_VIEW ? view : scan));
+        execv(self, (char *const *)(w->what == W_VIEW ? view : w->what == W_AUDIENCE ? aud : scan));
         _exit(127);
     }
     return p;
@@ -213,7 +266,7 @@ static int list_open(void) {
 }
 
 int service(const char *dir, const char *self, const char *hook, volatile int *stop) {
-    want_t want = { .what = W_NOTHING }, now = want;
+    want_t want = { .what = W_NOTHING }, now = want, seen = want;
     pid_t child = 0;
     int fails = 0, rc = 0, paused = 0, taken, unfit = 0;         /* unfit: the last load failed */
     int hushed = 0;                     /* DJI's 2.4 GHz module was asked to be quiet, once */
@@ -224,6 +277,7 @@ int service(const char *dir, const char *self, const char *hook, volatile int *s
     int64_t since = 0;
     struct { char *p; const char *n; } names[] = { { F.cmd, "analog.cmd" }, { F.status, "analog.status" },
         { F.scan, "scan-results.txt" }, { F.conf, "analog.conf" }, { F.radio, SERVICE_RADIO }, { F.flying, FILES_FLYING }, { F.lock, SERVICE_LOCK }, { F.list, SERVICE_LIST } };
+    snprintf(F.dir, sizeof F.dir, "%s", dir);
     for (unsigned i = 0; i < sizeof names / sizeof *names; i++) snprintf(names[i].p, sizeof F.cmd, "%s/%s", dir, names[i].n);
 
     const int lock = open(F.lock, O_RDWR | O_CREAT | O_CLOEXEC, 0644);
@@ -239,7 +293,7 @@ int service(const char *dir, const char *self, const char *hook, volatile int *s
 
     while (!*stop) {
         log_cap(STDERR_FILENO, TG_LIMIT_LOG_BYTES);
-        if (take(&want)) { fails = 0; say("asked for %s", want.what == W_VIEW ? want.name : want.what == W_SCAN ? (want.live ? "live spectrum" : "a search") : "digital"); now.what = W_NOTHING; }
+        if (take(&want, &seen)) { fails = 0; say("asked for %s", want.what == W_VIEW ? want.name : want.what == W_SCAN ? (want.live ? "live spectrum" : "a search") : want.what == W_AUDIENCE ? "the audience" : "digital"); now.what = W_NOTHING; }
         if (want.what == W_DIGITAL || want.what == W_NOTHING) break;
 
         if (want.what == W_VIEW && list_open()) {
@@ -275,6 +329,7 @@ int service(const char *dir, const char *self, const char *hook, volatile int *s
                 spent = 0;
             }
             if (want.what == W_SCAN) state("searching");
+            else if (want.what == W_AUDIENCE) state("audience");
             if ((child = spawn(self, &want)) < 0) { child = 0; rc = 1; break; }
             spent |= wide;
             now = want;
@@ -295,15 +350,20 @@ int service(const char *dir, const char *self, const char *hook, volatile int *s
                 /* Spectrum snapshot IPC failure is not a radio fault; keep saved analog mode intact. */
                 say("live spectrum output unavailable");
                 put(F.status, "state=searched\nlive_error=1\nlink=0\n");
+            } else if (now.what == W_AUDIENCE && WIFEXITED(st) && WEXITSTATUS(st) == 0) {
+                say("the audience ended: back to the picture");
+                want = resume(&seen);       /* a pick is in analog.cmd already and takes over next round */
+                now.what = W_NOTHING;
             } else if (now.what == W_VIEW && WIFEXITED(st) && WEXITSTATUS(st) == VIEW_RESTART) {
                 say("a setting changed: the picture starts again");
                 now.what = W_NOTHING;
             } else {
                 if (mono_ms() - since > STEADY_MS) fails = 0;
                 fails++;
-                if (now.what == W_SCAN && WIFEXITED(st) && WEXITSTATUS(st) == SCAN_DEAF) spent = 1;
-                if (WIFSIGNALED(st)) say("the %s died of signal %d (%d)", now.what == W_VIEW ? "picture" : "search", WTERMSIG(st), fails);
-                else say("the %s ended with %d (%d)", now.what == W_VIEW ? "picture" : "search", WEXITSTATUS(st), fails);
+                if ((now.what == W_SCAN || now.what == W_AUDIENCE) && WIFEXITED(st) && WEXITSTATUS(st) == SCAN_DEAF) spent = 1;
+                const char *kind = now.what == W_VIEW ? "picture" : now.what == W_AUDIENCE ? "audience" : "search";
+                if (WIFSIGNALED(st)) say("the %s died of signal %d (%d)", kind, WTERMSIG(st), fails);
+                else say("the %s ended with %d (%d)", kind, WEXITSTATUS(st), fails);
                 if (fails >= MAX_FAILS) { rc = 1; break; }
                 now.what = W_NOTHING;
             }

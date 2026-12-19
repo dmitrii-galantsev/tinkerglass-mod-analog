@@ -1019,6 +1019,9 @@ static void flight_report(int mhz, uint64_t t, uint64_t start) {
     last = t; lost0 = g_lost; jumps0 = g_jumps; steps0 = g_steps; fields0 = V.fields; synced0 = V.synced; r0 = r;
 }
 
+/* view/audience.c; weak, so analog_view still links where that file is not built */
+int audience_run(const char *dir, const char *run, const volatile int *stop) __attribute__((weak));
+
 int main(int argc, char **argv) {
     int mhz = 0, secs = 0, antennas = RADIO_ALL;
     uint32_t flags = RADIO_FLAGS;
@@ -1042,6 +1045,13 @@ int main(int argc, char **argv) {
         const int r = scan(argv[2], common, &g_exit);
         return r == -2 ? SCAN_DEAF : r < 0;
     }
+    if (argc >= 2 && !strcmp(argv[1], "audience")) {
+        if (argc != 4 || !audience_run) {
+            fprintf(stderr, argc != 4 ? "usage: %s audience <analog_dir> <run_dir>\n" : "audience: not built\n", argv[0]);
+            return 1;
+        }
+        return audience_run(argv[2], argv[3], &g_exit);
+    }
     for (int c; (c = getopt(argc, argv, "f:t:r:F:g:a:s:n:w")) != -1;) {
         if (c == 'f') mhz = atoi(optarg);
         else if (c == 't') secs = atoi(optarg);
@@ -1058,7 +1068,8 @@ int main(int argc, char **argv) {
         fprintf(stderr, "usage: %s -f MHz [-a antenna: 1, 2, 4, 8; 15 = the best] | -r recording   [-t seconds] [-g gain] [-F stream flags]\n"
                         "       %s load <hook> | stock        restart the radio with the hook or without\n"
                         "       %s scan <results> [common]\n"
-                        "       %s serve <hook>               what the menu starts (service.c)\n", argv[0], argv[0], argv[0], argv[0]);
+                        "       %s audience <dir> <run>       tiles of several channels (audience.c)\n"
+                        "       %s serve <hook>               what the menu starts (service.c)\n", argv[0], argv[0], argv[0], argv[0], argv[0]);
         return 2;
     }
 
