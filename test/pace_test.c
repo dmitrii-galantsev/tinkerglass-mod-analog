@@ -105,6 +105,59 @@ static result_t fly(double phase, double skew, double known, double field, doubl
     return r;
 }
 
+/* The way to the aim with the radio's small pieces: a start that misses by up to 0.9 ms, the camera's rate known to 2 ppm after half
+ * a second, and the fields' own scatter as measured on the goggles (2026-12-19). Returns the s from the first field until the margin
+ * stays within 100 us of the aim; *low: its least on the way */
+static double small_scatter(void) {
+    static const double part[] = { 0, .05, .25, .5, .75, .9, .97, .99, .9964, .9992, 1 }, us[] = { -90, -60, -28, 0, 35, 85, 150, 230, 385, 495, 800 };
+    const double u = rnd();
+    int i = 1;
+    while (part[i] < u) i++;
+    return us[i - 1] + (us[i] - us[i - 1]) * (u - part[i - 1]) / (part[i] - part[i - 1]);
+}
+static double settle(int run, double F, double *low, int *late, int *sets) {
+    pace_t p;
+    pace_init(&p, 18e-6);
+    p.lock = 1; pace_aim(&p, 1);
+    const double slow = 1 / (1 + 18e-6 + (rnd() - 0.5) * 2e-6), field = F * (1 + (rnd() - 0.5) * 120e-6), cold = run % 2 ? 11e-6 : 0;
+    const double lines = F > 18000 ? 288 * 64.0 : 240 * 63.5556;
+    double vs = 1e6, f = vs + rnd() * F, bad = 0;
+    for (int i = 0; i < (int)(40e6 / F); i++) {
+        const double fl = field * (1 - cold * exp(-i * F / 26e6));
+        f += fl;
+        while (vs < f) { pace_vsync(&p, vs + 20 + rnd() * 80); p.clock = pace_clock(&p); vs += pace_period(&p) * slow; }
+        if (i >= 32 && i % 8 == 0) p.field = fl * (1 + (rnd() - 0.5) * (i < 184 ? 4e-6 : 0.6e-6));
+        pace_begin(&p);
+        if (p.due) {
+            const double at = p.at, missed = rnd() < 0.4 ? 100 + rnd() * 100 : rnd() * 900;
+            pace_set(&p);
+            const double T = pace_period(&p) * slow;
+            vs = at + ceil((f + 90000 - at) / T) * T + missed;
+            f += 5 * fl; i += 5;
+            pace_started(&p, missed + (rnd() - 0.5) * 80);
+            (*sets)++;
+            continue;
+        }
+        const double T = pace_period(&p) * slow, s = small_scatter();
+        double least = 1e9;
+        for (int row = 0; row < PACE_ROWS; row += 72) {
+            const double t = f + row * lines / PACE_ROWS + s + 250 + rnd() * 20;
+            pace_rows(&p, row, t);
+            double w = fmod(vs + (PACE_BLANK + row) * pace_row(&p) * slow - t, T);
+            if (w < 0) w += T;
+            if (w > T * 0.8) w -= T;
+            if (w < least) least = w;
+        }
+        pace_end(&p);
+        if (!p.set) continue;
+        const double margin = least + s - 85;           /* without the field's own scatter: the third lowest of 30 */
+        if (fabs(margin - PACE_AHEAD_SMALL) > 100) bad = i * F / 1e6;
+        if (margin < *low) *low = margin;
+        *late += least < 0;
+    }
+    return bad;
+}
+
 int main(void) {
     const double NTSC = 1001e6 / 60000, PAL = 20000;
     for (int pal = 0; pal < 2; pal++) for (int k = 0; k < 12; k++) for (int d = -2; d <= 2; d++) {
@@ -234,7 +287,8 @@ int main(void) {
         p.sets = PACE_SETS;                     /* given up: nothing follows the camera, the clock goes back */
         p.vsync = 1e6; p.looks = 0; p.n = 0; p.due = 0;
         for (int i = 0; i < PACE_FIELDS * PACE_LOOKS; i++) { p.now = -PACE_AHEAD; pace_end(&p); }
-        CHECK(p.off && p.trim == 0, "given up: off %d, the clock wanted at %.1f ppm", p.off, p.trim);
+        for (int i = 0; i < 100; i++) p.clock = pace_clock(&p);
+        CHECK(p.off && p.trim == 0 && p.clock == 0, "given up: off %d, the clock wanted at %.1f ppm, at %.1f", p.off, p.trim, p.clock);
         p.learnt = PACE_TRIM - 5;
         p.field = NTSC * (1 - 15e-6);           /* the timing set is now 15 ppm too long */
         pace_set(&p);
@@ -264,6 +318,35 @@ int main(void) {
         CHECK(r.sets == 1 && !r.off && fabs(r.mean - PACE_AHEAD) < 60 && r.held_late * 250 < r.held && r.trim[0] > -PACE_TRIM + 15 && r.trim[1] < PACE_TRIM - 15,
               "window %s, clock follows, phase %d, %d: set %d times, %.0f ahead, %d of %d late, clock %.1f..%.1f ppm", pal ? "PAL" : "NTSC", k, d, r.sets, r.mean, r.held_late, r.held, r.trim[0], r.trim[1]);
         if (!k && !d) printf("window %s, clock follows: %.0f us ahead (%.0f..%.0f), %d of %d fields late, clock %.1f..%.1f ppm, panel %d x %d\n", pal ? "PAL" : "NTSC", r.mean, r.ahead[0], r.ahead[1], r.held_late, r.held, r.trim[0], r.trim[1], g_last.h, g_last.v);
+    }
+    for (int pal = 0; pal < 2; pal++) {
+        double low = 1e9, most = 0, sum = 0;
+        int late = 0, sets = 0, slow = 0;
+        for (int run = 0; run < 300; run++) { const double t = settle(run, pal ? PAL : NTSC, &low, &late, &sets); sum += t; slow += t > 5; if (t > most) most = t; }
+        const int fields = (int)(300 * 40e6 / (pal ? PAL : NTSC));
+        CHECK(sum / 300 < 3 && slow < 6 && most < 8 && low > 250 && sets == 300 && late * 250 < fields,
+              "%s, to the aim: %.1f s, %.1f at most, %d over 5, down to %.0f us, set %d times, %d of %d late", pal ? "PAL" : "NTSC", sum / 300, most, slow, low, sets, late, fields);
+        printf("%s, small pieces: at the aim after %.1f s, %.1f at most, never under %.0f us, %d of %d fields late\n", pal ? "PAL" : "NTSC", sum / 300, most, low, late, fields);
+    }
+    for (int small = 0; small < 2; small++) {   /* some fields late for a while: no reason to set the panel again */
+        pace_t p;
+        pace_init(&p, 18e-6);
+        p.lock = 1; pace_aim(&p, small); p.field = NTSC;
+        pace_timing(&p, &p.h1, &p.v1);
+        pace_set(&p);
+        p.vsync = 1e6;
+        for (int i = 0; i < 1800; i++) { p.now = small_scatter() * -1 + (i % 5 ? 85 : -415); pace_end(&p); p.clock = pace_clock(&p); }
+        CHECK(p.set && p.sets == 1 && !p.off && !p.bad, "aim %.0f, a fifth of the fields 0.5 ms late: set %d times, off %d", p.aim, p.sets, p.off);
+    }
+    for (int small = 0; small < 2; small++) {   /* no clock to make up for it: rows that stay 0.1 ms late are a reason */
+        pace_t p;
+        pace_init(&p, 18e-6);
+        pace_aim(&p, small); p.field = NTSC;
+        pace_timing(&p, &p.h1, &p.v1);
+        pace_set(&p);
+        p.vsync = 1e6;
+        for (int i = 0; i < PACE_FIELDS * PACE_LOOKS; i++) { p.now = -100 - p.aim; pace_end(&p); }
+        CHECK(!p.set, "no clock, small %d: rows 0.1 ms late are left so, %d looks out of bounds", small, p.bad);
     }
     g_lock = g_real = g_cold = 0;
     g_win_y0 = 0; g_win_rows = PACE_ROWS;

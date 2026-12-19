@@ -199,20 +199,30 @@ Cortex-M7 core (after verifying the stock FreeRTOS Idle instruction word). CP co
 bias and combines in a Thumb-2 DSP loop ([hook/cp_mrc4.h](hook/cp_mrc4.h)). It sends the combined I/Q, 8 bits each, and not
 its phase: `channel_filter` only helps before the phase is taken, and its 7 taps fit on the goggles but not in the CP's
 budget. A weak signal is a step or two of those 8 bits, so the sum is sent up to 8 times finer, by the last frame's peak
-(`cp_up`): whole steps would cost it 1 to 2 dB (simulated). The frames (`IQP_FMT_IQ8_MRC4`: the four antennas' powers,
-then 2 bytes a sample) go out as soon as the CP is done with them. They are double-buffered: when the AP is behind, it
-sends one while the CP works on the next. The CP combines a frame's first half while the second is still being received, so
-that only the second stands before the sending. Measured on a G3 at 20 MHz, all four antennas (budget 40.6 cycles a sample):
+(`cp_up`): whole steps would cost it 1 to 2 dB (simulated).
 
-| | `cp_offload` off | on |
+It goes out in small pieces (`IQP_FMT_IQ8_MRC4`: the four antennas' powers, then 2016 samples, 2 camera lines, 4 KiB). The CP
+polls the ring's write pointer and combines each piece as soon as its last sample is in (0.10 of the 0.13 ms a piece takes);
+the radio's other core only puts the header on and hands the buffer to the USB controller as it is, without the firmware's copy
+and without the empty packet that ends a transfer. So eight pieces run into one transfer of the goggles, which
+[view/radio.c](view/radio.c) does not wait for: it sees each piece's last word arrive in the transfer's memory. The kernel maps
+that memory uncached, so it is read through a second, cached mapping, found once at the start by signing the pages and looking for
+the signatures in the RAM the kernel does not call reserved ([view/ram_free.h](view/ram_free.h)); where `/dev/mem` refuses,
+through the slow one. The piece is cleaned in the thread that received it. The radio's core sleeps at
+nearly every tick of its clock, between two pieces: the radio's other tasks need that time, or it goes down. A piece waits
+under 0.04 ms for it (simulated).
+
+Measured on a G3 at 20 MHz, all four antennas, a picture on the bench (2026-12-19; the CPU at another time than in older tables):
+
+| | whole frames from the CP, 0.75 ms ahead | small pieces, 0.4 ms ahead |
 |---|---|---|
-| radio, cycles a sample | 30.9, then 5.8 for USB | 30.1, then 6.1 for USB (before the halves; radio.log's figure now has the wait for the second one in it) |
-| from a frame's last sample to its last byte on USB | 0.28 ms | 0.29 ms |
-| samples lost | 0.02 to 0.09 % | 0 % |
-| goggles idle, with a picture | 15 % | 33 % |
-| USB | 123 MB/s | 31 MB/s |
+| a sample from the goggles' USB to the panel, mean | 2.10 ms | 1.21 to 1.23 ms |
+| the radio's own delay, ring to USB, mean | 0.29 ms | 0.12 ms |
+| fields with rows too late for the panel | 0.04 % | 0.06 to 0.08 % |
+| samples lost | 0 % | 0 % |
+| goggles idle | 33.5 % | 32.4 to 32.6 % |
 
-With `cp_offload` off, or when the CP hook is unavailable or times out, the AP hook passes `IQ8X4` on and the goggles
+With `cp_offload` off, or when the CP does not answer, the hook passes `IQ8X4` on in whole frames and the goggles
 combine all four antennas on Linux NEON ([view/mrc4.c](view/mrc4.c)).
 The 8-bit rounding is about 16 times coarser than the 16-bit samples', so the gain goes up to +35 dB instead of +20 in this mode.
 
@@ -240,11 +250,13 @@ demodulates, decodes line by line and scales every line as it comes in. It is sh
 A single-sample spike in the demodulated video, which is what a click of the receiver is, is replaced by the mean of its two
 neighbours (and only if it lies outside their range by more than 1.3 rad: edges are left as they are).
 
-**The panel.** The lines are written into the picture that is on the panel, 0.75 ms before it draws them, instead of
+**The panel.** The lines are written into the picture that is on the panel, 0.4 ms before it draws them (0.75 ms without the small
+pieces: whole frames come late more often), instead of
 collecting a field first. For that the panel has to run exactly as fast as the camera: its timing is set once per picture,
 to the camera's field rate (NTSC 59.94 Hz, PAL 50 Hz) within 20 millionths, and from then on its pixel clock follows the
-camera: the fraction of the PLL it comes from is moved by a few millionths, so that the lines stay that far ahead for the
-whole flight ([view/pace.h](view/pace.h), [view/trim.c](view/trim.c)). One to three fields in a thousand have a strip of rows
+camera: the fraction of the PLL it comes from is moved by some millionths, up to 250 while the lines are far from where they
+should be (there some 3 s after the picture begins), so that they stay that far ahead for the whole
+flight ([view/pace.h](view/pace.h), [view/trim.c](view/trim.c)). One to three fields in a thousand have a strip of rows
 that comes too late for that and is shown one refresh later. Where the PLL is not the one known, the timing alone is set,
 within a few millionths, and the lines are 1 to 6 ms ahead. Every field goes to the panel this way, also in noise: only the
 pacer's measurements wait for a clear picture. Before the timing is set, and if setting it fails three times, whole fields are

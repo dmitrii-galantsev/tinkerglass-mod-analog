@@ -21,10 +21,7 @@
 #define CP_IDLE_ORIG_WORD    ((0xe7fdu << 16) | 0xbf30u) /* Thumb: wfi (0xbf30); b.n .-2 (0xe7fd) */
 #define CP_IDLE_BRANCH_WORD  0xb9f2f06au   /* b.w 0x6e500  */
 
-#define CP_OUT_ADDR          0x611f0000u   /* 56 KiB shared output buffer (2 x 16 KiB double-buffer slots) */
-#define CP_OUT_SLOT0         0x611f0000u
-#define CP_OUT_SLOT1         0x611f4000u
-#define CP_OUT_SLOT_MAX      0x4000u
+#define CP_OUT_ADDR          0x611f0000u   /* 56 KiB shared output buffer: CP_STREAM_SLOTS pieces */
 #define CP_OUT_MAX           0xe000u
 #define CP_CTRL_ADDR         0x611ff000u   /* 4 KiB Non-Cacheable control page */
 #define CP_CTRL_MAGIC        0x31485043u   /* "CPH1" */
@@ -33,14 +30,10 @@
 /* CP opcodes */
 #define CP_OP_NOP            0u
 #define CP_OP_RESET          1u            /* reset MRC weights */
-#define CP_OP_MRC4_IQ8       2u            /* 4-antenna 8-bit I/Q MRC -> 8-bit I/Q */
+#define CP_OP_STREAM         3u            /* piece after piece from the ring, until told to stop: cp_stream_t */
 
 /* CP job flags */
 #define CP_FLG_STRIDE4       (1u << 0)     /* 20 MHz: average pairs of 8-byte records (stride 4 words) */
-#define CP_FLG_UP(k)         ((k) << 4)    /* the output k bits finer, 0 .. 3: cp_up() */
-#define CP_FLG_UP_OF(f)      (((f) >> 4) & 3u)
-#define CP_FLG_HOW(h)        ((h) << 6)    /* CP_W_*: what to make of the job's samples for the weights (cp_mrc4.h) */
-#define CP_FLG_HOW_OF(f)     (((f) >> 6) & 3u)
 
 typedef struct {
     /* CP-owned status (0x00..0x3f) */
@@ -65,6 +58,30 @@ typedef struct {
     volatile uint32_t dc;                  /* +0x5c: bias in quarters (2 at 10 MHz, 3 at 20 MHz) */
     volatile uint32_t active_hint;         /* +0x60: 1 while AP is streaming */
 } cp_ctrl_t;
+
+/* CP_OP_STREAM: CP reads the ring's write pointer itself and combines each piece as soon as it is in. The AP only sends them, and
+ * may sleep meanwhile: started by the AP, a piece of 0.13 ms that takes 0.10 to combine leaves no room for that. */
+#define CP_STREAM_ADDR       (CP_CTRL_ADDR + 0x100u)
+#define CP_STREAM_SLOTS      14u           /* of IQP_SMALL_BYTES, in CP_OUT */
+typedef struct {
+    volatile uint32_t peak, full, looked;  /* as cp_ctrl_t's out_* */
+    volatile uint32_t up;                  /* the samples are this many bits finer */
+    volatile uint32_t lost;                /* samples skipped before this piece: the ring was about to overrun */
+    volatile uint32_t ant_p[4];
+    volatile uint32_t how;                 /* CP_W_*: what it was to the weights */
+    volatile uint32_t rsv[2];
+} cp_piece_t;
+typedef struct {
+    volatile uint32_t stop, freed;         /* AP: end it; pieces the USB controller is done with */
+    volatile uint32_t base, len, off;      /* the ring, and where the first piece begins */
+    volatile uint32_t ptr;                 /* the register that holds the write pointer */
+    volatile uint32_t flags, dc;           /* as cp_ctrl_t's */
+    volatile uint32_t made, most, rsv[2];  /* CP: pieces ready; the longest one's cycles */
+    /* AP: what a look at another antenna and a change mean for the weights (headband.h, hb_how), in samples since the start;
+     * `fresh` counts the changes */
+    volatile uint32_t look_from, look_to, fresh_from, fresh;
+    cp_piece_t p[CP_STREAM_SLOTS];
+} cp_stream_t;
 
 /* How many bits finer than the sum's top byte the output can be for samples up to `pk` (the last frame's peak): a weak
  * signal is a step or two of the antennas' 8 bits, and rounding the sum to whole steps would cost it 1 to 2 dB. A third

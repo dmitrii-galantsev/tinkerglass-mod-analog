@@ -122,6 +122,7 @@ static void pace_now(void) {
     } while (++tries < STARTS && ok && pace_again(missed, tries, lock));
     pthread_mutex_lock(&G.mu);
     pace_set(&G.p);
+    if (ok) pace_started(&G.p, missed);
     G.on = ok; G.sets += (unsigned)tries;
     if (!ok) G.p.trim = G.p.clock = 0;
     pthread_mutex_unlock(&G.mu);
@@ -333,7 +334,7 @@ static void *scaler(void *arg) {
                                 const double w = pace_rows(&G.p, rows, t), all = t + w - (sent - (have - rows * f->h / g_height) * (f->h == 288 ? 64.0 : 63.5556));
                                 if (chase) {
                                     if (w > pace_period(&G.p) - 2000) G.tears++;
-                                    const double over = -(pace_off(&G.p, w) + PACE_AHEAD);
+                                    const double over = -(pace_off(&G.p, w) + G.p.aim);
                                     if (over > 0) { late++; if (over > most) most = over; }
                                     G.n++; G.sum += all; if (all > G.max) G.max = all;
                                 }
@@ -411,7 +412,11 @@ static void camera_rate(void) {
     } else K.have++;
     K.at[0] = K.at[1]; K.at[1] = at;
     double field, warm;
-    if (K.r.n % 8 || !rate_now(&K.r, &field, &warm)) return;
+    if (K.r.n % 8) return;
+    if (!rate_now(&K.r, &field, &warm)) {
+        if (!G.p.lock || !rate_soon(&K.r, &field)) return;
+        warm = 0;
+    }
     pthread_mutex_lock(&G.mu);
     G.p.field = field * 1e6 / RADIO_RATE;
     G.p.warm = warm;
@@ -507,7 +512,7 @@ static FILE *g_file;                    /* a recording instead of the radio */
 static unsigned g_pairs[2];             /* two-antenna frames with one antenna, with two */
 static double g_antp[4];                /* all four combined: each antenna's power, summed over frames */
 static float g_antnow[4];               /* the same, smoothed (70 ms), for the HUD; atomic */
-#define BLOCKS 128u
+#define BLOCKS 256u
 #define PIECE 2048u                     /* samples: the scaler gets new lines this often, 2 at a time */
 typedef struct {
     uint64_t t_us; double ideal; uint32_t lost, epoch, pos, run; int n, ant, gain, led;
@@ -654,7 +659,7 @@ static void clean(const radio_frame_t *r) {
     static uint32_t lost;
     lost += r->u.h.lost;
     if (!r->u.h.n) return;
-    const uint8_t *src = r->u.bytes + sizeof r->u.h;
+    const uint8_t *src = r->body;
     block_t *b = &C.b[C.wr % BLOCKS];
     b->n = r->u.h.n; b->ant = (int)IQP_FMT_ANT(r->u.h.fmt); b->lost = lost; b->epoch = r->gain_epoch; b->ideal = skew_ideal(&g_skew);
     b->gain = r->gain; b->led = r->led; b->pos = r->pos; b->run = r->run;
@@ -704,7 +709,7 @@ static void clean(const radio_frame_t *r) {
         if (lp_on) iqlp_kept(&lp, b->n);
         float now[4];
         for (int a = 0; a < 4; a++) now[a] = (float)IQP_IQ8_MRC4_POWER(p[a]);
-        four_heard(now, 128);
+        four_heard(now, b->n > (int)IQP_SMALL_N ? 128 : 520);
         const hb_report_t hb = hb_report(p[1], p[2]);
         headband_heard(r->run, &hb, signal_db(r->u.h.peak, r->gain));
     } else memcpy(g_raw, src, (size_t)b->n);
@@ -826,6 +831,7 @@ static int replay(FILE *fp, radio_frame_t *r) {
         if (fread(&r->u.h, sizeof r->u.h, 1, fp) != 1) return -1;
     }
     const uint32_t pl = iqp_payload_bytes(r->u.h.fmt, r->u.h.n);     /* not `n` bytes but for one-byte formats */
+    r->body = r->u.bytes + sizeof r->u.h;
     if (r->u.h.magic != IQP_MAGIC || pl == UINT32_MAX || pl + sizeof r->u.h > sizeof r->u.bytes ||
         fread(r->u.bytes + sizeof r->u.h, 1, pl, fp) != pl) return -1;
     static uint64_t start, samples;
@@ -839,7 +845,7 @@ static int replay(FILE *fp, radio_frame_t *r) {
 
 static uint32_t heard(const radio_frame_t *r) {
     const struct iqp_frame_hdr *h = &r->u.h;
-    const uint8_t *pl = r->u.bytes + sizeof *h;
+    const uint8_t *pl = r->body;
     const uint32_t fmt = h->fmt & IQP_FMT_MASK;
     uint32_t ants = 1u << IQP_FMT_ANT(h->fmt);
     if (fmt == IQP_FMT_IQ8_MRC4) {
@@ -851,6 +857,51 @@ static uint32_t heard(const radio_frame_t *r) {
     if (fmt == IQP_FMT_IQ8X4 || fmt == IQP_FMT_IQ8_MRC4) ants |= 15u;
     else if (fmt == IQP_FMT_PH8X2 && (pl[2] & IQP_PH8X2_PAIR)) ants |= 1u << (pl[0] & 3u);
     return h->peak | (uint32_t)(hud_peak_gain(g_file != NULL, r->gain, g_gain) + 128) << 16 | ants << 24;
+}
+
+/* A frame of the radio or of a recording, in the cleaner or in the radio's own thread */
+static void frame_in(radio_frame_t *r) {
+    pthread_mutex_lock(&C.mu);
+    g_lost += r->u.h.lost;
+    if (r->u.h.n) {
+        const uint32_t pk = r->u.h.peak;
+        g_ant = (int)IQP_FMT_ANT(r->u.h.fmt);
+        g_peak[g_ant] = (int)pk;
+        g_peak_gain[g_ant] = hud_peak_gain(g_file != NULL, r->gain, g_gain);   /* one pair, under C.mu */
+        if (!g_level.n || pk < g_level.min) g_level.min = pk;
+        if (pk > g_level.max) g_level.max = pk;
+        g_level.sum += pk; g_level.n++;
+    }
+    pthread_mutex_unlock(&C.mu);
+    if (r->u.h.n) __atomic_store_n(&g_heard, heard(r), __ATOMIC_RELAXED);
+    clock_frame(r);
+    if (!g_file) iqcap_frame(&r->u.h, r->body, r->t_us, r->pos, r->run, r->gain, r->led, r->gain_epoch);
+    if (!g_file && g_auto) gain_follow(r);
+    clean(r);
+}
+
+static void frame_direct(radio_frame_t *r) {
+    static uint32_t owed;
+    if (__atomic_load_n(&C.end, __ATOMIC_RELAXED)) return;
+    pthread_mutex_lock(&C.mu);
+    const int full = C.wr - C.rd >= BLOCKS - 1;
+    pthread_mutex_unlock(&C.mu);
+    if (r && full) { owed += r->u.h.n + r->u.h.lost; return; }          /* the radio's thread never waits for the decoder: its transfers would
+                                                                         * run out, and the stream break */
+    if (r) { r->u.h.lost += owed; owed = 0; frame_in(r); return; }
+    pthread_mutex_lock(&C.mu);
+    if (!C.end) C.end = 2;
+    pthread_cond_broadcast(&C.cv);
+    pthread_mutex_unlock(&C.mu);
+}
+
+/* How far ahead of the panel the rows are to be: the radio may have gone over to whole frames (radio_small) */
+static int aim_set(void) {
+    const int small = !g_file && radio_small();
+    pthread_mutex_lock(&G.mu);
+    pace_aim(&G.p, small);
+    pthread_mutex_unlock(&G.mu);
+    return small;
 }
 
 static void *cleaner(void *arg) {
@@ -865,23 +916,7 @@ static void *cleaner(void *arg) {
             if (g_file || st.failed) end = 2;
             continue;
         }
-        pthread_mutex_lock(&C.mu);
-        g_lost += r->u.h.lost;
-        if (r->u.h.n) {
-            const uint32_t pk = r->u.h.peak;
-            g_ant = (int)IQP_FMT_ANT(r->u.h.fmt);
-            g_peak[g_ant] = (int)pk;
-            g_peak_gain[g_ant] = hud_peak_gain(g_file != NULL, r->gain, g_gain);   /* one pair, under C.mu */
-            if (!g_level.n || pk < g_level.min) g_level.min = pk;
-            if (pk > g_level.max) g_level.max = pk;
-            g_level.sum += pk; g_level.n++;
-        }
-        pthread_mutex_unlock(&C.mu);
-        if (r->u.h.n) __atomic_store_n(&g_heard, heard(r), __ATOMIC_RELAXED);
-        clock_frame(r);
-        if (!g_file) iqcap_frame(&r->u.h, r->u.bytes + sizeof r->u.h, r->t_us, r->pos, r->run, r->gain, r->led, r->gain_epoch);
-        if (!g_file && g_auto) gain_follow(r);
-        clean(r);
+        frame_in(r);
         if (!g_file) radio_done();
     }
     pthread_mutex_lock(&C.mu);
@@ -1176,8 +1211,13 @@ int main(int argc, char **argv) {
     uint64_t last = start;
     field_begin();
     first_in_line(PRIO_WORK);
-    if (pthread_create(&cl, NULL, cleaner, NULL) != 0) goto out;
-    cleaning = 1;
+    if (aim_set()) {
+        radio_direct(frame_direct);
+        radio_stats_t st;
+        radio_stats(&st);
+        if (st.failed) frame_direct(NULL);      /* the radio's thread may have ended before there was anyone to tell */
+    } else if (pthread_create(&cl, NULL, cleaner, NULL) != 0) goto out;
+    else cleaning = 1;
     rc = 0;
     while (!g_exit && (!secs || now_us() - start < (uint64_t)secs * 1000000u)) {
         struct timespec ts;
@@ -1194,6 +1234,12 @@ int main(int argc, char **argv) {
             pthread_cond_broadcast(&C.cv);
             pthread_mutex_unlock(&C.mu);
         } else if (end) { fprintf(stderr, "the stream broke\n"); rc = 1; break; }
+        if (!cleaning && !radio_small()) {
+            if (g_status) flight_log("antennas: the radio's second core does not answer, all four combined on the goggles");
+            aim_set();
+            if (pthread_create(&cl, NULL, cleaner, NULL) != 0) { rc = 1; break; }
+            cleaning = 1;
+        }
         const uint64_t t = now_us();
         if (!g_status && t - last >= 2000000) { report((t - last) / 1e6); last = t; }
         if (g_status && t - last >= (g_fields < 60 ? 250000 : 1000000)) {
@@ -1215,10 +1261,8 @@ int main(int argc, char **argv) {
         if (g_status) flight_report(mhz, t, start);
     }
 out:
-    if (cleaning) {
-        pthread_mutex_lock(&C.mu); C.end = 1; pthread_cond_broadcast(&C.cv); pthread_mutex_unlock(&C.mu);
-        pthread_join(cl, NULL);
-    }
+    pthread_mutex_lock(&C.mu); C.end = 1; pthread_cond_broadcast(&C.cv); pthread_mutex_unlock(&C.mu);
+    if (cleaning) pthread_join(cl, NULL);
     if (scaling || casting) {
         pthread_mutex_lock(&P.mu); P.quit = 1; pthread_cond_broadcast(&P.cv); pthread_cond_broadcast(&Q.cv); pthread_mutex_unlock(&P.mu);
         if (scaling) pthread_join(th, NULL);

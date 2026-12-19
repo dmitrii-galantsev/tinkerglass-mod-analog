@@ -211,7 +211,10 @@ int main(void)
         m.how = CP_W_KEEP;
         (void)cp_mrc4_run(&m, was, N, 2u, 0u, 0u, FG_TOP >> 4, out_cp, NULL, NULL);
         CHECK(hypot((int8_t)out_cp[0], (int8_t)out_cp[1]) > 0.9 * level[CP_W_FRESH]);
-        CHECK(CP_FLG_HOW_OF(CP_FLG_STRIDE4 | CP_FLG_UP(3u) | CP_FLG_HOW(CP_W_FRESH)) == CP_W_FRESH && CP_FLG_UP_OF(CP_FLG_HOW(3u)) == 0u);
+        /* what both cores share: the control block, then the stream's in the same 4 KiB, and the pieces in their buffer */
+        CHECK(sizeof(cp_ctrl_t) <= CP_STREAM_ADDR - CP_CTRL_ADDR && CP_STREAM_ADDR + sizeof(cp_stream_t) <= CP_CTRL_ADDR + 4096u);
+        CHECK(CP_STREAM_SLOTS * IQP_SMALL_BYTES <= CP_OUT_MAX && CP_OUT_ADDR + CP_OUT_MAX <= 0x611fe000u);
+        CHECK(sizeof(struct iqp_frame_hdr) + IQP_IQ8_MRC4_PRELUDE + 2u * IQP_SMALL_N + 4u <= IQP_SMALL_BYTES && IQP_SMALL_URB % IQP_SMALL_BYTES == 0u);
     }
 
     /* ---- a signal of a step or two loses nothing to the output's rounding ---- */

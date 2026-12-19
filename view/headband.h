@@ -156,7 +156,7 @@ enum { HB_SMOOTH, HB_KEEP, HB_FRESH };          /* cp_mrc4.h's CP_W_* */
 typedef struct { uint32_t from, to, fresh_from, fresh; } hb_marks_t;    /* stream positions; fresh: a change is marked */
 
 /* For the `n` samples from `pos` on; called once a frame, in order */
-HB_FN uint32_t hb_how(hb_marks_t *m, uint32_t pos, uint32_t n)
+static inline uint32_t hb_how(hb_marks_t *m, uint32_t pos, uint32_t n)
 {
     const uint32_t end = pos + n;
     if (m->fresh && (int32_t)(end - m->fresh_from) > 0) {

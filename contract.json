@@ -42,7 +42,7 @@
     "mem": "/dev/mem",
     "version": 32,
     "fixed": "dji,no-change-rate",
-    "most_ppm": 100
+    "most_ppm": 250
   },
   "cast": {
     "$comment": "The clean analog picture for Screen Cast (view/cast.c, cast.h): a Unix stream socket (socket) in the mod's run directory (run/analog). A viewer gets the frame ring as one memfd (SCM_RIGHTS): a 64-byte header (magic 0x54474331, version, slots, width, height, stride, slot_size, fps, latest_seq), then slots of slot_size bytes, each a 64-byte head (seq, 0 while written; pts_us, when the field's last samples arrived, CLOCK_MONOTONIC) and an NV12 frame (Y width x height, then interleaved UV). A frame is one decoded field, interpolated to width x height_43 or width x height_169, at most fps a second while a viewer is connected, or every field (fps_high, bob: each field's lines placed at their own height) while any viewer asked for it by sending the byte fps_high (the byte fps asks for fps again; the header's fps is fps_high, the most this Analog publishes), idle_fps with no signal, for at most clients_max viewers; never UI or HUD.",
