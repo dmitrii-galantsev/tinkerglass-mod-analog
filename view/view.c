@@ -285,7 +285,7 @@ static void *scaler(void *arg) {
             if (ok) { g_out.shown++; g_out.lat_sum += lat; if (lat > g_out.lat_max) g_out.lat_max = lat; }
             g_out.scale_us += busy;
         } else if (b) screen_put_back(b);
-        if (b && state == SHOW) cast_publish(b, g_width, g_height, now_us(), __atomic_load_n(&g_video, __ATOMIC_RELAXED));
+        if (state == SHOW) cast_publish(f, f->t_us, __atomic_load_n(&g_video, __ATOMIC_RELAXED));
         pthread_mutex_lock(&P.mu);
         /* a field we gave up on (no buffer) may still be growing: it is ours until it ends */
         while (P.state[i] == GROWING && !P.quit) pthread_cond_wait(&P.cv, &P.mu);
@@ -953,9 +953,10 @@ int main(int argc, char **argv) {
     fm_cvbs_grade_set(set.saturation, set.contrast, set.brightness, set.gamma, set.film);
     if (screen_open(g_width, g_height, still_wanted) < 0) goto out;
     if (g_status) {
+        const char *root = getenv("TG_RUN_ROOT");
         char cast_path[300];
-        beside_status(cast_path, sizeof cast_path, TG_CAST_SOCKET);
-        (void)cast_open(cast_path, set.shape == PIC_SHAPE_169, g_width, g_height);
+        snprintf(cast_path, sizeof cast_path, "%s/analog/%s", root && *root ? root : TG_PATH_RUN, TG_CAST_SOCKET);
+        (void)cast_open(cast_path, set.shape == PIC_SHAPE_169);
     }
     show_black();
     int h, v;
