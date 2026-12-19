@@ -86,7 +86,7 @@ const lines = (s: string) => s.split("\n").filter(Boolean);
 test("the joystick moves the selection and OK picks it: the lines are the contract's", async () => {
   const r = root();
   const f = await fake(r);
-  const a = app(r);
+  const a = app(r, { TG_UI_CHECK_RECTS: "1" });
   try {
     await sleep(1200);
     for (const k of ["RIGHT", "DOWN", "LEFT", "OK"]) { a.key(k); await sleep(150); }
@@ -144,7 +144,7 @@ test("a child that writes no tile: No radio, and stop goes over the socket", asy
 });
 
 /** The popup card the app publishes to core.display (device/sdk/tg_popup.h): a header of 10 words, then BGRA pixels. */
-async function popupCard(r: string): Promise<{ w: number; h: number; drawn: number } | undefined> {   // drawn: pixels that are not the card's own colour
+async function popupCard(r: string, minDrawn = 0): Promise<{ x: number; y: number; w: number; h: number; drawn: number } | undefined> {   // drawn: pixels that are not the card's own colour
   const path = join(r, RUN, CONTRACT.files.popup as string);
   for (let i = 0; i < 100; i++, await sleep(20)) {
     if (!existsSync(path)) continue;
@@ -153,10 +153,31 @@ async function popupCard(r: string): Promise<{ w: number; h: number; drawn: numb
     const count = new Map<number, number>();
     for (let o = 40; o + 3 < b.length; o += 4) count.set(b.readUInt32LE(o), (count.get(b.readUInt32LE(o)) ?? 0) + 1);
     const pixels = (b.length - 40) / 4;
-    return { w: b.readInt32LE(16), h: b.readInt32LE(20), drawn: pixels - Math.max(...count.values()) };
+    const card = { x: b.readInt32LE(8), y: b.readInt32LE(12), w: b.readInt32LE(16), h: b.readInt32LE(20), drawn: pixels - Math.max(...count.values()) };
+    if (card.drawn >= minDrawn) return card;
   }
   return undefined;
 }
+
+// The grid is an opaque full-screen overlay drawn by core.display, not a full-screen tg_ui app on VIDEO0: the
+// analog picture holds the plane and its display memory, and a full-screen open retried while it winds down fails
+// after the first try (tg_ui leaves the process's ion0 open). The overlay file is the proof; TG_UI_CHECK_RECTS
+// makes the toolkit abort if a push declares boxes that miss a pixel the app changed.
+test("the grid is a full-screen overlay and pushes only its changed tiles", async () => {
+  const r = root();
+  const f = await fake(r);
+  const a = app(r, { TG_UI_CHECK_RECTS: "1" });
+  try {
+    await sleep(1200);
+    const card = await popupCard(r, 5000);
+    assert.ok(card, "the app published no grid overlay to core.display");
+    assert.deepEqual([card.x, card.y, card.w, card.h], [0, 0, 1920, 1080]);
+    assert.ok(card.drawn > 5000, `the overlay has no grid drawn on it (${card.drawn} px)`);
+    a.key("BACK");
+    assert.equal(await a.exit, 0);
+    assert.deepEqual(lines(read(join(r, "fake.log"))), ["stop"]);
+  } finally { a.p.kill(); f.kill(); }
+});
 
 // Opened as the console's row opens it (core.menu, TG_LAUNCHED_BY=menu): the refusal is a card on the picture, not a
 // silent exit, and nothing reaches analog.cmd.

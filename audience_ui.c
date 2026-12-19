@@ -6,8 +6,10 @@
  * `audience start` / `audience stop` to analog.cmd, as channels.c appends `search`. It never
  * touches the radio or analog.conf. Layout, tile ring and control lines: the audience contract.
  *
- * The full-screen UI needs the video plane, which the picture holds: the start command goes
- * first and the open is retried while the picture winds down.
+ * The grid is an opaque full-screen overlay drawn by core.display over the video plane
+ * (tg_ui_open_overlay), as the channel list's popup is, so it needs no plane and no display
+ * memory while the picture winds down; the open is still retried while the console's own popup
+ * closes. The start command goes first, as for the channel list's search.
  *
  * SPDX-License-Identifier: AGPL-3.0-or-later
  */
@@ -230,6 +232,7 @@ typedef struct {
     uint32_t *pic[AUD_TILES_MAX];      /* the tile's converted picture, redone only for a new seq */
     int dirty[AUD_TILES_MAX], age[AUD_TILES_MAX];
     int written;                       /* tiles with a picture or a state from the child */
+    int full;                          /* everything was redrawn: present the whole canvas */
 } grid_t;
 
 static void draw_bars(tg_ui *ui, int x, int y, int level, uint32_t on)
@@ -307,6 +310,7 @@ static void draw_full(tg_ui *ui, const pal_t *P, grid_t *g)
     tg_ui_gradient(ui, P->bg, P->bg);
     draw_footer(ui, P);
     for (int i = 0; i < g->tiles; i++) g->dirty[i] = 1;
+    g->full = 1;
 }
 
 /* A new layout: pictures are sized to the tiles. */
@@ -460,7 +464,7 @@ int main(void)
     const int64_t t0 = tgc_mono_ms();
 
     tg_ui *ui = NULL;
-    for (int64_t t = t0; !(ui = tg_ui_open("audience")) && t - t0 < AUD_OPEN_MS; t = tgc_mono_ms()) tgc_sleep_ms(250);
+    for (int64_t t = t0; !(ui = tg_ui_open_overlay("audience")) && t - t0 < AUD_OPEN_MS; t = tgc_mono_ms()) tgc_sleep_ms(250);
     if (!ui) {
         cmd_append(cmd_p, AUD_CMD_STOP);
         return 1;
@@ -551,9 +555,19 @@ int main(void)
         }
 
         if (shown_grid) {
-            int any = 0;
-            for (int i = 0; i < g.tiles; i++) if (g.dirty[i]) { draw_tile(ui, &P, &g, i); g.dirty[i] = 0; any = 1; }
-            if (any) tg_ui_present(ui);
+            tg_ui_box boxes[AUD_TILES_MAX];
+            int n = 0;
+            for (int i = 0; i < g.tiles; i++) if (g.dirty[i]) {
+                draw_tile(ui, &P, &g, i);
+                boxes[n++] = (tg_ui_box){ (int16_t)(g.r[i].x - HALO), (int16_t)(g.r[i].y - HALO),
+                                          (int16_t)(g.r[i].w + 2 * HALO), (int16_t)(g.r[i].h + 2 * HALO) };
+                g.dirty[i] = 0;
+            }
+            if (n) {
+                if (g.full) tg_ui_present(ui);
+                else tg_ui_present_rects(ui, boxes, n);
+                g.full = 0;
+            }
         } else if (now - t0 > wait_ms) {
             say(ui, "No radio");
             stop_child(&l, cmd_p);
