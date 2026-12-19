@@ -2710,6 +2710,9 @@ static int sync_event_classic(fm_cvbs_demod_t *d, int32_t vs, int32_t prev_vs, i
 #ifndef CVBS_H_PPM
 #define CVBS_H_PPM      250.0f  /* the line period never strays further from a standard's: cameras run on crystals */
 #endif
+#ifndef CVBS_STD_HOLD
+#define CVBS_STD_HOLD   8000    /* lines (0.5 s) after a long lock that the detected standard's line period is kept */
+#endif
 #ifndef CVBS_H_LOST
 #define CVBS_H_LOST     2000    /* lines in a row (0.13 s) with hardly a sync in the window before the lock is given up:
                                    longer than a dropout the flywheel should carry */
@@ -2729,12 +2732,15 @@ static float h_window(const fm_cvbs_demod_t *d)
     return CVBS_H_WIN_US * 1e-6f * (float)d->sample_rate_hz;
 }
 
-/* p held within CVBS_H_PPM of the nearer standard's line period. On the goggles at -88 dB (2026-12-11) a lock taken in
- * noise ran 0.15 % off: the picture sheared and went dark, and no clean pulses came to undo it. */
+/* p held within CVBS_H_PPM of a standard's line period. On the goggles at -88 dB (2026-12-11) a lock taken in noise ran
+ * 0.15 % off: the picture sheared and went dark, and no clean pulses came to undo it. The standard is the nearer one,
+ * but for CVBS_STD_HOLD after a long lock on the detected standard's period that one: pulses found in noise are often
+ * nearer the other's (test/sync_test.c). Not for ever, as a camera of the other standard is detected only once locked
+ * to its own period (its fields' length in lines). */
 static float p_clamp(const fm_cvbs_demod_t *d, float p)
 {
     const float ntsc = (float)d->sample_rate_hz / 15734.2657f, pal = (float)d->sample_rate_hz / 15625.0f;
-    const float nom = (p - ntsc < pal - p) ? ntsc : pal, e = nom * CVBS_H_PPM * 1e-6f;
+    const float nom = d->std_hold > 0 ? d->nom_line_samples : (p - ntsc < pal - p) ? ntsc : pal, e = nom * CVBS_H_PPM * 1e-6f;
     return p < nom - e ? nom - e : p > nom + e ? nom + e : p;
 }
 
@@ -2765,6 +2771,7 @@ static void h_unlock(fm_cvbs_demod_t *d)
 static int line_done(fm_cvbs_demod_t *d)
 {
     if (d->vsync_cooldown > 0) d->vsync_cooldown--;
+    if (d->std_hold > 0) d->std_hold--;
     if (d->v_locked) {
         const float exp = d->vs_frac + d->v_len;     /* lines from line 0's start to the expected field sync */
         if ((float)d->cur_line <= exp + CVBS_V_WIN) return 0;
@@ -2960,6 +2967,9 @@ static int sync_event(fm_cvbs_demod_t *d, int32_t vs, int32_t prev_vs, int32_t t
                     /* the period is the camera's crystal: learnt fast after a lock, then over some hundred lines,
                      * so that it carries the flywheel through a long fade */
                     if (d->h_lines < 1024) d->h_lines++;
+                    else if (d->p_est - d->nom_line_samples < 0.001f * d->nom_line_samples &&
+                             d->nom_line_samples - d->p_est < 0.001f * d->nom_line_samples)
+                        d->std_hold = CVBS_STD_HOLD;
                     const float b = CVBS_H_BETA * 32.0f / (float)(32 + d->h_lines);
                     d->p_est = p_clamp(d, d->p_est + (b > CVBS_H_BETA / 16.0f ? b : CVBS_H_BETA / 16.0f) * q2 * q2 * err);
                     d->h_low = d->h_q < 0.4f ? d->h_low + 1 : 0;

@@ -148,6 +148,26 @@ static void starts_in_noise(void) {
     steady(150, "after starting in noise");
 }
 
+/* A lock taken in 150 to 500 ms of noise runs on the line period of the standard seen before it, never the other's.
+ * Found in noise, the pulses are often nearer PAL's period: on a flight's recording (2026-12-17) an NTSC picture came
+ * back sheared, dark and grey. Here 5 of these 12 noises did that before; on this clean signal it lasts a few ms. */
+static void period_after_noise(void) {
+    for (int s = 0; s < 12; s++) {
+        memset(&d, 0, sizeof d);
+        fm_cvbs_init(&d, (uint32_t)FS, 1);
+        fed = 0; phase = 0; n0 = 400.3; rs = 88172645463325252ull + (uint64_t)s * 7919;
+        run((long)(0.25 * FS), 0);
+        run((long)((150 + (s % 8) * 50) * 1e-3 * FS), 1);
+        double worst = 0;
+        for (int k = 0; k < 40; k++) {
+            run(2048, 0);
+            const double ppm = fabs(d.p_est / PL - 1) * 1e6;
+            if (d.hsync_locked && ppm > worst) worst = ppm;
+        }
+        CHECK(worst <= CVBS_H_PPM + 1, "noise %d: locked %.0f ppm off NTSC's line period", s, worst);
+    }
+}
+
 /* Gaps at the edges of a field: one ending before line 0 (cur_line below 0 after a field sync taken early) leaves
  * the buffer's write offset in it; one starting after the predicted field sync, before that field has ended,
  * keeps the field's phase */
@@ -281,6 +301,7 @@ int main(void) {
     fields_move();
     fields_known();
     starts_in_noise();
+    period_after_noise();
     field_edge_gaps();
     levels_after_snow();
     scenario(0);                        /* the old decoder: runs through, its errors are not judged */

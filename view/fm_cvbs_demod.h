@@ -238,6 +238,7 @@ typedef struct {
     float    h_q;               /* locked: share of recent lines whose sync came in the window */
     int      h_low;             /* locked: lines in a row with the share of syncs in the window under 0.4 */
     int      h_lines;           /* line syncs taken since the lock (to 1024) */
+    int      std_hold;          /* lines left that a long lock on the detected standard's line period is trusted */
     int      h_conf;            /* acquiring: line syncs in a row one period apart */
     int      cand_hits;         /* locked: line syncs in a row at another phase ... */
     float    cand_err;          /*   ... that phase, from the predicted line start */
