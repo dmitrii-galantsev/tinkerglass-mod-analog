@@ -396,6 +396,20 @@ static inline int aud_sched_report(aud_sched_t *s, int c, int64_t now, int good,
     return changed;
 }
 
+/* The dwell a tile may take, from the last visit that used all of it. L1C takes a tune on a ~169 ms step and the work
+ * after the 35 ms settle has about 135 ms: a visit that passed 250 ms missed the step (hop120: ~300 ms), so the cap
+ * falls by 20; one whose radio wait was under 8 ms is at the edge, so it falls by 5; one with 20 ms or more to spare
+ * lets it rise by 5, up to max. */
+#define AUD_DWELL_MIN   40
+#define AUD_SLOW_MS     250
+static inline uint32_t aud_dwell_cap(uint32_t cap, uint32_t max, int visit_ms, int radio_wait_ms)
+{
+    if (visit_ms > AUD_SLOW_MS) return cap > AUD_DWELL_MIN + 20 ? cap - 20 : AUD_DWELL_MIN;
+    if (radio_wait_ms < 8) return cap > AUD_DWELL_MIN + 5 ? cap - 5 : AUD_DWELL_MIN;
+    if (radio_wait_ms >= 20 && cap < max) return cap + 5 > max ? max : cap + 5;
+    return cap;
+}
+
 /* Two files share the name analog.conf: the mod's settings in TG_PATH_CONFIG (audience_channels, audience_dwell,
  * audience_colour; written by the console and `tg config analog`) and the state file in the mod's data directory
  * (mode, band, channel, locked: the remembered channel, as channels.c reads it). */

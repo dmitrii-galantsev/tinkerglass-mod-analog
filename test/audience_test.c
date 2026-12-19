@@ -1249,6 +1249,42 @@ static void live_speed(void) {
     CHECK(scans >= AUD_WARM_VISITS * 2 / 5);
 }
 
+/* SIMULATED L1C: the work after a tune (35 ms settle, 39 ms of start and stop, the dwell) is taken on a step grid
+ * 169, 300, 431 ... ms from the tune (hop120: B3 hop 70, visit 169 at 60 ms dwell; B1 +90 ms: visit ~310) */
+static int model_visit(uint32_t dwell, int *wait) {
+    const int work = 35 + 39 + (int)dwell;
+    int grid = 169;
+    while (grid < work) grid = grid == 169 ? 300 : grid + 131;
+    *wait = grid - work;
+    return grid;
+}
+
+static void dwell_cap(void) {
+    /* a dwell past the step is cut back, and does not come back above what fits */
+    for (uint32_t start = 60; start <= 150; start += 30) {
+        uint32_t cap = start, max = 150;
+        int slow = 0, wait;
+        for (int i = 0; i < 60; i++) {
+            const int v = model_visit(cap, &wait);
+            if (i >= 20 && v > AUD_SLOW_MS) slow++;
+            cap = aud_dwell_cap(cap, max, v, wait);
+        }
+        printf("live: SIMULATED dwell cap from %u ms (max %u) settles at %u ms, %d slow visits after the first 20\n", start, max, cap, slow);
+        CHECK(cap >= 80 && cap <= 95 && slow <= 1);
+    }
+    /* the configured 90 ms stays when it fits, a 120 ms Smooth dwell is brought under the step */
+    uint32_t cap = 90;
+    int wait;
+    for (int i = 0; i < 40; i++) { const int v = model_visit(cap, &wait); cap = aud_dwell_cap(cap, 90, v, wait); }
+    CHECK(cap >= 80 && cap <= 90);
+    cap = 120;
+    int v = model_visit(cap, &wait);
+    CHECK(v == 300);
+    for (int i = 0; i < 40; i++) { v = model_visit(cap, &wait); cap = aud_dwell_cap(cap, 120, v, wait); }
+    CHECK(model_visit(cap, &wait) == 169 && cap >= 80);
+    CHECK(aud_dwell_cap(AUD_DWELL_MIN, 90, 400, 0) == AUD_DWELL_MIN);
+}
+
 /* the child in Live against the pretended radio: two pictures among the channels become the only two tiles */
 static void live_child(void) {
     snprintf(g_dir, sizeof g_dir, "/tmp/tg-aud-XXXXXX");
@@ -1355,6 +1391,7 @@ int main(void) {
     clean();
     live_sched();
     live_speed();
+    dwell_cap();
     fixed_settings();
     end_to_end();
     idle();
