@@ -4,8 +4,9 @@
  *
  * One memfd holds a small header and a ring of NV12 slots. A Unix stream socket in run/analog
  * hands the fd to a viewer with SCM_RIGHTS; the viewer mmaps it and reads the newest completed
- * frame. The scaler thread copies the finished field into the next slot (downscaled to the
- * output size) at most fps times a second, and only while a viewer is connected. Slots carry
+ * frame. The caster thread copies the finished field into the next slot (scaled to the output
+ * size) at most fps times a second, or every field while a viewer asked for fps_high, and only
+ * while a viewer is connected. Slots carry
  * a seq (0 while being written); a viewer that sees its slot change discards it, so a slot
  * overwritten mid-read never shows as a new picture.
  */
@@ -51,6 +52,7 @@ static struct {
     int started;
     _Atomic int stop;
     _Atomic int clients;
+    _Atomic int every_field;    /* a viewer asked for fps_high */
     uint8_t *map;
     size_t map_size, slot_size, data_off, frame_bytes;
     int width, height;
@@ -70,10 +72,18 @@ static size_t align_up(size_t n, size_t a) { return (n + a - 1) & ~(a - 1); }
 
 int cast_wanted(void) { return atomic_load_explicit(&C.clients, memory_order_relaxed) > 0; }
 
-static void client_close(int *fds, int *n, int at) {
+static void client_close(int *fds, int *fps, int *n, int at) {
     close(fds[at]);
-    fds[at] = fds[--*n];
+    --*n;
+    fds[at] = fds[*n];
+    fps[at] = fps[*n];
     atomic_store_explicit(&C.clients, *n, memory_order_relaxed);
+}
+
+static void every_field_if_asked(const int *fps, int n) {
+    int any = 0;
+    for (int i = 0; i < n; i++) any |= fps[i] == TG_CAST_FPS_HIGH;
+    atomic_store_explicit(&C.every_field, any, memory_order_relaxed);
 }
 
 /* A listening socket bound to path; its inode in *ino. -1 on failure. */
@@ -111,7 +121,7 @@ static void keep_name(void) {
 
 static void *cast_thread(void *unused) {
     (void)unused;
-    int clients[TG_CAST_CLIENTS_MAX];
+    int clients[TG_CAST_CLIENTS_MAX], fps[TG_CAST_CLIENTS_MAX];
     int n = 0;
     unsigned rounds = 0;
     while (!atomic_load_explicit(&C.stop, memory_order_relaxed)) {
@@ -127,8 +137,15 @@ static void *cast_thread(void *unused) {
             ssize_t r = recv(clients[i], b, sizeof b, MSG_DONTWAIT);
             int gone = r == 0 || (r < 0 && errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR) ||
                        (pf[1 + i].revents & (POLLHUP | POLLERR | POLLNVAL));
-            if (!gone) continue;                    /* a viewer says nothing; ignore any bytes */
-            client_close(clients, &n, i);
+            /* a viewer may ask for a rate (a byte fps or fps_high, the last one counts); other bytes are ignored */
+            for (ssize_t k = 0; k < r; k++)
+                if (b[k] == TG_CAST_FPS || b[k] == TG_CAST_FPS_HIGH) fps[i] = b[k];
+            if (!gone) {
+                every_field_if_asked(fps, n);
+                continue;
+            }
+            client_close(clients, fps, &n, i);
+            every_field_if_asked(fps, n);
             break;                                  /* one close a round; poll reports the rest again */
         }
         if (pf[0].revents & POLLIN) {
@@ -153,6 +170,7 @@ static void *cast_thread(void *unused) {
                     c->cmsg_len = CMSG_LEN(sizeof(int));
                     memcpy(CMSG_DATA(c), &C.fd, sizeof(int));
                     if (sendmsg(fd, &m, MSG_NOSIGNAL) == 1) {
+                        fps[n] = TG_CAST_FPS;
                         clients[n++] = fd;
                         atomic_store_explicit(&C.clients, n, memory_order_relaxed);
                     } else {
@@ -164,6 +182,7 @@ static void *cast_thread(void *unused) {
     }
     for (int i = 0; i < n; i++) close(clients[i]);
     atomic_store_explicit(&C.clients, 0, memory_order_relaxed);
+    atomic_store_explicit(&C.every_field, 0, memory_order_relaxed);
     return NULL;
 }
 
@@ -206,7 +225,7 @@ int cast_open(const char *socket_path, int wide) {
     h->height = (uint32_t)C.height;
     h->stride = (uint32_t)C.width;
     h->slot_size = (uint32_t)C.slot_size;
-    h->fps = TG_CAST_FPS;
+    h->fps = TG_CAST_FPS_HIGH;
     atomic_init(&h->latest_seq, 0);
     for (unsigned i = 0; i < TG_CAST_SLOTS; i++)
         atomic_init(&((cast_slot_t *)(C.map + align_up(sizeof(cast_hdr_t), 64) + i * C.slot_size))->seq, 0);
@@ -247,9 +266,11 @@ void cast_close(void) {
 }
 
 /* Where output row `row` of `rows` falls between the field's lines: the line above and the weight
- * of the one below, in 1/256. One field only: two woven fields comb wherever something moves. */
-static void row_at(int row, int rows, int lines, int *line, int *w) {
-    int pos = (int)(((2 * row + 1) * lines * 256LL) / (2 * rows)) - 128;
+ * of the one below, in 1/256. One field only: two woven fields comb wherever something moves. A
+ * field's lines lie half a line of its own above (upper) or below (lower) the picture's middle, so
+ * that at every field the two fields do not bob against each other. */
+static void row_at(int row, int rows, int lines, int lower, int *line, int *w) {
+    int pos = (int)(((2 * row + 1) * lines * 256LL) / (2 * rows)) - 64 - lower * 128;
     if (pos < 0) pos = 0;
     *line = pos >> 8;
     *w = pos & 255;
@@ -267,13 +288,13 @@ static void from_field(const field_t *f, uint8_t *dst) {
     uint8_t *y = dst;
     for (int row = 0; row < ch; row++, y += C.width) {
         int l, w;
-        row_at(row, ch, lines, &l, &w);
+        row_at(row, ch, lines, f->lower, &l, &w);
         blend_row(f->y[l], f->y[l + (w ? 1 : 0)], w, FIELD_W, y);
     }
     uint8_t cb[FIELD_W / 2], cr[FIELD_W / 2];
     for (int row = 0; row < ch / 2; row++, y += C.width) {
         int l, w;
-        row_at(row, ch / 2, lines, &l, &w);
+        row_at(row, ch / 2, lines, f->lower, &l, &w);
         blend_row(f->c[0][l], f->c[0][l + (w ? 1 : 0)], w, FIELD_W / 2, cb);
         blend_row(f->c[1][l], f->c[1][l + (w ? 1 : 0)], w, FIELD_W / 2, cr);
         for (int x = 0; x < FIELD_W / 2; x++) {
@@ -286,10 +307,12 @@ static void from_field(const field_t *f, uint8_t *dst) {
 void cast_publish(const field_t *f, uint64_t pts_us, int live) {
     if (!C.started || !f || !cast_wanted() || f->h < 2 || f->h > FIELD_H) return;
     const uint64_t now = cast_now_us();
-    const uint64_t period = 1000000u / (uint64_t)(live ? TG_CAST_FPS : TG_CAST_IDLE_FPS);
-    /* every second field at 59.94 fields/s: a field a little early against a 30 fps period must not
-     * wait for the next one (that halves the rate), so the schedule advances by the period and a quarter
-     * of it is slack */
+    int fps = TG_CAST_IDLE_FPS;
+    if (live) fps = atomic_load_explicit(&C.every_field, memory_order_relaxed) ? TG_CAST_FPS_HIGH : TG_CAST_FPS;
+    const uint64_t period = 1000000u / (uint64_t)fps;
+    /* every field, or every second at 59.94 fields/s: a field a little early against the period must
+     * not wait for the next one (that halves the rate), so the schedule advances by the period and a
+     * quarter of it is slack */
     if (now + period / 4 < C.next_us) return;
     C.next_us += period;
     if (C.next_us + period < now || C.next_us > now + period) C.next_us = now + period;
