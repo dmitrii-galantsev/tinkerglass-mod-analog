@@ -127,8 +127,8 @@ static int lease_take(void) {
         if (fstat(fd, &a) || stat(g_lease_path, &b) || a.st_ino != b.st_ino || a.st_dev != b.st_dev) { close(fd); continue; }
         char line[64];
         memset(line, ' ', sizeof line);
-        /* the joystick pushed up is ours while the UI shows nothing that takes the buttons: the quick bar (quickkey.c) */
-        int n = snprintf(line, sizeof line, "%d alpha=255 keys=%d", (int)getpid(), TG_KEY_UP_CODE);
+        /* the joystick pushed up and Back are ours while the UI shows nothing that takes the buttons (quickkey.c) */
+        int n = snprintf(line, sizeof line, "%d alpha=255 keys=%d,%d", (int)getpid(), TG_KEY_UP_CODE, TG_KEY_BACK_CODE);
         line[n] = ' '; line[sizeof line - 1] = '\n';
         if (ftruncate(fd, 0) < 0 || pwrite(fd, line, sizeof line, 0) < 0) { close(fd); return -1; }
         for (int i = 0; i < 50; i++) {

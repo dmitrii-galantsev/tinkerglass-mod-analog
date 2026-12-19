@@ -274,8 +274,10 @@ EXPORT void DuQuickBarRecordCaptureItem_OnSetActive(void *self, unsigned char ac
 EXPORT void DuQuickBarRecordCaptureItem_onTap(void *self, void *sender)
 {
     REAL(void, "DuQuickBarRecordCaptureItem_onTap", void *, void *);
+    record_input_begin();
     if (record_press(RECORD_BY_QUICK_BAR, 0)) DuQuickBarRecordCaptureItem_OnSetActive(self, 0);
     else if (real) real(self, sender);
+    record_input_end();
 }
 
 /* ---- the OSD (UI thread) -------------------------------------------------- */
@@ -493,6 +495,8 @@ static void apply(void *arg)
     }
     __atomic_store_n(&g_pending, 0, __ATOMIC_RELEASE);
 }
+
+int stock_ui_post(void (*fn)(void *), void *arg) { return g_display ? g_display->ui_post(fn, arg) : -1; }
 
 void stock_ui_set(int analog, int connecting, int hud_battery, const char *message)
 {

@@ -2,6 +2,10 @@
 #ifndef TG_ANALOG_CONTRACT_H
 #define TG_ANALOG_CONTRACT_H
 
+#define TG_REC_AUTO_DOUBLE_MS 500
+#define TG_REC_AUTO_LOST_MS 5000
+#define TG_REC_AUTO_TOGGLE_FILE "rec-toggle"
+
 #define TG_RECORD_DCIM "/mnt/media_rw/sdcard0/DCIM"
 #define TG_RECORD_PREFIX "DJI_"
 #define TG_RECORD_SUFFIX ".MOV"

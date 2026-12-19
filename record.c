@@ -29,6 +29,7 @@
 #include <math.h>
 #include <pthread.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
 #include <stdint.h>
@@ -187,6 +188,9 @@ static void capture_start(void *rm, int standard)
 }
 
 static volatile int g_ours;             /* started while analog */
+/* For auto recording, one word each: a press of the pilot's started or stopped one (UI threads, the worker takes it);
+ * the recorder refused to stop one by itself (UI thread, the worker takes it); the setting, as the worker last read it */
+static int g_by_hand, g_stop_failed, g_auto_on;
 
 #define REC_FIELD_NTSC (1001 / 60000.0)
 #define REC_FIELD_PAL  (1 / 50.0)
@@ -207,6 +211,99 @@ static const char *g_dcim = TG_RECORD_DCIM;
 
 static int64_t now_ns(clockid_t c) { struct timespec t; clock_gettime(c, &t); return (int64_t)t.tv_sec * 1000000000 + t.tv_nsec; }
 
+/* stream_source_type can still be the wireless feed after boot. With no aircraft it
+ * delivers no frames, though startRecord succeeds. Only the worker calls the media
+ * service; a press must not wait on a synchronous source change. */
+enum { SOURCE_WIRELESS = 0, SOURCE_PANEL = 1 };
+static struct {
+    void **instance;
+    int (*get)(void *, int *);
+    _Bool (*set)(void *, int, _Bool);
+    int ready, restore, fails, pause;
+    int64_t since;                      /* worker: when restoring wireless first failed (monotonic ns), 0 none */
+    int64_t deferred;                   /* when a digital start press was held back for the restore (monotonic ns), 0 none */
+} M;
+/* A pilot must always be able to record: a restore that cannot be confirmed in this time is given up, and a press held
+ * back for it is replayed only while it is this fresh */
+#define RESTORE_GIVEUP_MS 5000
+#define REPLAY_MAX_MS 10000
+
+/* A digital press may already be on its way to DJI when the UI goes analog.
+ * Take no lock across a stock callback, which can itself pass through a hook. */
+static pthread_mutex_t g_input = PTHREAD_MUTEX_INITIALIZER;
+static unsigned inputs;
+void record_input_begin(void) { pthread_mutex_lock(&g_input); inputs++; pthread_mutex_unlock(&g_input); }
+void record_input_end(void) { pthread_mutex_lock(&g_input); inputs--; pthread_mutex_unlock(&g_input); }
+
+/* Without the instance symbol the worker cannot observe a start or clear F.pending.
+ * The button can still use getInstance and leave the choice of source to DJI. */
+static void source_start(void **instance)
+{
+    if (!R.instance || !R.state || !R.get || !M.get || !M.set) instance = NULL;
+    F_SET(M.instance, instance);
+    if (!instance) TG_LOG(H, TG_WARN, "recording: leaving the stream source to DJI: missing symbols");
+}
+
+static void source_step(int analog, void *rm)
+{
+    void **instance = F_GET(M.instance);
+    if (!instance) return;
+    if (analog) {
+        M.since = 0;
+        if (F_GET(M.ready)) return;
+        /* stock_ui_set has published analog before this check. A later input
+         * sees that mode, and an earlier one must finish its stock callback. */
+        pthread_mutex_lock(&g_input);
+        const int busy = inputs != 0;
+        pthread_mutex_unlock(&g_input);
+        if (busy) return;
+    } else {
+        /* Close admission under the same lock as the press. A start that saw
+         * ready has now published F.pending. Never hold the lock over Binder. */
+        if (F_GET(M.ready)) {
+            if (pthread_mutex_trylock(&g_rate)) return;    /* a press is still being admitted */
+            F_SET(M.ready, 0);
+            pthread_mutex_unlock(&g_rate);
+        }
+        if (!F_GET(M.restore)) { M.fails = M.pause = 0; M.since = 0; return; }
+        if (M.since && now_ns(CLOCK_MONOTONIC) - M.since > RESTORE_GIVEUP_MS * 1000000LL) {
+            TG_LOG(H, TG_WARN, "recording: cannot restore the wireless source in %d s; leaving it to DJI", RESTORE_GIVEUP_MS / 1000);
+            F_SET(M.restore, 0); F_SET(M.deferred, 0);
+            M.fails = M.pause = 0; M.since = 0;
+            return;
+        }
+    }
+    if (M.pause > 0) { M.pause--; return; }
+    void *ms = *instance;
+    if (!ms || F_GET(F.pending) || state_of(rm) != IDLE) { if (!analog) M.since = 0; return; }
+
+    const int want = analog ? SOURCE_PANEL : SOURCE_WIRELESS;
+    int from, actual;
+    if (M.get(ms, &from) || (from != SOURCE_WIRELESS && from != SOURCE_PANEL)) goto retry;
+    if (from != want) {
+        /* A notification can fail after the source changed. Remember the original
+         * before writing, check the actual source and leave DJI's OSD setting alone. */
+        if (analog) F_SET(M.restore, 1);
+        M.set(ms, want, 0);
+        if (M.get(ms, &actual) || actual != want) goto retry;
+        TG_LOG(H, TG_INFO, "recording: stream source %d -> %d", from, want);
+    }
+    if (!analog) F_SET(M.restore, 0);
+    M.fails = 0; M.since = 0;
+    F_SET(M.ready, analog);
+    return;
+
+retry:
+    if (!analog) {          /* tried every round until given up: a pause would be a pilot who cannot record */
+        if (!M.since) M.since = now_ns(CLOCK_MONOTONIC);
+        return;
+    }
+    if (++M.fails >= RATE_TRIES) {
+        TG_LOG(H, TG_WARN, "recording: cannot confirm stream source %d; again in %d s", want, RATE_PAUSE / 4);
+        M.fails = 0; M.pause = RATE_PAUSE;
+    }
+}
+
 double record_period(double wall, unsigned frames, double field)
 {
     if (frames < TG_RECORD_MIN_FRAMES || !(field > 0) || !(wall > 0)) return 0;
@@ -220,6 +317,26 @@ int record_wanted(int trigger, int long_press, int running)
     if (long_press) return -1;          /* photo or video: there is only video */
     if (trigger == BY_MOTOR_UP || trigger == BY_MOTOR_OFF) return -1;   /* of no aircraft of ours */
     return !running;
+}
+
+/* A lock lost for a moment keeps the recording: it stops after lost_ms without one, and not while there is still a
+ * picture. A start is tried once a lock, so one stopped by hand stays stopped until the signal has been gone. */
+int record_auto(record_auto_t *a, int on, int running, int viewing, int link, int video, long long now_ms)
+{
+    if (viewing && link) a->lost = 0;
+    else if (!a->lost) a->lost = now_ms ? now_ms : 1;
+    const int gone = a->lost && now_ms - a->lost >= TG_REC_AUTO_LOST_MS && !(viewing && video);
+    if (gone) a->armed = 1;
+    if (!on) { a->mine = 0; a->armed = 1; return -1; }
+    if (running) {
+        if (gone && a->mine) { a->mine = 0; return 0; }
+        if (link) a->armed = 0;
+        return -1;
+    }
+    if (!a->armed || !viewing || !link) return -1;
+    a->armed = 0;
+    a->mine = 1;
+    return 1;
 }
 
 static int state(void) { return R.get ? R.state(R.get()) : IDLE; }
@@ -262,14 +379,30 @@ static void capture_step(void *rm, int analog)
     pthread_mutex_unlock(&g_rate);
 }
 
-int record_press(int trigger, int long_press)
+/* *did: the recorder's answer, 0 done; left alone when nothing was asked of it. 0: not ours */
+static int press(int trigger, int long_press, int *did)
 {
-    if (!R.get || !stock_ui_analog()) return 0;
+    if (!R.get) return 0;
+    if (!stock_ui_analog()) {
+        /* The UI can already be digital while the worker is still restoring
+         * wireless. Leave stops and mode changes to DJI throughout. */
+        if (!F_GET(M.restore) || long_press || trigger == BY_MOTOR_OFF) return 0;
+        const int s = state_of(manager());
+        if (trigger == BY_MOTOR_UP) return 1;
+        if (s == STARTING || s == RECORDING) return 0;
+        F_SET(M.deferred, now_ns(CLOCK_MONOTONIC));     /* held back, not lost: record_step replays it */
+        return 1;
+    }
     int s = state(), want = s == STOPPING ? -1 : record_wanted(trigger, long_press, record_runs());
     if (want < 0) return 1;
     if (want) {
         pthread_mutex_lock(&g_rate);
-        F_SET(F.pending, now_ns(CLOCK_MONOTONIC));
+        if (F_GET(M.instance) && !F_GET(M.ready)) {
+            pthread_mutex_unlock(&g_rate);
+            TG_LOG(H, TG_WARN, "recording: waiting for the panel source");
+            return 1;
+        }
+        if (R.instance) F_SET(F.pending, now_ns(CLOCK_MONOTONIC));
         const int standard = F_GET(F.standard);
         P.known = 0;                    /* DJI's changes with the O4 stream */
         rate_change(R.get(), 1, standard, 1, 1);
@@ -277,6 +410,7 @@ int record_press(int trigger, int long_press)
         pthread_mutex_unlock(&g_rate);
     }
     int r = want ? R.start(R.get()) : R.stop(R.get());
+    *did = r;
     if (r && want) F_SET(F.pending, 0);
     if (r == 0) g_ours = want;
     /* a start that never began recording is replaced; one whose files wait for their times is not */
@@ -289,13 +423,94 @@ int record_press(int trigger, int long_press)
     return 1;
 }
 
+int record_press(int trigger, int long_press)
+{
+    int did = -1;
+    const int mine = press(trigger, long_press, &did);
+    if (!did) F_SET(g_by_hand, 1);
+    return mine;
+}
+
+/* WANT_STOP and WANT_START are auto recording's own, ASKED_* what the request file said */
+enum { WANT_STOP, WANT_START, WANT_OTHER, ASKED_STOP, ASKED_START, REPLAY_START };
+
+/* UI thread, as DJI's own buttons start and stop theirs */
+static void apply_want(void *arg)
+{
+    const int want = (int)(intptr_t)arg;
+    int did = 0;
+    if (want == REPLAY_START) {         /* a digital press held back for the restore: DJI's own start, on its thread */
+        if (stock_ui_analog() || record_runs()) return;
+        const int r = R.start(R.get());
+        TG_LOG(H, r ? TG_WARN : TG_INFO, "recording: the held press starts after the restore: %d", r);
+        return;
+    }
+    if (want == WANT_OTHER) { record_press(RECORD_BY_QUICK_BAR, 0); return; }
+    if (want == ASKED_START || want == ASKED_STOP) {        /* whatever auto_rec says */
+        if (record_runs() != (want == ASKED_START)) press(RECORD_BY_QUICK_BAR, 0, &did);
+        return;
+    }
+    if (record_runs() == want || (want == WANT_START && !F_GET(g_auto_on))) return;      /* turned off meanwhile */
+    press(RECORD_BY_QUICK_BAR, 0, &did);
+    if (did && want == WANT_STOP) F_SET(g_stop_failed, 1);
+}
+
+static int status_int(const char *status, const char *key)
+{
+    const char *v = strstr(status, key);
+    return v ? atoi(v + strlen(key)) : 0;
+}
+
+static record_auto_t g_auto = { 1, 0, 0 };      /* the worker's */
+static int g_owed = -1;                          /* a start or stop said outright that the UI has not taken */
+
+static void auto_step(int analog, const char *status, int auto_on, int ask)
+{
+    const int by_hand = __atomic_exchange_n(&g_by_hand, 0, __ATOMIC_ACQ_REL);
+    const int stop_failed = __atomic_exchange_n(&g_stop_failed, 0, __ATOMIC_ACQ_REL);
+    F_SET(g_auto_on, auto_on);
+    if (!analog) { g_auto = (record_auto_t){ 1, 0, 0 }; g_owed = -1; return; }
+    if (stop_failed) { g_auto.mine = 1; g_auto.lost = 0; }        /* still ours: again after another lost_ms */
+    if (by_hand) g_auto.mine = 0;            /* what runs now is the pilot's */
+    if (ask) {
+        g_auto.mine = 0;             /* by hand now */
+        if (ask != REC_ASK_OTHER) g_auto.armed = 0;     /* a start or stop said outright: until the signal has been gone */
+        const int want = ask == REC_ASK_START ? ASKED_START : ask == REC_ASK_STOP ? ASKED_STOP : WANT_OTHER;
+        g_owed = -1;
+        /* a press while the recorder stops drops a start: it waits */
+        const int held = want == ASKED_START && state_of(manager()) == STOPPING;
+        if (held || stock_ui_post(apply_want, (void *)(intptr_t)want) < 0) g_owed = want;
+        return;
+    }
+    if (g_owed >= 0) {
+        if (g_owed == ASKED_START && state_of(manager()) == STOPPING) return;
+        if (stock_ui_post(apply_want, (void *)(intptr_t)g_owed) >= 0) g_owed = -1;
+        return;
+    }
+    const int viewing = status && !strncmp(status, "state=viewing\n", 14);
+    const int s = state_of(manager());          /* the worker never makes DJI's RecordManager */
+    const int want = record_auto(&g_auto, auto_on, s == STARTING || s == RECORDING, viewing, viewing && status_int(status, "\nlink="),
+                                 viewing && status_int(status, "\nvideo="),
+                                 now_ns(CLOCK_MONOTONIC) / 1000000);
+    if (want < 0) return;
+    /* the UI is not there yet, or the press would drop a start while the recorder stops: ask again */
+    if ((want && s == STOPPING) || stock_ui_post(apply_want, (void *)(intptr_t)want) < 0) {
+        if (want) { g_auto.armed = 1; g_auto.mine = 0; }
+        else g_auto.mine = 1;
+        return;
+    }
+    TG_LOG(H, TG_INFO, "recording: by itself: %s", want ? "the picture locked" : "the signal is gone");
+}
+
 /* GlassCoolie::handleRecordCaptureKeyEvent(bool, unsigned char) */
 __attribute__((visibility("default")))
 void _ZN11GlassCoolie27handleRecordCaptureKeyEventEbh(void *self, _Bool long_press, unsigned char trigger)
 {
     static void (*real)(void *, _Bool, unsigned char);
     if (!real) real = (void (*)(void *, _Bool, unsigned char))dlsym(RTLD_NEXT, "_ZN11GlassCoolie27handleRecordCaptureKeyEventEbh");
+    record_input_begin();
     if (!record_press(trigger, long_press) && real) real(self, long_press, trigger);
+    record_input_end();
 }
 
 static int is_file(const char *dir, const char *name)
@@ -418,18 +633,32 @@ static void retime_step(void *rm)
     }
 }
 
-void record_step(int analog, const char *status)
+/* A digital start press held back while the source was restored goes to DJI once the restore is confirmed; not when it
+ * was given up (source_step cleared it), analog came back, or it has gone stale */
+static void replay_step(int analog)
 {
-    void *rm = manager();
+    const int64_t at = F_GET(M.deferred);
+    if (!at) return;
+    if (analog || now_ns(CLOCK_MONOTONIC) - at > REPLAY_MAX_MS * 1000000LL) { F_SET(M.deferred, 0); return; }
+    if (F_GET(M.restore)) return;
+    if (stock_ui_post(apply_want, (void *)(intptr_t)REPLAY_START) >= 0) F_SET(M.deferred, 0);
+}
+
+void record_step(int analog, const char *status, int auto_on, int ask)
+{
     const char *standard = status ? strstr(status, "\nstandard=") : NULL;
     const int pal = standard && !strncmp(standard, "\nstandard=PAL\n", 14);
     if (standard) g_field = pal ? REC_FIELD_PAL : REC_FIELD_NTSC;
     if (!g_field) g_field = REC_FIELD_NTSC;
     F_SET(F.standard, analog && standard ? (pal ? RECORD_PAL : RECORD_NTSC) : 0);
+    auto_step(analog, status, auto_on, ask);        /* after the standard: a start it posts reads it */
+    void *rm = manager();
     if (rm) rate_step(rm);
     capture_step(rm, analog);
     if (rm && F_GET(F.armed)) retime_step(rm);
     newest_step(rm, analog);
+    source_step(analog, rm);
+    replay_step(analog);
     if (analog || !g_ours) return;
     g_ours = 0;
     if (!record_runs()) return;
@@ -448,8 +677,12 @@ void record_start(const tg_host *host)
     R.instance = dlsym(RTLD_DEFAULT, "_ZN13RecordManager9mInstanceE");
     *(void **)&P.get = dlsym(RTLD_DEFAULT, "media_recorder_get_param");
     *(void **)&P.set = dlsym(RTLD_DEFAULT, "media_recorder_set_param");
+    void **ms = dlsym(RTLD_DEFAULT, "_ZN19MediaServiceManager9mInstanceE");
+    *(void **)&M.get = dlsym(RTLD_DEFAULT, "_ZN19MediaServiceManager13getStreamTypeEPi");
+    *(void **)&M.set = dlsym(RTLD_DEFAULT, "_ZN19MediaServiceManager26setStreamTypeSynchronouslyEib");
     if (get && R.start && R.stop && R.state) *(void **)&R.get = get;
     else TG_LOG(H, TG_WARN, "no recording while analog: missing symbols");
+    source_start(ms);
     if (!R.instance || !P.get || !P.set) {
         P.get = P.set = NULL;           /* without the manager the worker would give nothing back */
         TG_LOG(H, TG_WARN, "recording: the frame rate and times of DJI's files stay as DJI has them: missing symbols");

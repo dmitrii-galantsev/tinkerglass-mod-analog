@@ -55,6 +55,7 @@ test("the settings keep flat keys and gain section metadata and glyphs", () => {
   for (const key of ["click_filter", "channel_filter", "steady_black", "weak_picture", "sync_flywheel",
     "hold_lost_lines", "temporal_filter", "search_on_open", "cp_offload"])
     assert.equal(manifest.config?.[key]?.section, "signal", key);
-  for (const key of ["bandwidth", "antennas", "picture_shape"])
+  for (const key of ["auto_rec", "bandwidth", "antennas", "picture_shape"])
     assert.equal(manifest.config?.[key]?.section, undefined, `${key} stays on the mod page`);
+  assert.equal(manifest.config?.auto_rec?.default, true, "auto_rec is on by default");
 });
