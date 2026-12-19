@@ -438,8 +438,11 @@ static int kv_mode(const char *path)
     return 0;
 }
 
+static int g_stop_sent;
+
 static void stop_child(const link_t *l, const char *cmd_p)
 {
+    g_stop_sent = 1;
     if (link_send(l, AUD_LINE_STOP) != 0) cmd_append(cmd_p, AUD_CMD_STOP);
 }
 
@@ -476,7 +479,7 @@ int main(void)
     link_t l = { .fd = -1 };
     int64_t next_try = 0, next_pal = tgc_mono_ms() + 1000, hold_until = 0;
     uint32_t last_hdr_sel = 0;
-    int rc = 0, shown_grid = 0;
+    int rc = 0, shown_grid = 0, picked = 0;
     char line[24];
 
     say(ui, "Starting");
@@ -501,7 +504,8 @@ int main(void)
         if (l.fd >= 0 && shown_grid && k != TG_UI_NONE) {
             const int was = g.sel, act = aud_on_key(k, &g.sel, g.tiles, line, sizeof line);
             if (act == ACT_PICK) {
-                if (link_send(&l, line) != 0) { say(ui, "Audience ended"); tg_ui_key(ui, 2500); }
+                if (link_send(&l, line) == 0) picked = 1;
+                else { say(ui, "Audience ended"); tg_ui_key(ui, 2500); }
                 break;
             }
             if (act == ACT_MOVE) {
@@ -575,6 +579,9 @@ int main(void)
             break;
         }
     }
+    /* Whatever ended the app, the child must not be left hopping for nobody: a dead one may have been restarted by the
+     * service. The service ignores a stop when no audience runs. */
+    if (!picked && !g_stop_sent) stop_child(&l, cmd_p);
     link_close(&l);
     tg_ui_close(ui);
     for (int i = 0; i < AUD_TILES_MAX; i++) free(g.pic[i]);

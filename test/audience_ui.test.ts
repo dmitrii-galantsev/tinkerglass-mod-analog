@@ -117,7 +117,7 @@ test("a socket that closes ends the app with a message", async () => {
   try {
     assert.equal(await a.exit, 0);
     assert.match(log(r), /audience\[\d+\] Audience ended/);
-    assert.equal(cmd(r), "audience start\n", "the child is gone: nothing to stop");
+    assert.equal(cmd(r), "audience start\naudience stop\n", "a dead child may have been restarted by the service: stop it");
   } finally { a.p.kill(); f.kill(); }
 });
 
