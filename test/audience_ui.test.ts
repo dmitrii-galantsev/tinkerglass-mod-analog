@@ -36,6 +36,13 @@ before(() => {
 });
 after(() => rmSync(TMP, { recursive: true, force: true }));
 
+test("the app reads the ring through the child's own header, not a copy of its structs", () => {
+  const src = readFileSync(join(MOD, "audience_ui.c"), "utf8");
+  assert.match(src, /#include "view\/audtile\.h"/);
+  assert.doesNotMatch(src, /\}\s*aud_(?:hdr|slot)_t\s*;/, "a copy of the contract's structs");
+  assert.doesNotMatch(src, /#define\s+AUD_(?:MAGIC|W|H)\b/, "a copy of the contract's sizes");
+});
+
 test("layout, colour, selection, torn tiles and control lines", () => {
   const r = spawnSync(UNIT, { encoding: "utf8", timeout: 60_000 });
   assert.equal(r.status, 0, `the C test failed:\n${r.stdout ?? ""}${r.stderr ?? ""}`);

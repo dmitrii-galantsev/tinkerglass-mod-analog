@@ -62,7 +62,7 @@ static int near(uint32_t px, int r, int g, int b, int tol)
 
 static void colour(void)
 {
-    static uint8_t nv[AUD_NV12];
+    static uint8_t nv[AUD_TILE_BYTES];
     static uint32_t out[TG_UI_W * 480];
     aud_nv12_to_bgra(nv12_flat(16, 128, 128, nv), out, TG_UI_W, 640, 480);
     CHECK(out[0] == 0xff000000u, "video black is %08x", out[0]);
@@ -121,7 +121,7 @@ static void lines(void)
     CHECK(!strcmp(AUD_CMD_START, "audience start") && !strcmp(AUD_CMD_STOP, "audience stop"), "service commands");
     CHECK(!strcmp(AUD_SOCKET, "audience.sock"), "socket name");
 
-    aud_tile_t t = { .band = 'R', .ch = 5, .mhz = 5806 };
+    aud_copy_t t = { .band = 'R', .ch = 5, .mhz = 5806 };
     aud_label(l, sizeof l, &t);
     CHECK(!strcmp(l, "R5 5806"), "label %s", l);
     CHECK(aud_bars(-40) == 4 && aud_bars(-55) == 4 && aud_bars(-56) == 3 && aud_bars(-65) == 3 && aud_bars(-66) == 2 &&
@@ -131,7 +131,7 @@ static void lines(void)
 
 /* ---- a tile read while it is written ---------------------------------------------------- */
 
-#define SLOT (sizeof(aud_slot_t) + AUD_NV12)
+#define SLOT (sizeof(aud_slot_t) + AUD_TILE_BYTES)
 
 static uint8_t *ring(int slots)
 {
@@ -145,20 +145,20 @@ static aud_slot_t *slot_at(uint8_t *m, int i) { return (aud_slot_t *)(m + sizeof
 static void fill(aud_slot_t *s, uint8_t v, uint32_t seq)
 {
     s->band = 'R'; s->ch = (uint8_t)(seq & 7); s->mhz = (uint16_t)(5600 + (seq & 255)); s->state = AUD_LIVE; s->dbm = -60;
-    memset(s + 1, v, AUD_NV12);
+    memset(s + 1, v, AUD_TILE_BYTES);
     atomic_store(&s->seq, seq);
 }
 
 static void reads(void)
 {
     uint8_t *m = ring(3);
-    static aud_tile_t t;
+    static aud_copy_t t;
     fill(slot_at(m, 1), 7, 2);
     atomic_store(&slot_at(m, 2)->seq, 5);                                  /* a write in progress */
     CHECK(aud_read_tile(m, sizeof(aud_hdr_t) + 3 * SLOT, SLOT, 0, &t) == 0, "never written (seq 0) is skipped");
     CHECK(aud_read_tile(m, sizeof(aud_hdr_t) + 3 * SLOT, SLOT, 2, &t) == 0, "odd seq is skipped");
     CHECK(aud_read_tile(m, sizeof(aud_hdr_t) + 3 * SLOT, SLOT, 1, &t) == 1 && t.seq == 2 && t.nv12[0] == 7 &&
-          t.nv12[AUD_NV12 - 1] == 7 && t.band == 'R' && t.state == AUD_LIVE && t.dbm == -60, "a whole tile is copied");
+          t.nv12[AUD_TILE_BYTES - 1] == 7 && t.band == 'R' && t.state == AUD_LIVE && t.dbm == -60, "a whole tile is copied");
     CHECK(aud_read_tile(m, sizeof(aud_hdr_t) + 3 * SLOT, SLOT, 3, &t) == -1, "a slot past the mapping is refused");
     CHECK(aud_read_tile(m, sizeof(aud_hdr_t) + 3 * SLOT, SLOT - 1, 1, &t) == -1, "a slot too small for a tile is refused");
     munmap(m, sizeof(aud_hdr_t) + 3 * SLOT);
@@ -174,7 +174,7 @@ static void *writer(void *arg)
         atomic_store_explicit(&s->seq, 2 * k + 1, memory_order_release);
         atomic_thread_fence(memory_order_release);
         s->mhz = (uint16_t)((k + 1) & 0xffff);
-        memset(s + 1, (int)((k + 1) & 255), AUD_NV12);
+        memset(s + 1, (int)((k + 1) & 255), AUD_TILE_BYTES);
         atomic_store_explicit(&s->seq, 2 * k + 2, memory_order_release);
         for (volatile uint32_t d = 0; d < k * 2654435761u % 20000; d++) {}
     }
@@ -186,7 +186,7 @@ static void *writer(void *arg)
 static void torn(void)
 {
     uint8_t *m = ring(1);
-    static aud_tile_t t;
+    static aud_copy_t t;
     pthread_t th;
     pthread_create(&th, NULL, writer, slot_at(m, 0));
     int got = 0, skipped = 0, mixed = 0;
@@ -195,8 +195,8 @@ static void torn(void)
         got++;
         const uint8_t v = (uint8_t)((t.seq / 2) & 255);
         int ok = t.mhz == (uint16_t)(t.seq / 2);
-        for (int i = 0; i < AUD_NV12; i += 997) ok &= t.nv12[i] == v;
-        ok &= t.nv12[0] == v && t.nv12[AUD_NV12 - 1] == v;
+        for (int i = 0; i < AUD_TILE_BYTES; i += 997) ok &= t.nv12[i] == v;
+        ok &= t.nv12[0] == v && t.nv12[AUD_TILE_BYTES - 1] == v;
         mixed += !ok;
     }
     pthread_join(th, NULL);

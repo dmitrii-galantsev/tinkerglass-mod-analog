@@ -34,38 +34,8 @@
 
 /* ---- the contract's tile ring ------------------------------------------------ */
 
-#define AUD_MAGIC 0x54474155u
-#define AUD_VERSION 1u
-#define AUD_TILES_MAX 8
-#define AUD_W 320
-#define AUD_H 240
-#define AUD_NV12 (AUD_W * AUD_H * 3 / 2)
-
-enum { AUD_NONE = 0, AUD_LIVE = 1, AUD_STALE = 2 };
-
-typedef struct {
-    uint32_t magic, version;
-    uint32_t tiles;
-    uint32_t width, height, slot_size;
-    _Atomic uint32_t selected;
-    _Atomic uint32_t cycle;
-    uint32_t pad[8];
-} aud_hdr_t;
-
-typedef struct {
-    _Atomic uint32_t seq;
-    uint8_t band, ch;
-    uint16_t mhz;
-    uint8_t state, standard;
-    int8_t dbm;
-    uint8_t pad0;
-    uint64_t pts_us;
-    uint32_t hop_ms;
-    uint32_t pad[9];
-} aud_slot_t;
-
-_Static_assert(sizeof(aud_hdr_t) == 64, "contract: 64-byte header");
-_Static_assert(sizeof(aud_slot_t) == 64, "contract: 64-byte slot head");
+/* The child's own header: one definition of the ring, with its 64-byte structs asserted there. */
+#include "view/audtile.h"
 
 #define AUD_SOCKET "audience.sock"
 #define AUD_CMD_START "audience start"
@@ -159,14 +129,14 @@ typedef struct {
     uint16_t mhz;
     int8_t dbm;
     uint64_t pts_us;
-    uint8_t nv12[AUD_NV12];
-} aud_tile_t;
+    uint8_t nv12[AUD_TILE_BYTES];
+} aud_copy_t;
 
 /* A whole tile, or nothing: 1 copied, 0 never written, mid-write or overwritten while copied, -1 the slot is out of
  * the mapping. */
-static int aud_read_tile(const uint8_t *map, size_t len, uint32_t slot_size, int i, aud_tile_t *t)
+static int aud_read_tile(const uint8_t *map, size_t len, uint32_t slot_size, int i, aud_copy_t *t)
 {
-    if (slot_size < sizeof(aud_slot_t) + AUD_NV12 || i < 0) return -1;
+    if (slot_size < sizeof(aud_slot_t) + AUD_TILE_BYTES || i < 0) return -1;
     const size_t off = sizeof(aud_hdr_t) + (size_t)i * slot_size;
     if (off + slot_size > len) return -1;
     const aud_slot_t *s = (const aud_slot_t *)(map + off);
@@ -179,7 +149,7 @@ static int aud_read_tile(const uint8_t *map, size_t len, uint32_t slot_size, int
     t->standard = s->standard;
     t->dbm = s->dbm;
     t->pts_us = s->pts_us;
-    memcpy(t->nv12, (const uint8_t *)(s + 1), AUD_NV12);
+    memcpy(t->nv12, (const uint8_t *)(s + 1), AUD_TILE_BYTES);
     atomic_thread_fence(memory_order_acquire);
     if (atomic_load_explicit(&s->seq, memory_order_relaxed) != a) return 0;
     t->seq = a;
@@ -213,7 +183,7 @@ static int aud_bars(int dbm)
     return dbm >= -55 ? 4 : dbm >= -65 ? 3 : dbm >= -75 ? 2 : dbm >= -85 ? 1 : 0;
 }
 
-static void aud_label(char *out, size_t n, const aud_tile_t *t)
+static void aud_label(char *out, size_t n, const aud_copy_t *t)
 {
     snprintf(out, n, "%c%d %u", t->band >= 'A' && t->band <= 'Z' ? t->band : '?', t->ch, t->mhz);
 }
@@ -256,7 +226,7 @@ static pal_t pal_load(void)
 typedef struct {
     int tiles, sel;
     aud_rect_t r[AUD_TILES_MAX];
-    aud_tile_t t[AUD_TILES_MAX];
+    aud_copy_t t[AUD_TILES_MAX];
     uint32_t *pic[AUD_TILES_MAX];      /* the tile's converted picture, redone only for a new seq */
     int dirty[AUD_TILES_MAX], age[AUD_TILES_MAX];
     int written;                       /* tiles with a picture or a state from the child */
@@ -273,7 +243,7 @@ static void draw_bars(tg_ui *ui, int x, int y, int level, uint32_t on)
 static void draw_tile(tg_ui *ui, const pal_t *P, const grid_t *g, int i)
 {
     const aud_rect_t r = g->r[i];
-    const aud_tile_t *t = &g->t[i];
+    const aud_copy_t *t = &g->t[i];
     const int sel = i == g->sel, seen = t->seq != 0;
     const int none = !seen || t->state == AUD_NONE;
     tg_ui_rect(ui, r.x - HALO, r.y - HALO, r.w + 2 * HALO, r.h + 2 * HALO, 0, P->bg);
@@ -402,7 +372,7 @@ static int link_open(link_t *l, const char *path)
     if (map == MAP_FAILED) { close(fd); return -1; }
     const aud_hdr_t *h = map;
     const int ok = h->magic == AUD_MAGIC && h->version == AUD_VERSION && h->tiles >= 1 && h->tiles <= AUD_TILES_MAX &&
-                   h->width == AUD_W && h->height == AUD_H && h->slot_size >= sizeof(aud_slot_t) + AUD_NV12 &&
+                   h->width == AUD_W && h->height == AUD_H && h->slot_size >= sizeof(aud_slot_t) + AUD_TILE_BYTES &&
                    sizeof(aud_hdr_t) + (size_t)h->tiles * h->slot_size <= (size_t)st.st_size;
     if (!ok) { munmap(map, (size_t)st.st_size); close(fd); return -2; }
     *l = (link_t){ .fd = fd, .map = map, .len = (size_t)st.st_size, .hdr = h };
@@ -548,7 +518,7 @@ int main(void)
                 shown_grid = 0;
             }
             for (int i = 0; i < g.tiles; i++) {
-                static aud_tile_t fresh;
+                static aud_copy_t fresh;
                 if (aud_read_tile(l.map, l.len, l.hdr->slot_size, i, &fresh) == 1 && fresh.seq != g.t[i].seq) {
                     g.t[i] = fresh;
                     if (fresh.state != AUD_NONE)
