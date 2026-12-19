@@ -92,6 +92,21 @@ static int aud_move(int sel, int tiles, int key)
     return row * cols + col;
 }
 
+/* Keys pressed before the grid exists ("Starting") wait here and are acted on, in order, once it is up. */
+enum { KEYQ_MAX = 8 };
+typedef struct { int k[KEYQ_MAX], n; } keyq_t;
+
+/* The key to act on now, given the one just read: none while the grid is not up (the key is kept), else the oldest kept
+ * key (the new one goes behind it), else the new one. A full queue drops the new key. */
+static int keyq_next(keyq_t *q, int key, int ready)
+{
+    if (key != TG_UI_NONE && (!ready || q->n) && q->n < KEYQ_MAX) q->k[q->n++] = key;
+    if (!ready || !q->n) return ready ? key : TG_UI_NONE;
+    const int out = q->k[0];
+    memmove(q->k, q->k + 1, (size_t)--q->n * sizeof *q->k);
+    return out;
+}
+
 /* ---- control lines ------------------------------------------------------------------ */
 
 enum { ACT_NONE = 0, ACT_MOVE, ACT_PICK, ACT_STOP };
@@ -481,6 +496,7 @@ int main(void)
     uint32_t last_hdr_sel = 0;
     int rc = 0, shown_grid = 0, picked = 0;
     char line[24];
+    keyq_t kq = { { 0 }, 0 };
 
     say(ui, "Starting");
     for (;;) {
@@ -501,8 +517,9 @@ int main(void)
             stop_child(&l, cmd_p);
             break;
         }
-        if (l.fd >= 0 && shown_grid && k != TG_UI_NONE) {
-            const int was = g.sel, act = aud_on_key(k, &g.sel, g.tiles, line, sizeof line);
+        const int ak = keyq_next(&kq, k, l.fd >= 0 && shown_grid);
+        if (ak != TG_UI_NONE) {
+            const int was = g.sel, act = aud_on_key(ak, &g.sel, g.tiles, line, sizeof line);
             if (act == ACT_PICK) {
                 if (link_send(&l, line) == 0) picked = 1;
                 else { say(ui, "Audience ended"); tg_ui_key(ui, 2500); }
