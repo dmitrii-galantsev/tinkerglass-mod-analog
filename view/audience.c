@@ -68,6 +68,7 @@ _Static_assert(AUD_W == TG_AUDIENCE_WIDTH && AUD_H == TG_AUDIENCE_HEIGHT, "audti
 #define LOG_MS        10000
 #define ALIVE_MS      1000              /* service.c ends a child whose analog.status is older than 6 s */
 #define EARLY_MS      8                 /* no sync by here: no picture on the channel (aud_no_signal) */
+#define CHUNK_FRAMES  4                 /* frames a stream request: radio_stop waits out two requests, so keep them short */
 
 static struct {
     aud_tile_t tile[AUD_TILES_MAX];
@@ -337,7 +338,7 @@ static visit_t visit(const aud_tile_t *t, int gain, int want, uint32_t dwell_ms,
     const int64_t tuned = mono_ms();
     H.last_tune_ms = tuned;
     radio_gain(gain);
-    if (radio_tune(t->mhz) < 0 || radio_start(RADIO_ALL, RADIO_FLAGS) < 0) {
+    if (radio_tune(t->mhz) < 0 || radio_start_chunks(RADIO_ALL, RADIO_FLAGS, CHUNK_FRAMES) < 0) {
         v.failed = 1;
         v.visit_ms = (int)(mono_ms() - begin);
         return v;
@@ -533,10 +534,19 @@ int audience_run(const char *dir, const char *run, const volatile int *stop) {
 
     struct { unsigned hops, fields, misses, restarts; uint64_t hop_sum, visit_sum; unsigned hop_max; } S = { 0 };
     int64_t log_at = mono_ms();
-    int round_hops = 0, round_sum = 0;
+    int round_hops = 0, round_sum = 0, visited = 0;     /* visited: this sweep had a tile due (cycle counts those) */
     while (!*stop && !atomic_load(&A.end)) {
         if (due[slot] > sweep) {                    /* skipped this sweep: no time passes here */
-            if (++slot == A.tiles) { slot = 0; sweep++; }
+            if (++slot == A.tiles) {
+                slot = 0;
+                sweep++;
+                if (visited) {
+                    if (round_hops) atomic_store(&A.round_hop_ms, round_sum / round_hops);
+                    round_hops = round_sum = 0;
+                    atomic_fetch_add_explicit(&aud_hdr(A.map)->cycle, 1, memory_order_release);
+                    visited = 0;
+                }
+            }
             continue;
         }
         const visit_t v = visit(&A.tile[slot], gain[slot], want, dwell, stop);
@@ -579,6 +589,7 @@ int audience_run(const char *dir, const char *run, const volatile int *stop) {
         if (v.good) streak[slot] = 0;
         else if (!v.failed && streak[slot] < 2) streak[slot]++;
         due[slot] = sweep + (1u << streak[slot]);
+        visited = 1;
         const int sw = atomic_exchange(&A.sel_want, -1);
         if (sw >= 0 && sw < A.tiles && sw != slot) {
             slot = sw;                      /* the ring moved: show that channel next, even if it is backed off */
@@ -589,6 +600,7 @@ int audience_run(const char *dir, const char *run, const volatile int *stop) {
             if (round_hops) atomic_store(&A.round_hop_ms, round_sum / round_hops);
             round_hops = round_sum = 0;
             atomic_fetch_add_explicit(&aud_hdr(A.map)->cycle, 1, memory_order_release);
+            visited = 0;
         }
         const int64_t now = mono_ms();
         if (now - log_at >= LOG_MS) {

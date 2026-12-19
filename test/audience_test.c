@@ -31,6 +31,7 @@ static uint64_t g_rs = 88172645463325252ull;
 static _Atomic int g_bright[1000];      /* per MHz - 5000: picture brightness in 1/100 of the range; 0: nothing there */
 static long g_last_fed[1000];           /* samples handed over in the last visit on that MHz */
 static _Atomic int g_visit_count[1000]; /* visits started on that MHz */
+static unsigned g_chunk_frames;         /* frames the last stream asked for in a request */
 static int g_noise_peak = 80;
 
 static double urand(void) { g_rs ^= g_rs << 13; g_rs ^= g_rs >> 7; g_rs ^= g_rs << 17; return (double)(g_rs >> 11) / 9007199254740992.0; }
@@ -60,8 +61,9 @@ int radio_tune(int mhz) {
     if (n < 1024) { atomic_store(&g_trace[n], mhz); atomic_store(&g_trace_n, n + 1); }
     g_mhz = mhz; g_tunes++; return 0;
 }
-int radio_start(int antennas, uint32_t flags) {
+int radio_start_chunks(int antennas, uint32_t flags, unsigned frames) {
     (void)antennas; (void)flags;
+    g_chunk_frames = frames;
     g_streaming = !g_mute;
     /* the same stream of a channel on every visit (so a tile's picture is the same each time it is made), a line phase of
      * its own: nobody's transmitter is in step with the goggles */
@@ -73,6 +75,7 @@ int radio_start(int antennas, uint32_t flags) {
     if (g_mhz >= 5000 && g_mhz < 6000) g_visit_count[g_mhz - 5000]++;
     return 0;
 }
+int radio_start(int antennas, uint32_t flags) { return radio_start_chunks(antennas, flags, 64); }
 void radio_stop(void) { g_streaming = 0; if (g_mhz >= 5000 && g_mhz < 6000) g_last_fed[g_mhz - 5000] = g_fed; }
 void radio_done(void) {}
 radio_frame_t *radio_next(int ms) {
@@ -713,9 +716,11 @@ static void early(void) {
     memset(g_last_fed, 0, sizeof g_last_fed);
     g_bright[5658 - 5000] = 75;
     g_mute = g_stuck = 0;
+    g_chunk_frames = 0;
     pthread_t th;
     start_child(&th);
     for (int i = 0; i < 1000 && (!g_last_fed[5658 - 5000] || !g_last_fed[5695 - 5000]); i++) usleep(5000);
+    CHECK(g_chunk_frames == CHUNK_FRAMES);              /* short stream requests: a stop waits out two of them */
     g_stop = 1;
     for (int i = 0; i < 500 && !g_done; i++) usleep(10000);
     CHECK(g_done);
@@ -748,12 +753,22 @@ static void adapt(void) {
     g_mute = g_stuck = 0;
     pthread_t th;
     start_child(&th);
+    snprintf(p, sizeof p, "%s/%s", g_run, TG_AUDIENCE_SOCKET);
+    int ring = -1;
+    const int s = connect_to(p, &ring);
+    uint8_t *map = mmap(NULL, AUD_MAP_SIZE, PROT_READ, MAP_SHARED, ring, 0);
+    assert(map != MAP_FAILED);
+    const aud_hdr_t *h = (const aud_hdr_t *)map;
     usleep(600000);
+    const unsigned cyc = atomic_load(&h->cycle);        /* sweeps with a visit count, even when R8 was skipped */
     g_stop = 1;
     for (int i = 0; i < 500 && !g_done; i++) usleep(10000);
     CHECK(g_done);
     pthread_join(th, NULL);
     g_stop = 0;
+    close(s);
+    munmap(map, AUD_MAP_SIZE);
+    close(ring);
     const int live = g_visit_count[5658 - 5000];
     int empties = 0, least = 1 << 30;
     for (int i = 1; i < 8; i++) {
@@ -761,10 +776,11 @@ static void adapt(void) {
         empties += c;
         if (c < least) least = c;
     }
-    printf("adapt: live R1 %d visits, empties %d total, least %d\n", live, empties, least);
+    printf("adapt: live R1 %d visits, empties %d total, least %d, cycle %u\n", live, empties, least, cyc);
     CHECK(live >= 4);
     CHECK(live > 2 * least);
     CHECK(live < 4 * 8 + 20);                           /* but it does not spin */
+    CHECK(cyc >= (unsigned)live / 2);                   /* every sweep that visited a tile bumps cycle, R8 skipped or not */
     rm_rf(g_dir);
 }
 

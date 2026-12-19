@@ -26,7 +26,7 @@ typedef struct { uint32_t magic, cmd, status, len; } rsp_t;
 /* The kernel keeps receiving into these while the thread is not scheduled (70 ms) */
 #define PARK (2284u + 5633u - 5470u)    /* no analog channel, and away from O4's (5746 and 5200 MHz) */
 #define URBS 128
-#define CHUNK 64u                       /* frames per request, 34 ms; the next one is sent ahead */
+#define CHUNK 64u                       /* frames per request, 34 ms; the next one is sent ahead (radio_start) */
 #define APPLIED 8u                      /* frames after a gapless change's write by which its gain is in the samples (2 to 7 measured) */
 #define RING 128u                       /* frames the decoder may lag behind */
 
@@ -540,7 +540,8 @@ static void *reader(void *arg) {
     return NULL;
 }
 
-int radio_start(int antennas, uint32_t flags) {
+int radio_start_chunks(int antennas, uint32_t flags, unsigned frames) {
+    if (frames < 1u || frames > 256u) return -1;
     /* IQP_FMT_PH8X2, IQP_FMT_IQ8_MRC4: 2 bytes a sample in frames (and transfers) twice as long: as many samples a frame, so the hook's cost
      * per frame stays spread as thin (raw frames of a quarter of the samples took it to 50 core cycles a sample) */
     const int cp = (flags & IQP_F_CP_OFFLOAD) && (flags & IQP_F_FOUR) && antennas == RADIO_ALL;
@@ -549,7 +550,7 @@ int radio_start(int antennas, uint32_t flags) {
     /* one packet more than a frame: the zero-length packet the radio ends every frame with then completes the frame's own
      * transfer, not an empty one of its own (measured: half of all reaps were empty) */
     R.urb = four ? RADIO_FRAME_MAX : (raw || cp ? RADIO_FRAME_2 : RADIO_FRAME) + 1024u;
-    R.first = (req_t){ MAGIC, CMD_IQ_STREAM_PACKED, { CHUNK, (uint32_t)antennas,
+    R.first = (req_t){ MAGIC, CMD_IQ_STREAM_PACKED, { frames, (uint32_t)antennas,
         four ? (RADIO_FRAME_MAX - 1024u - hdr) / 8u : cp ? (RADIO_FRAME_2 - hdr - IQP_IQ8_MRC4_PRELUDE) / 2u :
         raw ? (RADIO_FRAME_2 - hdr - IQP_PH8X2_PRELUDE) / 2u : RADIO_FRAME - hdr, flags | IQP_F_KEEP } };
     __atomic_store_n(&R.stop, 0, __ATOMIC_RELEASE); R.wr = R.rd = 0; R.carry = 0;
@@ -559,6 +560,10 @@ int radio_start(int antennas, uint32_t flags) {
     if (pthread_create(&R.th, NULL, reader, NULL) != 0) return -1;
     R.running = 1;
     return 0;
+}
+
+int radio_start(int antennas, uint32_t flags) {
+    return radio_start_chunks(antennas, flags, CHUNK);
 }
 
 radio_frame_t *radio_next(int ms) {
