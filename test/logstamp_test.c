@@ -27,10 +27,20 @@ static int child(const char *what) {
         }
         return 0;
     }
-    if (!strcmp(what, "cut")) {
+    if (!strcmp(what, "cut")) {         /* the rest only once the parent writes to fd 3, after it saw the half closed */
+        char go;
         if (write(STDOUT_FILENO, "foreign half ", 13) != 13) return 1;
-        usleep(150000);
+        if (read(3, &go, 1) < 0) return 1;
         if (write(STDOUT_FILENO, "of a line\n", 10) != 10) return 1;
+        return 0;
+    }
+    if (!strcmp(what, "piece")) {       /* a DJI line cut short of the line buffer; fd 4 says it is out, fd 3 lets it end */
+        char go, piece[2100];
+        const int k = snprintf(piece, sizeof piece, "2026-12-19 16:29:22.532 22131 22137 DUSS26 :");
+        memset(piece + k, 'x', 2040);
+        if (write(STDOUT_FILENO, piece, (size_t)k + 2040) != k + 2040) return 1;
+        if (write(4, "r", 1) != 1 || read(3, &go, 1) < 0) return 1;
+        if (write(STDOUT_FILENO, "\n", 1) != 1) return 1;
         return 0;
     }
     if (!strcmp(what, "dji")) {         /* DJI's library: its own tag, in stdout; ours in between */
@@ -133,15 +143,21 @@ int main(int argc, char **argv) {
     if (ftruncate(fd, 0) != 0) fails++;
     dup2(fd, STDERR_FILENO);
     CHECK(logstamp_start() == 0);
+    int go[2];
+    CHECK(pipe(go) == 0);
     const pid_t cutter = fork();
-    if (cutter == 0) { execl("/proc/self/exe", "x", "cut", (char *)NULL); _exit(127); }
-    /* ours comes once the half is closed, and the section fails if it never is: the rest follows 150 ms after the half */
+    if (cutter == 0) { dup2(go[0], 3); execl("/proc/self/exe", "x", "cut", (char *)NULL); _exit(127); }
+    close(go[0]);
+    /* ours comes once the half is closed, and the section fails if it never is; the rest only after that */
     int closed = 0;
     for (int i = 0; i < 2000 && !closed; i++) {
         closed = read_log(fd, text, sizeof text) && strstr(text, "] foreign half \n");
         if (!closed) usleep(1000);
     }
     fprintf(stderr, "our line, whole\n");
+    usleep(20000);
+    if (write(go[1], "g", 1) != 1) fails++;
+    close(go[1]);
     int cst = 0;
     waitpid(cutter, &cst, 0);
     logstamp_stop();
@@ -222,6 +238,36 @@ int main(int argc, char **argv) {
     int x = 0;
     for (const char *c = text; *c; c++) x += *c == 'x';
     CHECK(x == 3000);
+
+    /* a child's DJI piece left unfinished does not take the service's next line into DJI's file */
+    if (ftruncate(fd, 0) != 0) fails++;
+    dup2(fd, STDERR_FILENO);
+    CHECK(logstamp_start() == 0);      /* empties DJI's file */
+    int go2[2], ready[2];
+    CHECK(pipe(go2) == 0 && pipe(ready) == 0);
+    const pid_t piece = fork();
+    if (piece == 0) {
+        logstamp_child();
+        dup2(go2[0], 3);
+        dup2(ready[1], 4);
+        execl("/proc/self/exe", "x", "piece", (char *)NULL);
+        _exit(127);
+    }
+    close(go2[0]);
+    close(ready[1]);
+    char r;
+    CHECK(read(ready[0], &r, 1) == 1);
+    usleep(5000);
+    fprintf(stderr, "service: asked for digital\n");
+    usleep(20000);
+    if (write(go2[1], "g", 1) != 1) fails++;
+    close(go2[1]);
+    close(ready[0]);
+    waitpid(piece, NULL, 0);
+    logstamp_stop();
+    dup2(se, STDERR_FILENO); dup2(so, STDOUT_FILENO);
+    CHECK(read_log(fd, text, sizeof text) && strstr(text, "] service: asked for digital\n") != NULL);
+    CHECK(read_log(dfd, text, sizeof text) && strstr(text, "DUSS26") != NULL && strstr(text, "service:") == NULL);
     close(dfd);
     unlink(path);
     unlink(dji);
