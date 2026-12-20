@@ -135,7 +135,8 @@ int main(int argc, char **argv) {
     CHECK(logstamp_start() == 0);
     const pid_t cutter = fork();
     if (cutter == 0) { execl("/proc/self/exe", "x", "cut", (char *)NULL); _exit(127); }
-    usleep(60000);
+    /* ours comes once the half is closed, however late the child wrote it: the rest follows 150 ms after the half */
+    for (int i = 0; i < 500 && !(read_log(fd, text, sizeof text) && strstr(text, "] foreign half \n")); i++) usleep(1000);
     fprintf(stderr, "our line, whole\n");
     int cst = 0;
     waitpid(cutter, &cst, 0);
@@ -195,6 +196,27 @@ int main(int argc, char **argv) {
     dup2(se, STDERR_FILENO); dup2(so, STDOUT_FILENO);
     CHECK(fstat(dfd, &st) == 0 && st.st_size > 0 && st.st_size <= TG_SERVICE_LOG_DJI_BYTES + (off_t)sizeof O[1].b);
     CHECK(read_log(fd, text, sizeof text) && strstr(text, "] kept: first\n") && strstr(text, "] kept: last\n") && !strstr(text, "DUSS"));
+
+    /* a DJI line longer than the line buffer goes to DJI's file to its end */
+    char xs[3001];
+    memset(xs, 'x', 3000);
+    xs[3000] = 0;
+    if (ftruncate(fd, 0) != 0) fails++;
+    dup2(fd, STDERR_FILENO);
+    CHECK(logstamp_start() == 0);
+    fprintf(stderr, "ours: before\n");
+    printf("2026-12-19 16:29:22.532 22131 22137 DUSS26 :DISPSRVW: %s\n", xs);
+    fprintf(stderr, "ours: after\n");
+    logstamp_stop();
+    dup2(se, STDERR_FILENO); dup2(so, STDOUT_FILENO);
+    CHECK(read_log(fd, text, sizeof text));
+    lines = 0;
+    for (char *l = strtok(text, "\n"); l; l = strtok(NULL, "\n"), lines++) CHECK(strstr(l, "] ours: ") != NULL);
+    CHECK(lines == 2);
+    CHECK(read_log(dfd, text, sizeof text));
+    int x = 0;
+    for (const char *c = text; *c; c++) x += *c == 'x';
+    CHECK(x == 3000);
     close(dfd);
     unlink(path);
     unlink(dji);
