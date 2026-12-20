@@ -51,25 +51,30 @@ static int from_dji(const char *s, size_t n) {
     return t && t + 8 <= s + n && (t == s || t[-1] == ' ') && isxdigit((unsigned char)t[4]) && isxdigit((unsigned char)t[5]) && t[6] == ' ' && t[7] == ':';
 }
 
-static void put_line(const char *s, size_t n, int64_t ms) {
-    const int i = O[1].fd >= 0 && from_dji(s, n);
+/* to: the file, or -1 to tell from the text; returns the file it went to */
+static int put_line(const char *s, size_t n, int64_t ms, int to) {
+    int i = to;
+    if (i < 0) i = O[1].fd >= 0 && from_dji(s, n);
     if (O[i].n + n + 40 > sizeof O[i].b) flush_out(i);
     O[i].n += (size_t)snprintf(O[i].b + O[i].n, 40, "[%lld.%03lld] ", (long long)(ms / 1000), (long long)(ms % 1000));
     memcpy(O[i].b + O[i].n, s, n);
     O[i].n += n;
     if (s[n - 1] != '\n') O[i].b[O[i].n++] = '\n';
+    return i;
 }
 
 static void *pump(void *arg) {
     char in[1024], line[2048];
     size_t n = 0;
     int64_t at = 0;
+    int to = -1;            /* the rest of a line longer than ours goes where its start went: only that has the tag */
     (void)arg;
     for (;;) {
         struct pollfd p = { .fd = L.in, .events = POLLIN };
         const int r = poll(&p, 1, 50);
         if (r == 0) {       /* a writer that cut its line (stdio flushes whole blocks) must not swallow the next one's */
-            if (n) { put_line(line, n, at); n = 0; }
+            if (n) { put_line(line, n, at, to); n = 0; }
+            to = -1;
             flush_all();
             if (!L.run) break;
             continue;
@@ -82,11 +87,14 @@ static void *pump(void *arg) {
         for (ssize_t i = 0; i < got; i++) {
             if (!n) at = now;
             line[n++] = in[i];
-            if (in[i] == '\n' || n == sizeof line) { put_line(line, n, at); n = 0; }
+            if (in[i] != '\n' && n < sizeof line) continue;
+            const int went = put_line(line, n, at, to);
+            to = in[i] == '\n' ? -1 : went;
+            n = 0;
         }
         flush_all();
     }
-    if (n) put_line(line, n, at);
+    if (n) put_line(line, n, at, to);
     flush_all();
     return NULL;
 }
