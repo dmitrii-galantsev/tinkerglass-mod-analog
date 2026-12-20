@@ -57,7 +57,7 @@ test("the Audience is declared: bin, menu entry after the ones C code counts, se
   assert.equal(c.audience_colour.type, "bool");
   assert.equal(c.audience_colour.default, true);
   for (const k of ["audience_channels", "audience_tiles", "audience_dwell", "audience_colour"]) assert.equal(c[k].section, "audience", k);
-  assert.equal(mod.version, "0.7.0+tg.22");
+  assert.equal(mod.version, "0.7.0+tg.23");
   assert.deepEqual(contract, {
     $comment: contract.$comment, socket: "audience.sock", status: "audience.status", magic: 0x54474155, version: 1,
     tiles_max: 8, width: 320, height: 240, clients_max: 4, min_hop_ms: 100, dwell_ms: 90, dwell_smooth_ms: 120, mosaic_fps: 5,
