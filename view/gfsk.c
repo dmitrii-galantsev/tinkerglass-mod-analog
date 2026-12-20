@@ -24,7 +24,7 @@
 #define L_OFF     5         /* what DJI sets when the goggles are switched off: radio off, the module's clock runs */
 #define FIND_MS   1000      /* it reports at least every 300 ms */
 #define ACK_MS    300       /* it answers within ~25 ms */
-#define DRAIN     4         /* transfers in a row without a power answer before ours is sent */
+#define DRAIN     10        /* transfers in a row without a power answer before ours: ~50 ms, twice its answer time */
 #define FRAMES    8
 
 #ifndef gfsk_spi_open

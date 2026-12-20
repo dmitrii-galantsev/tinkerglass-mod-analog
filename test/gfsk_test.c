@@ -37,9 +37,10 @@ static int working(void) { return at(g_reset) == '1' && at(g_amp) == '0' && at(g
 /* The module: it clocks a transfer for each read and reports now and then, all from an offset into our buffer. Held
  * in reset, it clocks none. mute: it reports nothing; deaf: it takes no level; deep: asleep, it soon clocks none. */
 static int g_spi = -1, g_off, g_n, g_ack, g_mute, g_deaf, g_deep, g_bad, g_levels[8], g_nlevels;
-/* queued: the driver still holds an answer the module gave the dying agent, read after a report. cut: reads a signal
- * interrupts or that fail once. two: two frames per transfer, the first one wrapping over the end of our buffer. */
-static int g_queued, g_cut, g_cut_errno, g_two;
+/* queued: the driver still holds an answer the module gave the dying agent, read after a report and late transfers
+ * without a frame. cut: reads a signal interrupts or that fail once. two: two frames per transfer, the first one
+ * wrapping over the end of our buffer. */
+static int g_queued, g_late, g_cut, g_cut_errno, g_two;
 
 static int t_spi_open(void) {       /* a number the pins, opened after it is closed, never get */
     const int fd = open("/dev/null", O_RDWR | O_CLOEXEC);
@@ -65,6 +66,7 @@ static ssize_t t_read(int fd, void *v, size_t n) {
     memset(b, 0, n);
     b[(g_off + 500) % XFER] = 0x69;     /* not a frame */
     if (g_queued == 2) { put(b, 0x14, "sleep:0,level:0,rtc tick:1"); g_queued = 1; return (ssize_t)n; }
+    if (g_queued == 1 && g_late) { g_late--; return (ssize_t)n; }
     if (g_queued == 1) { put(b, T_POWER, NULL); g_queued = 0; return (ssize_t)n; }
     if (g_two) {
         const int o = g_off;
@@ -109,7 +111,7 @@ int __system_property_get(const char *name, char *value) {
 static void fresh(void) {
     g_stubborn = g_early = g_running = g_takes = g_dying = 0;
     g_n = g_ack = g_mute = g_deaf = g_deep = g_bad = g_nlevels = 0;
-    g_queued = g_cut = g_cut_errno = g_two = 0;
+    g_queued = g_late = g_cut = g_cut_errno = g_two = 0;
     g_off = 1020;                                   /* its reports run over the end of our buffer */
     __system_property_set("dji.gfsk_agent_service", "1");
 }
@@ -188,6 +190,15 @@ static void held_in_reset_when_only_a_queued_answer_comes(void) {
     CHECK(gfsk_quiet() == 0);
     CHECK(!g_running && held() && g_nlevels == 1);
 }
+/* The same answer as late as the module answers: four transfers without a frame after the report. */
+static void held_in_reset_when_a_queued_answer_comes_late(void) {
+    fresh();
+    g_deaf = 1;
+    g_queued = 2;
+    g_late = 4;
+    CHECK(gfsk_quiet() == 0);
+    CHECK(!g_running && held() && g_nlevels == 1);
+}
 /* A read cut short is no silence: the module is found and put to sleep, never taken as asleep unasked. */
 static void asleep_after_a_read_cut_short(void) {
     const int why[] = {EINTR, EAGAIN, EIO};
@@ -227,7 +238,7 @@ int main(void) {
     asleep_once_the_agent_is_gone(); asleep_wherever_its_transfers_start(); asleep_still_after_a_killed_service(); waits_for_an_agent_still_stopping(); back_with_the_agent();
     held_in_reset_when_not_heard(); held_in_reset_when_the_level_is_not_taken(); held_in_reset_already();
     left_alone_under_an_agent_that_stays(); back_when_a_pin_is_missing();
-    held_in_reset_when_only_a_queued_answer_comes(); asleep_after_a_read_cut_short(); asleep_when_its_first_frame_wraps_and_another_follows();
+    held_in_reset_when_only_a_queued_answer_comes(); held_in_reset_when_a_queued_answer_comes_late(); asleep_after_a_read_cut_short(); asleep_when_its_first_frame_wraps_and_another_follows();
     snprintf(c, sizeof c, "rm -rf %s", dir);
     if (system(c) != 0) fails++;
     puts(fails ? "FAILED" : "ok");
