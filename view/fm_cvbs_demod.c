@@ -1033,9 +1033,8 @@ static inline film_v_t film_v(const cvbs_film_t *f)
     };
 }
 
-/* film_table() of the unclamped luma r, and the taper's Q15 gain of the clamped y, for 16 pixels, as bytes for TBL */
-static inline void film_table_v(int16x8_t r0, int16x8_t r1, int16x8_t y0, int16x8_t y1, const film_v_t *v,
-                                int16x8_t *fy0, int16x8_t *fy1, int16x8_t *tp0, int16x8_t *tp1)
+/* film_table() of the unclamped luma r for 16 pixels, as bytes for TBL */
+static inline void film_tone_v(int16x8_t r0, int16x8_t r1, const film_v_t *v, int16x8_t *fy0, int16x8_t *fy1)
 {
     const int16x8_t ofs = vdupq_n_s16(FILM_OFS), zero = vdupq_n_s16(0);
     /* (e >> 1): its high byte is the bin, its low byte the fraction */
@@ -1048,6 +1047,13 @@ static inline void film_table_v(int16x8_t r0, int16x8_t r1, int16x8_t y0, int16x
                                            vrshrq_n_u16(vmull_u8(vget_low_u8(slope), vget_low_u8(frac)), 6)));
     *fy1 = vreinterpretq_s16_u16(vaddq_u16(vreinterpretq_u16_u8(vzip2q_u8(base_lo, base_hi)),
                                            vrshrq_n_u16(vmull_high_u8(slope, frac), 6)));
+}
+
+/* film_tone_v(), and the taper's Q15 gain of the clamped y */
+static inline void film_table_v(int16x8_t r0, int16x8_t r1, int16x8_t y0, int16x8_t y1, const film_v_t *v,
+                                int16x8_t *fy0, int16x8_t *fy1, int16x8_t *tp0, int16x8_t *tp1)
+{
+    film_tone_v(r0, r1, v, fy0, fy1);
     /* below top, y * mul fits int16; every y above it is in the last bin */
     const int16x8_t t0 = vshrq_n_s16(vmulq_s16(vminq_s16(y0, v->top), v->mul), 8);
     const int16x8_t t1 = vshrq_n_s16(vmulq_s16(vminq_s16(y1, v->top), v->mul), 8);
@@ -1106,25 +1112,59 @@ static void film_pixels_neon(const int16_t *yb, const px_cfg_t *c, const film_co
         vst1_u8(row.cr + 4 * g, vqmovun_s16(vminq_s16(vmaxq_s16(vaddq_s16(vrshrq_n_s16(vqrdmulhq_s16(cr, kp), 5), c128), c16), c240)));
     }
 }
+
+static void film_grey_neon(const int16_t *yb, const px_cfg_t *c, const cvbs_film_t *f, px_out_t row)
+{
+    const film_v_t v = film_v(f);
+    const int16x8_t blank = vdupq_n_s16(c->blank), c16 = vdupq_n_s16(16), c235 = vdupq_n_s16(235);
+    const int32x4_t my = vdupq_n_s32(c->my), sh = vdupq_n_s32(c->sy - 15);
+    for (int g = 0; g < CVBS_PX_GROUPS; g += 2) {
+        int16x8_t fy0, fy1;
+        film_tone_v(film_luma_v(yb, c, g, blank, my, sh), film_luma_v(yb, c, g + 1, blank, my, sh), &v, &fy0, &fy1);
+        fy0 = vminq_s16(vmaxq_s16(vaddq_s16(vqrdmulhq_n_s16(fy0, 440), c16), c16), c235);
+        fy1 = vminq_s16(vmaxq_s16(vaddq_s16(vqrdmulhq_n_s16(fy1, 440), c16), c16), c235);
+        vst1q_u8(row.y + 8 * g, vcombine_u8(vqmovun_s16(fy0), vqmovun_s16(fy1)));
+    }
+    memset(row.cb, 128, CVBS_OUT_W / 2);
+    memset(row.cr, 128, CVBS_OUT_W / 2);
+}
 #endif
+
+/* A grey line, film_pixels() with no colour: every channel is the luma, so the bounds are black and white, which the
+ * table never passes, and Cb and Cr stay at 128 */
+static void film_grey(const int16_t *yb, const px_cfg_t *c, const cvbs_film_t *f, px_out_t row)
+{
+    for (int x = 0; x < CVBS_OUT_W; x++) {
+        const int g = x >> 3, j = x & 7;
+        const int32_t v = film_table(film_luma(yb + c->base[g] + (c->idx[g][2 * j] >> 1), c->w[g][j], c), f);
+        row.y[x] = (uint8_t)film_clamp(16 + ((220 * v + 8192) >> 14), 16, 235);
+    }
+    memset(row.cb, 128, CVBS_OUT_W / 2);
+    memset(row.cr, 128, CVBS_OUT_W / 2);
+}
 
 static void film_line(const int16_t *yb, const px_cfg_t *c, const int16_t *dr, const int16_t *dg, const int16_t *db,
                       px_out_t row)
 {
-    static const film_colour_t grey;
-    film_colour_t col;
-    const film_colour_t *k = &grey;
-    if (dr) {
-        film_colour(c, dr, dg, db, &col);
-        k = &col;
+    if (!dr) {
+#if CVBS_NEON
+        if (c->simd) {
+            film_grey_neon(yb, c, c->film, row);
+            return;
+        }
+#endif
+        film_grey(yb, c, c->film, row);
+        return;
     }
+    film_colour_t col;
+    film_colour(c, dr, dg, db, &col);
 #if CVBS_NEON
     if (c->simd) {
-        film_pixels_neon(yb, c, k, c->film, row);
+        film_pixels_neon(yb, c, &col, c->film, row);
         return;
     }
 #endif
-    film_pixels(yb, c, k, c->film, row);
+    film_pixels(yb, c, &col, c->film, row);
 }
 #endif
 

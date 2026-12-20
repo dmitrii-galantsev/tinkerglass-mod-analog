@@ -330,7 +330,8 @@ static void tone_range(void) {
  * extreme channel offsets, and random lines of every gain ---- */
 static void kernel(void) {
     uint32_t sum = 2166136261u;
-    static line_out_t a;
+    static line_out_t a, gl;
+    int grey_diff = 0;
 #if CVBS_NEON
     static line_out_t b;
     int table_diff = 0, pixel_diff = 0, luma_diff = 0, line_diff = 0;
@@ -411,6 +412,16 @@ static void kernel(void) {
             film_line(line_y, &c, dr, line_g, line_b, (px_out_t){ b.y, b.cb, b.cr });
             line_diff += memcmp(&a, &b, sizeof a) != 0;
 #endif
+            if (!grey) continue;
+            /* the grey shortcut gives the full kernel's bits with no colour */
+            static const film_colour_t none;
+            c.simd = 0;
+            film_pixels(line_y, &c, &none, c.film, (px_out_t){ gl.y, gl.cb, gl.cr });
+            grey_diff += memcmp(&a, &gl, sizeof a) != 0;
+#if CVBS_NEON
+            film_pixels_neon(line_y, &c, &none, c.film, (px_out_t){ gl.y, gl.cb, gl.cr });
+            grey_diff += memcmp(&a, &gl, sizeof a) != 0;
+#endif
         }
 #if CVBS_NEON
         for (int g = 0; g < CVBS_PX_GROUPS; g++) {
@@ -421,6 +432,8 @@ static void kernel(void) {
         }
 #endif
     }
+    printf("grey lines: %d differ from the full kernel's\n", grey_diff);
+    CHECK(!grey_diff, "the grey shortcut differs from the full kernel in %d lines", grey_diff);
     printf("film kernel checksum %08x\n", sum);
     CHECK(sum == LINE_SUM, "film kernel checksum %08x, expected %08x", sum, LINE_SUM);
 #if CVBS_NEON
