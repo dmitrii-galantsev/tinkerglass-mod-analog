@@ -136,13 +136,18 @@ int main(int argc, char **argv) {
     CHECK(logstamp_start() == 0);
     const pid_t cutter = fork();
     if (cutter == 0) { execl("/proc/self/exe", "x", "cut", (char *)NULL); _exit(127); }
-    /* ours comes once the half is closed, however late the child wrote it: the rest follows 150 ms after the half */
-    for (int i = 0; i < 500 && !(read_log(fd, text, sizeof text) && strstr(text, "] foreign half \n")); i++) usleep(1000);
+    /* ours comes once the half is closed, and the section fails if it never is: the rest follows 150 ms after the half */
+    int closed = 0;
+    for (int i = 0; i < 2000 && !closed; i++) {
+        closed = read_log(fd, text, sizeof text) && strstr(text, "] foreign half \n");
+        if (!closed) usleep(1000);
+    }
     fprintf(stderr, "our line, whole\n");
     int cst = 0;
     waitpid(cutter, &cst, 0);
     logstamp_stop();
     dup2(se, STDERR_FILENO); dup2(so, STDOUT_FILENO);
+    CHECK(closed);
     CHECK(read_log(fd, text, sizeof text));
     CHECK(strstr(text, "] our line, whole\n") != NULL);
     CHECK(strstr(text, "] foreign half \n") != NULL && strstr(text, "] of a line\n") != NULL);
