@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 /*
- * iqcap — a short copy of the receive stream the picture is decoding, on request, for offline work.
+ * iqcap: a short copy of the receive stream the picture is decoding, on request, for offline work.
  *
  * Idle unless a request file appears (polled once a second by a thread of normal priority). A request reserves a
  * bounded RAM file (tmpfs) first; the radio's reader thread then copies whole frames into it as they pass to the
