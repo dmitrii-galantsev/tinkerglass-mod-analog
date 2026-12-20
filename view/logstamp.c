@@ -18,13 +18,14 @@
 #include "tg_contract.h"
 #include "../gen/tg_analog_contract.h"
 
-/* A child that outlives the service only loses its messages (SIGPIPE is ignored). kids: the write end children get
- * (logstamp_child); the service's own stdout and stderr are the other pipe. */
-static struct { int kids; pthread_t th; volatile int run, up; } L = { .kids = -1 };
-/* One input per writer: a line one of them left unfinished routes only that writer's rest, so a DJI piece a child
- * cut cannot take the service's next line into DJI's file. */
+/* A child that outlives the service only loses its messages (SIGPIPE is ignored). kids: the write ends children get
+ * for stdout and stderr (logstamp_child); the service's own stdout and stderr are two more pipes. */
+static struct { int kids[2]; pthread_t th; volatile int run, up; } L = { .kids = { -1, -1 } };
+/* One input per stream: a line one of them left unfinished routes only that stream's rest, so a DJI piece cut short
+ * on a stdout cannot take the next stderr line, the service's or a child's, into DJI's file. */
 typedef struct { int fd, to; size_t n; int64_t at, last; char line[2048]; } in_t;
-static in_t I[2];
+enum { IN_OUT, IN_ERR, IN_KID_OUT, IN_KID_ERR, IN_N };
+static in_t I[IN_N];
 /* What one read produced is written with one write(2) per file. dji: DJI's own lines; fd < 0 where stderr was no
  * file with a path: they stay with ours. */
 static struct { int fd; off_t size, cap; char b[4096 + 40]; size_t n; } O[2];
@@ -98,23 +99,38 @@ static int take(in_t *s) {
     return 0;
 }
 
+/* until the first unfinished line goes idle: input on another stream must not put that off */
+static int wait_ms(void) {
+    const int64_t now = mono_ms();
+    int64_t w = IDLE_MS;
+    for (int i = 0; i < IN_N; i++)
+        if (I[i].n && I[i].last + IDLE_MS - now < w) w = I[i].last + IDLE_MS - now;
+    if (w < 0) w = 0;
+    return (int)w;
+}
+
 static void *pump(void *arg) {
     (void)arg;
     for (;;) {
-        struct pollfd p[2] = { { .fd = I[0].fd, .events = POLLIN }, { .fd = I[1].fd, .events = POLLIN } };
-        if (p[0].fd < 0 && p[1].fd < 0) break;
-        const int r = poll(p, 2, IDLE_MS);
+        struct pollfd p[IN_N];
+        int live = 0;
+        for (int i = 0; i < IN_N; i++) {
+            p[i] = (struct pollfd){ .fd = I[i].fd, .events = POLLIN };
+            live += I[i].fd >= 0;
+        }
+        if (!live) break;
+        const int r = poll(p, IN_N, wait_ms());
         if (r < 0 && errno != EINTR) break;
-        for (int i = 0; i < 2 && r > 0; i++)
-            if (p[i].revents && take(&I[i]) < 0) I[i].fd = -1;
+        /* before reading: what came after a line went idle starts a new one */
         const int64_t now = mono_ms();
-        for (int i = 0; i < 2; i++)
+        for (int i = 0; i < IN_N; i++)
             if (now - I[i].last >= IDLE_MS) close_line(&I[i]);
+        for (int i = 0; i < IN_N && r > 0; i++)
+            if (p[i].revents && take(&I[i]) < 0) I[i].fd = -1;
         flush_all();
         if (r == 0 && !L.run) break;
     }
-    close_line(&I[0]);
-    close_line(&I[1]);
+    for (int i = 0; i < IN_N; i++) close_line(&I[i]);
     flush_all();
     return NULL;
 }
@@ -123,19 +139,27 @@ void logstamp_lines(void) {
     setvbuf(stdout, NULL, _IOLBF, 0);      /* the stamp is when the line was made, not when a 4 KiB block filled; DJI's libraries print through it */
 }
 
+static void close_pipes(int (*p)[2], int n) {
+    for (int i = 0; i < n; i++) { close(p[i][0]); close(p[i][1]); }
+}
+
 int logstamp_start(void) {
-    int p[2], q[2];
+    int p[IN_N][2];
     char path[300], dji[320];
     const int out = fcntl(STDERR_FILENO, F_DUPFD_CLOEXEC, 10);
     if (out < 0) return -1;
-    if (pipe2(p, O_CLOEXEC) < 0) { close(out); return -1; }
-    if (pipe2(q, O_CLOEXEC) < 0) { close(p[0]); close(p[1]); close(out); return -1; }
+    for (int i = 0; i < IN_N; i++) {
+        if (pipe2(p[i], O_CLOEXEC) == 0) continue;
+        close_pipes(p, i);
+        close(out);
+        return -1;
+    }
     struct stat st;
     const int file = fstat(out, &st) == 0 && S_ISREG(st.st_mode);
     const int64_t now = mono_ms();
-    I[0] = (in_t){ .fd = p[0], .to = -1, .last = now };       /* the service's own */
-    I[1] = (in_t){ .fd = q[0], .to = -1, .last = now };       /* its children's */
-    L.kids = q[1];
+    for (int i = 0; i < IN_N; i++) I[i] = (in_t){ .fd = p[i][0], .to = -1, .last = now };
+    L.kids[0] = p[IN_KID_OUT][1];
+    L.kids[1] = p[IN_KID_ERR][1];
     O[0].fd = out;
     O[0].cap = TG_LIMIT_LOG_BYTES;
     O[0].size = file ? st.st_size : 0;
@@ -148,31 +172,35 @@ int logstamp_start(void) {
         O[1].fd = open(dji, O_WRONLY | O_CREAT | O_TRUNC | O_APPEND | O_CLOEXEC, 0644);
     L.run = 1;
     if (pthread_create(&L.th, NULL, pump, NULL) != 0) {
-        close(p[0]); close(p[1]); close(q[0]); close(q[1]); close(out);
+        close_pipes(p, IN_N);
+        close(out);
         if (O[1].fd >= 0) close(O[1].fd);
-        L.kids = -1;
+        L.kids[0] = L.kids[1] = -1;
         return -1;
     }
     L.up = 1;
     fflush(stdout);
-    dup2(p[1], STDOUT_FILENO);
-    dup2(p[1], STDERR_FILENO);
-    close(p[1]);
+    dup2(p[IN_OUT][1], STDOUT_FILENO);
+    dup2(p[IN_ERR][1], STDERR_FILENO);
+    close(p[IN_OUT][1]);
+    close(p[IN_ERR][1]);
     logstamp_lines();
     return 0;
 }
 
 void logstamp_child(void) {
-    if (L.kids < 0) return;
-    dup2(L.kids, STDOUT_FILENO);
-    dup2(L.kids, STDERR_FILENO);
+    if (L.kids[0] < 0) return;
+    dup2(L.kids[0], STDOUT_FILENO);
+    dup2(L.kids[1], STDERR_FILENO);
 }
 
 static int pending(void) {
-    int a = 0, b = 0;
-    if (I[0].fd >= 0 && ioctl(I[0].fd, FIONREAD, &a) < 0) a = 0;
-    if (I[1].fd >= 0 && ioctl(I[1].fd, FIONREAD, &b) < 0) b = 0;
-    return a + b;
+    int sum = 0;
+    for (int i = 0; i < IN_N; i++) {
+        int k = 0;
+        if (I[i].fd >= 0 && ioctl(I[i].fd, FIONREAD, &k) == 0) sum += k;
+    }
+    return sum;
 }
 
 void logstamp_stop(void) {
@@ -184,6 +212,8 @@ void logstamp_stop(void) {
     L.up = 0;
     if (O[1].fd >= 0) close(O[1].fd);
     O[1].fd = -1;
-    if (L.kids >= 0) close(L.kids);
-    L.kids = -1;
+    for (int i = 0; i < 2; i++) {
+        if (L.kids[i] >= 0) close(L.kids[i]);
+        L.kids[i] = -1;
+    }
 }
