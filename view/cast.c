@@ -332,7 +332,10 @@ void cast_publish(const field_t *f, uint64_t pts_us, int live) {
     const size_t base = align_up(sizeof(cast_hdr_t), 64);
     const size_t off = base + (size_t)((seq - 1) % TG_CAST_SLOTS) * C.slot_size;
     cast_slot_t *s = (cast_slot_t *)(C.map + off);
-    atomic_store_explicit(&s->seq, 0, memory_order_release);
+    atomic_store_explicit(&s->seq, 0, memory_order_relaxed);
+    /* a release store does not keep the stores after it behind it: without the fence, ARM64 may show
+     * new pixels to a reader that has not yet seen the 0 (aud_ring_write in audtile.h does the same) */
+    atomic_thread_fence(memory_order_release);
     s->pts_us = pts_us;
     from_field(f, C.map + off + C.data_off);
     atomic_store_explicit(&s->seq, seq, memory_order_release);
