@@ -43,6 +43,24 @@ static int child(const char *what) {
         if (write(STDOUT_FILENO, "\n", 1) != 1) return 1;
         return 0;
     }
+    if (!strcmp(what, "piece-err")) {   /* the same piece, then a line of its own on stderr while the piece is open */
+        char go, piece[2100];
+        const int k = snprintf(piece, sizeof piece, "2026-12-19 16:29:22.532 22131 22137 DUSS26 :");
+        memset(piece + k, 'x', 2040);
+        if (write(STDOUT_FILENO, piece, (size_t)k + 2040) != k + 2040) return 1;
+        if (write(STDERR_FILENO, "child: own line\n", 16) != 16) return 1;
+        if (write(4, "r", 1) != 1 || read(3, &go, 1) < 0) return 1;
+        if (write(STDOUT_FILENO, "\n", 1) != 1) return 1;
+        return 0;
+    }
+    if (!strcmp(what, "frag")) {        /* a short DJI piece; what comes once fd 3 lets it go on is a line of its own */
+        char go;
+        static const char frag[] = "2026-12-19 16:29:22.532 22131 22137 DUSS26 :frag";
+        if (write(STDOUT_FILENO, frag, sizeof frag - 1) != (ssize_t)sizeof frag - 1) return 1;
+        if (write(4, "r", 1) != 1 || read(3, &go, 1) < 0) return 1;
+        if (write(STDOUT_FILENO, "tail\n", 5) != 5) return 1;
+        return 0;
+    }
     if (!strcmp(what, "dji")) {         /* DJI's library: its own tag, in stdout; ours in between */
         logstamp_lines();
         for (int i = 0; i < 20; i++) {
@@ -75,6 +93,82 @@ static int read_log(int fd, char *text, size_t n) {
     const ssize_t k = pread(fd, text, n - 1, 0);
     text[k > 0 ? k : 0] = 0;
     return k > 0;
+}
+
+/* The stamp in ms of the line of `text` that holds `what`; -1 when none does. A stamp is when the collector read the
+ * line's first bytes. */
+static int64_t stamp_of(const char *text, const char *what) {
+    const char *l = strstr(text, what);
+    if (!l) return -1;
+    while (l > text && l[-1] != '\n') l--;
+    long long s, ms;
+    if (sscanf(l, "[%lld.%03lld]", &s, &ms) != 2) return -1;
+    return s * 1000 + ms;
+}
+
+static char svc_text[1 << 16], dji_text[1 << 16];
+
+/* The service, with a child in `mode` (NULL: none) that waits on fd 3 after it said on fd 4 that it is ready; `between`
+ * runs in the service in that time. svc_text and dji_text get what the two files hold afterwards. */
+static void with_kid(int fd, int dfd, const char *mode, void (*between)(void)) {
+    if (ftruncate(fd, 0) != 0) fails++;
+    const int so = dup(STDOUT_FILENO), se = dup(STDERR_FILENO);
+    dup2(fd, STDERR_FILENO);
+    CHECK(logstamp_start() == 0);      /* empties DJI's file */
+    int go[2], ready[2];
+    CHECK(pipe(go) == 0 && pipe(ready) == 0);
+    pid_t kid = -1;
+    if (mode && (kid = fork()) == 0) {
+        logstamp_child();
+        dup2(go[0], 3);
+        dup2(ready[1], 4);
+        execl("/proc/self/exe", "x", mode, (char *)NULL);
+        _exit(127);
+    }
+    close(go[0]);
+    close(ready[1]);
+    char r;
+    if (mode) CHECK(read(ready[0], &r, 1) == 1);
+    between();
+    if (mode && write(go[1], "g", 1) != 1) fails++;
+    close(go[1]);
+    close(ready[0]);
+    if (kid > 0) waitpid(kid, NULL, 0);
+    logstamp_stop();
+    dup2(se, STDERR_FILENO); dup2(so, STDOUT_FILENO);
+    close(se); close(so);
+    CHECK(read_log(fd, svc_text, sizeof svc_text));
+    read_log(dfd, dji_text, sizeof dji_text);
+}
+
+static void svc_line(void) {
+    usleep(5000);
+    fprintf(stderr, "service: asked for digital\n");
+    usleep(20000);
+}
+
+/* what the libraries in the service print goes to its stdout, beside DJI's lines */
+static void svc_out_line(void) {
+    usleep(5000);
+    printf("service: on stdout\n");
+    usleep(20000);
+}
+
+static void svc_piece(void) {
+    printf("2026-12-19 16:29:22.532 22131 22137 DUSS26 :%s", PAD);
+    fflush(stdout);
+    usleep(5000);
+    fprintf(stderr, "service: own line\n");
+    usleep(20000);
+    printf("\n");
+    fflush(stdout);
+}
+
+/* the service's line 40 ms into the piece, the child's next bytes 35 ms after it: past the piece's idle close */
+static void svc_then_late_tail(void) {
+    usleep(40000);
+    fprintf(stderr, "service: asked for digital\n");
+    usleep(35000);
 }
 
 int main(int argc, char **argv) {
@@ -240,35 +334,36 @@ int main(int argc, char **argv) {
     for (const char *c = text; *c; c++) x += *c == 'x';
     CHECK(x == 3000);
 
-    /* a child's DJI piece left unfinished does not take the service's next line into DJI's file */
-    if (ftruncate(fd, 0) != 0) fails++;
-    dup2(fd, STDERR_FILENO);
-    CHECK(logstamp_start() == 0);      /* empties DJI's file */
-    int go2[2], ready[2];
-    CHECK(pipe(go2) == 0 && pipe(ready) == 0);
-    const pid_t piece = fork();
-    if (piece == 0) {
-        logstamp_child();
-        dup2(go2[0], 3);
-        dup2(ready[1], 4);
-        execl("/proc/self/exe", "x", "piece", (char *)NULL);
-        _exit(127);
+    /* An unfinished DJI piece takes nothing from another stream: a child's piece, not the service's next line nor the
+     * child's own stderr; the service's piece, not its own stderr. Each runs again (at most 5 times) when the line came
+     * IDLE_MS or more after the piece: the piece was closed by then, which tests nothing. */
+    static const struct { const char *mode; void (*between)(void); const char *line; } apart[] = {
+        { "piece", svc_line, "service: asked for digital" },
+        { "piece", svc_out_line, "service: on stdout" },
+        { "piece-err", svc_line, "child: own line" },
+        { NULL, svc_piece, "service: own line" },
+    };
+    for (size_t k = 0; k < sizeof apart / sizeof apart[0]; k++) {
+        for (int t = 0; t < 5; t++) {
+            with_kid(fd, dfd, apart[k].mode, apart[k].between);
+            const int64_t a = stamp_of(dji_text, "DUSS26"), b = stamp_of(svc_text, apart[k].line);
+            if (a < 0 || b < 0 || b - a < IDLE_MS) break;
+        }
+        CHECK(stamp_of(svc_text, apart[k].line) >= 0);
+        CHECK(strstr(dji_text, "DUSS26") != NULL && strstr(dji_text, apart[k].line) == NULL);
+        CHECK(stamp_of(dji_text, "DUSS26") >= 0 && stamp_of(svc_text, apart[k].line) - stamp_of(dji_text, "DUSS26") < IDLE_MS);
     }
-    close(go2[0]);
-    close(ready[1]);
-    char r;
-    CHECK(read(ready[0], &r, 1) == 1);
-    usleep(5000);
-    fprintf(stderr, "service: asked for digital\n");
-    usleep(20000);
-    if (write(go2[1], "g", 1) != 1) fails++;
-    close(go2[1]);
-    close(ready[0]);
-    waitpid(piece, NULL, 0);
-    logstamp_stop();
-    dup2(se, STDERR_FILENO); dup2(so, STDOUT_FILENO);
-    CHECK(read_log(fd, text, sizeof text) && strstr(text, "] service: asked for digital\n") != NULL);
-    CHECK(read_log(dfd, text, sizeof text) && strstr(text, "DUSS26") != NULL && strstr(text, "service:") == NULL);
+
+    /* a piece left idle is closed at its time, also while another stream keeps the collector busy: what the child
+     * writes later is a line of its own. Again when the window was missed (the service's line came after the piece
+     * closed, or the tail before). */
+    for (int t = 0; t < 5; t++) {
+        with_kid(fd, dfd, "frag", svc_then_late_tail);
+        const int64_t a = stamp_of(dji_text, ":frag"), b = stamp_of(svc_text, "service: asked"), c = stamp_of(svc_text, "] tail");
+        if (a < 0 || b < 0 || c < 0 || (b - a < IDLE_MS && c - a > IDLE_MS)) break;
+    }
+    CHECK(strstr(dji_text, ":frag\n") != NULL && strstr(dji_text, "tail") == NULL);
+    CHECK(strstr(svc_text, "] tail\n") != NULL);
     close(dfd);
     unlink(path);
     unlink(dji);
