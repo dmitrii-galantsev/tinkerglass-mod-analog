@@ -64,7 +64,9 @@ static int g_battery;                                   /* atomic: the card has 
 int hud_battery_known(void) { return __atomic_load_n(&g_battery, __ATOMIC_RELAXED); }
 
 void hud_params(const hud_in_t *in, const analog_settings_t *set, hud_shown_t *shown, g3h_params_t *out) {
-    static const int ROW[4] = { G3H_R0, G3H_R1, G3H_A2, G3H_A3 };       /* by mask bit */
+    /* by mask bit; A2 and R0 are the left ones, which on the N3 come second */
+    static const int ROW[4] = { [0 ^ TG_ANTS_HUD_SWAP] = G3H_R0, [1 ^ TG_ANTS_HUD_SWAP] = G3H_R1,
+                                [2 ^ TG_ANTS_HUD_SWAP] = G3H_A2, [3 ^ TG_ANTS_HUD_SWAP] = G3H_A3 };
     memset(out, 0, sizeof *out);
     out->side = set->hud_side;
     out->vpos = set->hud_vpos;

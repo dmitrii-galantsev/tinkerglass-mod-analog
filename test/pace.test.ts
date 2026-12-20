@@ -5,11 +5,11 @@ import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
 import { rmSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
-import { linuxC } from "../../../host/testing.ts";
+import { hostC, linuxC } from "../../../host/testing.ts";
 import { fileURLToPath } from "node:url";
 import { tmpDir } from "../../../host/leftovers.ts";
 
-const { after, before, test } = linuxC;
+const { after, before, test } = process.platform === "darwin" ? hostC : linuxC;
 
 const DIR = resolve(dirname(fileURLToPath(import.meta.url)));
 const BIN = tmpDir("tg-pace-");

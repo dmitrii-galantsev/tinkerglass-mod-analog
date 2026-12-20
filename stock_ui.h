@@ -4,6 +4,15 @@
 
 #include <stdint.h>
 #include "tg.h"
+#include "gen/tg_analog_contract.h"
+
+/* The way to our page as the pilot walks it. The N3 has no More menu (ZV300Glasses_IsMoreMenuSupported is 0):
+ * core.menu puts the console into its main menu. */
+#if TG_TUNE_LAYOUT == 2
+#define ANALOG_PAGE "tinkerglass > Mods > Analog FPV"
+#else
+#define ANALOG_PAGE "More > tinkerglass > Mods > Analog FPV"
+#endif
 
 /* After the build check; without it nothing here ever does anything. */
 void stock_ui_start(const tg_host *host);

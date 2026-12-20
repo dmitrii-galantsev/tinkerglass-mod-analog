@@ -1,4 +1,7 @@
 /* clip_poll.c on the host: which of DJI's questions to the recorder are answered from memory, and for how long. */
+#ifndef _GNU_SOURCE
+#define _GNU_SOURCE
+#endif
 #include <stdio.h>
 #include <string.h>
 

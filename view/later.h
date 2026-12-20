@@ -21,7 +21,7 @@ static struct {
     sem_t sem;
     pthread_t th;
     int running, quit;                                          /* quit: atomic */
-    struct { int full, append; void (*call)(void); char path[300], text[640]; } f[LATER_N]; /* full: atomic, says whose turn it is */
+    struct { int full, append; void (*call)(void); char path[300], text[960]; } f[LATER_N]; /* full: atomic, says whose turn it is */
 } g_later;
 
 #define LATER_APPEND_MAX (2 << 20)

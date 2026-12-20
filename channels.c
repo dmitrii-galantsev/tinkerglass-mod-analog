@@ -529,7 +529,7 @@ static void draw_spectrum_content(tg_ui *ui, const view_t *v)
     tg_ui_rect(ui, x2, ay, w2, ah, 14, best >= 0 ? C_HIT_BG : C_PANE_ROW);
     /* The label is a left segment of the card: rounded on the left, square on the right. */
     const int clw = tg_ui_text_width(ui, TG_FONT_BODY, "Cleanest");
-    const int cl_w = clw + 40;
+    const int cl_w = clw + 24;          /* at -100 dB the line beside it keeps its MHz with the platform's newer font */
     const uint32_t cl_bg = best >= 0 ? C_SPEC_BEST : C_PANE_CHIP;
     tg_ui_rect(ui, x2, ay, cl_w, ah, 14, cl_bg);
     tg_ui_rect(ui, x2 + cl_w - 14, ay, 14, ah, 0, cl_bg);

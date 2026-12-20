@@ -26,6 +26,7 @@
 #include <unistd.h>
 #include "antenna.h"
 #include "fm_cvbs_demod.h"
+#include "../gen/tg_analog_contract.h"
 #include "settings.h"
 #include "load.h"
 #include "offset.h"
@@ -93,18 +94,25 @@ static struct {
 #define STARTS 6
 #define SYNCS  7
 static void pace_now(void) {
-    int h, v, ok = 0, tries = 0, fast = 0;
+    int h, v, ok = 0, tries = 0, fast = 0, quit = 0;
     double missed = 0, first = 0, t[SYNCS];
     pthread_mutex_lock(&G.mu);
     h = G.p.h1; v = G.p.v1;
     const int lock = G.p.lock;
-    const double at = G.p.at, T = h * (double)v / PACE_PIXELS / (1 + G.p.clock * 1e-6), warm = G.p.warm;
+    const int m = G.p.m1;
+    const double at = G.p.at, T = h * (double)v / PACE_MODE[m].pixels / (1 + G.p.clock * 1e-6), warm = G.p.warm;
+    double pixels = PACE_MODE[G.p.m].pixels;    /* as it runs before the first try */
     pthread_mutex_unlock(&G.mu);
     do {
         int h0, v0;
         screen_timing(&h0, &v0);
-        const double after = fast ? SCREEN_START_FAST : h == h0 && v == v0 ? SCREEN_START : SCREEN_START_NEW, takes = h0 * (double)v0 / PACE_PIXELS + after;
-        ok = screen_stop(h, v) == 0;
+        const double after = fast ? SCREEN_START_FAST : h == h0 && v == v0 ? SCREEN_START : SCREEN_START_NEW, takes = h0 * (double)v0 / pixels + after;
+        ok = screen_stop(h, v, m) == 0;
+        pixels = PACE_MODE[m].pixels;
+        if (TG_PANEL_FIXED && ok) {     /* one of DJI's modes: the clock makes it the camera's rate */
+            trim_base(m ? TG_CLOCK_PAL_BASE_PPM : TG_CLOCK_BASE_PPM);
+            trim_set(G.p.clock);
+        }
         const double soon = (double)now_us() + 300 + takes, start = at + ceil((soon - at) / T) * T - takes;
         for (double d; (d = start - (double)now_us()) > 0;) if (d > 200) usleep((useconds_t)(d - 100));
         ok = screen_start() == 0 && ok;
@@ -115,14 +123,16 @@ static void pace_now(void) {
         if (ok) missed = pace_missed(at, T, t, n);
         if (!tries) first = missed;
         fast = pace_same(after + missed, SCREEN_START_FAST, T);         /* the next one is rather of the same kind */
-    } while (++tries < STARTS && ok && pace_again(missed, tries, lock));
+        if (TG_PANEL_FIXED) {           /* on the way out no more tries: the service waits 0.9 s for the panel to be put back */
+            pthread_mutex_lock(&G.mu); quit = G.quit; pthread_mutex_unlock(&G.mu);
+        }
+    } while (++tries < STARTS && ok && !quit && pace_again(missed, tries, lock));
     pthread_mutex_lock(&G.mu);
-    pace_set(&G.p);
-    if (ok) pace_started(&G.p, missed);
+    pace_ran(&G.p, m, h, v, ok, missed);
     G.on = ok; G.sets += (unsigned)tries;
     if (!ok) G.p.trim = G.p.clock = 0;
     pthread_mutex_unlock(&G.mu);
-    if (!ok) trim_set(0);               /* whole fields from now on: nothing moves the clock any more */
+    if (!ok) trim_own();                /* whole fields from now on: nothing moves the clock any more */
     fprintf(stderr, "panel: %dx%d, %.2f Hz, after %d tries, off by %.1f ms (at first %.1f), camera to slow down by %.1f ppm%s\n", h, v, 1e6 / T, tries, missed / 1e3, first / 1e3, warm * 1e6, ok ? "" : ", failed");
 }
 
@@ -725,7 +735,7 @@ static struct { uint32_t min, max, n; uint64_t sum; } g_level;     /* the frames
 #define GAIN_FAST_START 20              /* dB: a window with the external amplifiers on, which the radio can follow the level in */
 #define LED_AGAIN (GAIN_RATE / 20)      /* 50 ms: once it has followed it, its stopping means that a chip did not answer */
 #define LED_AFTER (GAIN_RATE / 2)       /* samples, 0.5 s: what the radio may take to find a window it can follow the level in */
-static void flight_log(const char *f, ...);
+static void flight_log(const char *f, ...) __attribute__((format(printf, 1, 2)));
 static void gain_follow(const radio_frame_t *r) {
     const struct iqp_frame_hdr *h = &r->u.h;
     static int waited;
@@ -796,9 +806,11 @@ static uint32_t heard(const radio_frame_t *r) {
     return h->peak | (uint32_t)(hud_peak_gain(g_file != NULL, r->gain, g_gain) + 128) << 16 | ants << 24;
 }
 
+static uint32_t g_owed;                 /* samples frame_direct had no room for; under C.mu */
 /* A frame of the radio or of a recording, in the cleaner or in the radio's own thread */
 static void frame_in(radio_frame_t *r) {
     pthread_mutex_lock(&C.mu);
+    r->u.h.lost += g_owed; g_owed = 0;
     g_lost += r->u.h.lost;
     if (r->u.h.n) {
         const uint32_t pk = r->u.h.peak;
@@ -817,14 +829,14 @@ static void frame_in(radio_frame_t *r) {
 }
 
 static void frame_direct(radio_frame_t *r) {
-    static uint32_t owed;
     if (__atomic_load_n(&C.end, __ATOMIC_RELAXED)) return;
     pthread_mutex_lock(&C.mu);
     const int full = C.wr - C.rd >= BLOCKS - 1;
+    if (r && full) g_owed += r->u.h.n + r->u.h.lost;
     pthread_mutex_unlock(&C.mu);
-    if (r && full) { owed += r->u.h.n + r->u.h.lost; return; }          /* the radio's thread never waits for the decoder: its transfers would
+    if (r && full) return;                                              /* the radio's thread never waits for the decoder: its transfers would
                                                                          * run out, and the stream break */
-    if (r) { r->u.h.lost += owed; owed = 0; frame_in(r); return; }
+    if (r) { frame_in(r); return; }
     pthread_mutex_lock(&C.mu);
     if (!C.end) C.end = 2;
     pthread_cond_broadcast(&C.cv);
@@ -892,7 +904,7 @@ static void status(int mhz) {
     static unsigned fields, synced, lines, on_time, line_ctr;
     static video_t v = VIDEO_INIT;
     static uint64_t jumps, steps;
-    char t[256];
+    char t[512];
     pthread_mutex_lock(&C.mu);
     const int peak = g_peak[g_ant], gain = g_peak_gain[g_ant];
     pthread_mutex_unlock(&C.mu);
@@ -925,7 +937,7 @@ static void beside_status(char *out, size_t n, const char *name) {
  * the radio's numbers, and every break of the stream as it happens. Wall time, so that it lines up with the flight.
  * Written by later.h's thread; a line that comes while the one before is still being written is dropped. */
 static void flight_log(const char *f, ...) {
-    char path[300], line[640];
+    char path[300], line[sizeof g_later.f[0].text];
     if (!g_status) return;
     beside_status(path, sizeof path, "radio.log");
     const time_t t = time(NULL);
@@ -987,6 +999,10 @@ static void flight_report(int mhz, uint64_t t, uint64_t start) {
         if (lk.weak) snprintf(share + w, sizeof share - w, " (%+.1f in %u%% under %d dB)", lk.weak_db / lk.weak * HB_SIDES, lk.weak * 100 / looks, WEAK_DB);
     }
     single0 += one; pair0 += two;
+    char n3[128] = "";
+#if TG_CP_LAYOUT == 2
+    snprintf(n3, sizeof n3, " | cp %.1f at most, align %x, gain set again %u", (double)r.cp_most / IQP_SMALL_N, r.align, r.gain_again);
+#endif
     char late[200] = "";
     pthread_mutex_lock(&G.mu);
     if (G.late[0].fields + G.late[1].fields)
@@ -995,12 +1011,12 @@ static void flight_report(int mhz, uint64_t t, uint64_t start) {
     memset(G.late, 0, sizeof G.late);
     pthread_mutex_unlock(&G.mu);
     flight_log("t=%.0f %d MHz bw=%s fields/s=%.1f synced=%u%% noise=%.1f%% weak=%d signal_db=%d gain=%d | lost: decoder %.2f%% ring %.2f%% "
-               "pauses %u (%.0f ms) | gain changes %u, restarts %u | hook %.1f cycles/sample, usb %.1f | pairs %u%%%s%s",
+               "pauses %u (%.0f ms) | gain changes %u, restarts %u | hook %.1f cycles/sample, usb %.1f | pairs %u%%%s%s%s",
                (t - start) / 1e6, mhz, (g_flags & IQP_F_BW(15)) == IQP_F_BW(5) ? "20" : "10", f / s, f ? (V.synced - synced0) * 100 / f : 0,
                g_steps - steps0 ? (g_jumps - jumps0) * 100.0 / (g_steps - steps0) : 0, D.wk, signal_db(pk, pk_gain), pk_gain,
                (g_lost - lost0) * 100.0 / rate, (r.ring_lost - r0.ring_lost) * 100.0 / rate, r.pauses - r0.pauses, (r.paused - r0.paused) * 1000.0 / RADIO_RATE,
                r.gains - r0.gains, r.restarts - r0.restarts, r.packed - r0.packed ? (double)(r.pack_cycles - r0.pack_cycles) / (r.packed - r0.packed) : 0,
-               r.packed - r0.packed ? (double)(r.usb_cycles - r0.usb_cycles) / (r.packed - r0.packed) : 0, one + two ? two * 100u / (one + two) : 0u, share, late);
+               r.packed - r0.packed ? (double)(r.usb_cycles - r0.usb_cycles) / (r.packed - r0.packed) : 0, one + two ? two * 100u / (one + two) : 0u, n3, share, late);
     last = t; lost0 = g_lost; jumps0 = g_jumps; steps0 = g_steps; fields0 = V.fields; synced0 = V.synced; r0 = r;
 }
 
@@ -1023,6 +1039,7 @@ int main(int argc, char **argv) {
     }
     if (argc == 3 && !strcmp(argv[1], "load")) return radio_load(argv[2], &g_exit) < 0 ? (radio_stock(1), 1) : 0;
     if (argc == 2 && !strcmp(argv[1], "stock")) return gfsk_back(), radio_stock(1) < 0;
+    if (argc == 2 && !strcmp(argv[1], "panel")) { const int r = screen_back() < 0; fflush(NULL); _exit(r); }    /* as at the end of main */
     if (argc >= 3 && !strcmp(argv[1], "scan")) {
         const int common = argc > 3 && !strcmp(argv[3], "common");
         if (argc > 4 && !strcmp(argv[4], "live")) {
@@ -1075,7 +1092,7 @@ int main(int argc, char **argv) {
     pace_init(&G.p, skew_now(&g_skew));
     G.p.lock = g_chase && trim_open() == 0;
     pace_window(&G.p, ((TG_SCREEN_H - g_height) / 2) & ~1, g_height);
-    if ((G.on = g_chase && screen_timing(&h, &v) == 0)) { G.p.h = h; G.p.v = v; }
+    if ((G.on = g_chase && screen_timing(&h, &v) == 0 && (!TG_PANEL_FIXED || G.p.lock))) { G.p.h = h; G.p.v = v; }
     if (pthread_create(&pa, NULL, pacer, NULL) != 0) goto out;
     pacing = 1;
     if (pthread_create(&th, NULL, scaler, NULL) != 0) goto out;

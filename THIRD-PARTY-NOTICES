@@ -28,3 +28,26 @@ AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY CLAIM, DAMAGES OR OTHER
 LIABILITY, WHETHER IN AN ACTION OF CONTRACT, TORT OR OTHERWISE, ARISING FROM,
 OUT OF OR IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER DEALINGS IN THE
 SOFTWARE.
+
+===================================================================
+OpenN3Display v0.4.2
+===================================================================
+https://github.com/nitinbngowda/OpenN3Display/tree/v0.4.2/device/analog-sdr/sdr
+Source revision 38f6c0d. Copyright (C) 2026 nitinbngowda.
+
+The scan-slot selection in hook/n3_scan_slot.h adapts n3_scan_slot.h. In
+contract.json the Goggles N3's "seize" stub, the words that open and hold its
+search ("tune") and the place of the second core's idle loop ("cp") are
+OpenN3Display's and analog-n3's, as are the order the words are written in and
+the test for samples that come twice (hook/hook.c, pk_probe_dup2). These parts
+retain GPL-3.0-or-later. See LICENSE.analog-n3 for the GPL v3 text. The
+combined work uses section 13. No additional linking permission is claimed.
+
+===================================================================
+Raven
+===================================================================
+https://github.com/raven-analog/raven (AGPL-3.0-or-later)
+
+The words in contract.json ("four") that turn on all four receivers of the
+Goggles N3's radio, and the order view/load.c checks and writes them in,
+are LAP87's work (raven-analog/raven#73 and #74).

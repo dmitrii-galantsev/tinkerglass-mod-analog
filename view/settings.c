@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 #include "settings.h"
+#include "../gen/tg_analog_contract.h"
 #include <stdio.h>
 #include <string.h>
 
@@ -24,8 +25,8 @@ static const char *const HUD_VPOS[] = { "Bottom", "Middle", "Top", NULL };
 static const char *const HUD_SIZE[] = { "Small", "Medium", "Large", "Extra large", NULL };
 
 void settings_read(const char *path, analog_settings_t *s) {
-    s->wide = 1;
-    s->combine = 2;
+    s->wide = TG_TUNE_WIDE_DEFAULT;
+    s->combine = TG_ANTS_DEFAULT;
     s->shape = PIC_SHAPE_43;
     s->click_filter = 2;
     s->temporal = 1;
@@ -34,7 +35,7 @@ void settings_read(const char *path, analog_settings_t *s) {
     s->weak_picture = 1;
     s->flywheel = 1;
     s->hold_lost = 1;
-    s->cp_offload = 1;
+    s->cp_offload = TG_CAPS_CP;
     s->hud_side = 3;                    /* Center */
     s->hud_vpos = 2;                    /* Top */
     s->hud_size = 1;                    /* Medium */
@@ -46,9 +47,10 @@ void settings_read(const char *path, analog_settings_t *s) {
         char *v = strchr(line, '=');
         if (!v) continue;
         *v++ = 0;
-        if (!strcmp(line, "bandwidth")) s->wide = !strncmp(v, "20", 2) ? 1 : !strncmp(v, "10", 2) ? 0 : s->wide;
+        if (!strcmp(line, "bandwidth"))
+            s->wide = !strncmp(v, "20", 2) ? 1 : !strncmp(v, "10", 2) ? 0 : s->wide;
         if (!strcmp(line, "antennas"))
-            s->combine = !strncmp(v, "All", 3) ? 2 : !strncmp(v, "Two", 3) ? 1 : !strncmp(v, "Best", 4) ? 0 : s->combine;
+            s->combine = !strncmp(v, "All", 3) ? TG_ANTS_ALL : !strncmp(v, "Two", 3) ? 1 : !strncmp(v, "Best", 4) ? 0 : s->combine;
         if (!strcmp(line, "picture_shape")) s->shape = !strcmp(v, "16:9") ? PIC_SHAPE_169 : !strcmp(v, "Native 2x") ? PIC_SHAPE_2X : !strcmp(v, "4:3") ? PIC_SHAPE_43 : s->shape;
         if (!strcmp(line, "click_filter")) s->click_filter = click_choice(v, 2);
         if (!strcmp(line, "channel_filter")) s->channel_filter = on(v, 1);
@@ -57,7 +59,7 @@ void settings_read(const char *path, analog_settings_t *s) {
         if (!strcmp(line, "sync_flywheel")) s->flywheel = on(v, 1);
         if (!strcmp(line, "hold_lost_lines")) s->hold_lost = on(v, 1);
         if (!strcmp(line, "temporal_filter")) s->temporal = on(v, 1);
-        if (!strcmp(line, "cp_offload")) s->cp_offload = on(v, 1);
+        if (!strcmp(line, "cp_offload")) s->cp_offload = TG_CAPS_CP ? on(v, 1) : 0;
         if (!strcmp(line, "hud_side")) s->hud_side = choice(v, HUD_SIDE, 3);
         if (!strcmp(line, "hud_vpos")) s->hud_vpos = choice(v, HUD_VPOS, 2);
         if (!strcmp(line, "hud_size")) s->hud_size = choice(v, HUD_SIZE, 1);

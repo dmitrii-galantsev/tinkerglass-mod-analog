@@ -37,6 +37,7 @@
 #endif
 #define POLL_MS     SERVICE_MS(100)
 #define QUIT_MS     SERVICE_MS(900)     /* for a child to stop by itself; tgd gives us 3 s in all */
+#define PANEL_MS    SERVICE_MS(700)     /* for the child that puts the panel's mode back (panel_back) */
 #define STALE_MS    SERVICE_MS(6000)    /* the picture writes its status every 3 s at least */
 #define STEADY_MS   SERVICE_MS(30000)   /* ran this long: earlier failures don't count */
 #define MAX_FAILS   4
@@ -163,7 +164,26 @@ static void clock_back(void) {
     if (trim_back() == -2) say("the panel's clock could not be put back: it stays as the picture left it");
 }
 
-/* A picture that ends like this has put the panel's clock back itself */
+/* A picture that was killed left the panel's clock as it had it and, in PAL on the Goggles N3, in DJI's 50 Hz mode. A child puts
+ * the mode back: DJI's display library belongs in no process that has to go on. */
+static const char *g_self;
+static void panel_back(void) {
+    if (TG_PANEL_FIXED) {
+        const pid_t p = fork();
+        if (p == 0) {
+            logstamp_child();
+            execl(g_self, g_self, "panel", (char *)NULL);
+            _exit(127);
+        }
+        int st = -1;
+        for (int64_t end = mono_ms() + PANEL_MS; p > 0 && waitpid(p, &st, WNOHANG) != p; usleep(10000))
+            if (mono_ms() > end) { kill(p, SIGKILL); waitpid(p, &st, 0); break; }
+        if (st) say("the panel's mode may not be what it was (%d)", st);
+    }
+    clock_back();
+}
+
+/* A picture that ends like this has put the panel back itself */
 static int ended_well(int st) { return WIFEXITED(st) && (WEXITSTATUS(st) == 0 || WEXITSTATUS(st) == VIEW_RESTART); }
 
 static void finish(pid_t p) {
@@ -172,13 +192,13 @@ static void finish(pid_t p) {
     for (int64_t end = mono_ms() + QUIT_MS; mono_ms() < end; usleep(10000)) {
         int st;
         if (waitpid(p, &st, WNOHANG) != p) continue;
-        if (!ended_well(st)) clock_back();      /* it died on its way out */
+        if (!ended_well(st)) panel_back();      /* it died on its way out */
         return;
     }
     say("pid %d does not stop; killing it", (int)p);
     kill(p, SIGKILL);
     waitpid(p, NULL, 0);
-    clock_back();                       /* a picture that was killed left the panel's clock as it had it */
+    panel_back();
 }
 
 static int64_t status_age(int64_t since) {      /* ms since the child wrote it, or since it started */
@@ -230,6 +250,7 @@ int service(const char *dir, const char *self, const char *hook, volatile int *s
     int64_t since = 0;
     struct { char *p; const char *n; } names[] = { { F.cmd, "analog.cmd" }, { F.status, "analog.status" },
         { F.scan, "scan-results.txt" }, { F.conf, "analog.conf" }, { F.radio, SERVICE_RADIO }, { F.flying, FILES_FLYING }, { F.lock, SERVICE_LOCK }, { F.list, SERVICE_LIST } };
+    g_self = self;
     for (unsigned i = 0; i < sizeof names / sizeof *names; i++) snprintf(names[i].p, sizeof F.cmd, "%s/%s", dir, names[i].n);
 
     const int lock = open(F.lock, O_RDWR | O_CREAT | O_CLOEXEC, 0644);
@@ -295,7 +316,7 @@ int service(const char *dir, const char *self, const char *hook, volatile int *s
         int st;
         if (child && waitpid(child, &st, WNOHANG) == child) {
             child = 0;
-            if (now.what == W_VIEW && !ended_well(st)) clock_back();    /* it died */
+            if (now.what == W_VIEW && !ended_well(st)) panel_back();    /* it died */
             if (now.what == W_SCAN && WIFEXITED(st) && WEXITSTATUS(st) == 0) state("searched");     /* and wait for the choice */
             else if (now.what == W_SCAN && now.live && WIFEXITED(st) && WEXITSTATUS(st) == SCAN_NO_IPC) {
                 /* Spectrum snapshot IPC failure is not a radio fault; keep saved analog mode intact. */

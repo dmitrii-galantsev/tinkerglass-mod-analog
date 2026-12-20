@@ -3,6 +3,7 @@
 #include "headband.h"
 #include "ram_free.h"
 #include "tg_contract.h"
+#include "../gen/tg_analog_contract.h"
 #include <dirent.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -30,6 +31,11 @@ typedef struct { uint32_t magic, cmd, status, len; } rsp_t;
 #define URBS 128
 #define CHUNK 64u                       /* frames per request, 34 ms; the next one is sent ahead */
 #define APPLIED 8u                      /* frames after a gapless change's write by which its gain is in the samples (2 to 7 measured) */
+#if TG_TUNE_LAYOUT == 2
+#define ANSWER_MS 5000                  /* a tune by way of the channel beside it: 3.3 s at the most */
+#else
+#define ANSWER_MS 3000
+#endif
 #define SMALL_URBS 64                    /* of IQP_SMALL_URB: 67 ms */
 #define SMALL_CHUNK 256u                /* pieces per request, 34 ms */
 #define RING 256u                       /* frames the decoder may lag behind */
@@ -45,7 +51,8 @@ static struct {
     uint8_t *buf;
     int antennas; uint32_t flags;       /* radio_start's */
     int small, urbs;                    /* atomic: IQP_F_CP_OFFLOAD's small pieces; the transfers in use */
-    int refused;                        /* CP did not answer */
+    int refused, unclean;               /* CP did not answer; the receiver started badly (Goggles N3) */
+    int wait;                           /* ms for the next transfer */
     uint8_t *sbuf[SMALL_URBS];          /* theirs then: the kernel's own memory, so that a piece is seen before its transfer ends */
     const uint8_t *twin[SMALL_URBS];    /* the same memory, cached (twins_find); NULL: not found */
     void (*direct)(radio_frame_t *);    /* atomic */
@@ -90,12 +97,14 @@ static int bulk(int ep, void *data, unsigned len, unsigned ms) {
     return ioctl(R.fd, USBDEVFS_BULK, &b);
 }
 
+static uint32_t g_rsp_body[8];   /* last reply payload, for diagnostics */
 static int command(uint32_t cmd, uint32_t a0, uint32_t *status) {
     req_t q = { MAGIC, cmd, { a0, 0, 0, 0 } };
     rsp_t r;
     uint8_t body[1024];
+    memset(g_rsp_body, 0, sizeof g_rsp_body);
     if (bulk(R.ep_out, &q, sizeof q, R.hasty ? 150 : 1000) != (int)sizeof q) return -1;
-    if (bulk(R.ep_in, body, sizeof body, R.hasty ? 150 : 3000) != (int)sizeof r) return -1;
+    if (bulk(R.ep_in, body, sizeof body, R.hasty ? 150 : ANSWER_MS) != (int)sizeof r) return -1;
     memcpy(&r, body, sizeof r);
     if (r.magic != MAGIC || r.cmd != cmd || r.len > sizeof body) return -1;
     for (uint32_t got = 0; got < r.len;) {
@@ -103,6 +112,7 @@ static int command(uint32_t cmd, uint32_t a0, uint32_t *status) {
         if (n <= 0) return -1;
         got += (uint32_t)n;
     }
+    if (r.len >= 4) memcpy(g_rsp_body, body, r.len < sizeof g_rsp_body ? r.len : sizeof g_rsp_body);
     if (status) *status = r.status;
     return 0;
 }
@@ -171,6 +181,25 @@ int radio_hooked(void) {
     return ok;
 }
 
+#if TG_TUNE_LAYOUT == 2
+/* Goggles N3: the hook writes the two tune slot words itself (CMD_TUNE); parking asks it to tune away */
+int radio_park(int wait_ms, const volatile int *stop) {
+    const uint64_t end = now_us() + (uint64_t)wait_ms * 1000u;
+    while (!(stop && *stop) && now_us() < end) {
+        R.hasty = 1;
+        const int ok = attach(1) == 0;
+        R.hasty = 0;
+        if (!ok) { usleep(5000); continue; }
+        uint32_t st = 1;
+        const int r = (stop && *stop) || now_us() >= end ? -1 : command(CMD_TUNE, PARK, &st);     /* attach takes its time */
+        close(R.fd);
+        R.fd = -1;
+        if (r == 0 && st == 0) return 0;
+        usleep(100000);
+    }
+    return -1;
+}
+#else
 /* The firmware fills in its search's channels about 0.3 s after the hook answers, passing through other values, and
  * starts to listen within 20 ms. An aircraft that is switched on is found in the first second; once linked, the
  * radio no longer follows these words. So they are changed the moment they are there. */
@@ -199,6 +228,7 @@ int radio_park(int wait_ms, const volatile int *stop) {
     }
     return there ? 0 : -1;
 }
+#endif
 
 int radio_ready(void) {
     R.hasty = 1;
@@ -236,7 +266,7 @@ int radio_open(void) {
     R.ring = malloc(RING * sizeof *R.ring);
     R.gain_ok = gain_known();
     if (!R.gain_ok) fprintf(stderr, "radio: unknown firmware, the gain stays automatic\n");
-    else R.gain_want = 0;
+    if (R.gain_ok) R.gain_want = 0;
     if (R.buf && R.ring) return 0;
     release();
     return -1;
@@ -245,12 +275,18 @@ int radio_open(void) {
 int radio_tune(int mhz) {
     uint32_t st = 1;
     if (mhz < 5470 || mhz > 5969) return -1;
-    if (R.gain_ok && gain_set_idle(R.gain_want) < 0) return -1;     /* tuning opens a window with it */
+    if (R.gain_ok && gain_set_idle(R.gain_want) < 0) {     /* tuning opens a window with it */
+        fprintf(stderr, "radio: gain_set_idle(%d) failed\n", R.gain_want);
+        return -1;
+    }
     R.gain_now = R.gain_want;
     /* just after the radio's start its search takes a second or two to begin */
     for (int i = 0; i < 5; i++) {
-        if (command(CMD_TUNE, 2284u + (uint32_t)(mhz - 5470), &st) < 0) return -1;
+        const int cr = command(CMD_TUNE, 2284u + (uint32_t)(mhz - 5470), &st);
+        if (cr < 0) { fprintf(stderr, "radio: CMD_TUNE transport failed\n"); return -1; }
         if (st == 0) return 0;
+        fprintf(stderr, "radio: CMD_TUNE nf=%u status=0x%x cur=%u ms=%u\n",
+                2284u + (uint32_t)(mhz - 5470), st, g_rsp_body[0], g_rsp_body[1]);
     }
     return -1;
 }
@@ -278,7 +314,14 @@ static int submit_in(unsigned i) {
     return 0;
 }
 
+#if TG_TUNE_LAYOUT == 2
+/* Frames that ask() came across while it looked for its own transfer: reap() hands them out first, in their order */
+static struct { struct usbdevfs_urb *u[URBS]; unsigned wr, rd; } g_early;
+#endif
 static struct usbdevfs_urb *reap(int ms) {
+#if TG_TUNE_LAYOUT == 2
+    if (g_early.rd != g_early.wr) { R.queued--; return g_early.u[g_early.rd++ % URBS]; }
+#endif
     for (;;) {
         struct usbdevfs_urb *u = NULL;
         if (ioctl(R.fd, USBDEVFS_REAPURBNDELAY, &u) == 0) {
@@ -298,6 +341,13 @@ static void queue_stop(void) {
 }
 
 static int ask(const req_t *q) {
+#if TG_TUNE_LAYOUT == 2
+    /* the previous request may have gone out without its event being read yet */
+    for (struct usbdevfs_urb *u = NULL; R.out_busy && ioctl(R.fd, USBDEVFS_REAPURBNDELAY, &u) == 0; ) {
+        if (u == &g_out) R.out_busy = 0;
+        else g_early.u[g_early.wr++ % URBS] = u;        /* at most the URBS that are queued */
+    }
+#endif
     if (R.out_busy) return -1;
     R.out_req = *q;
     if (submit(&g_out, R.ep_out, &R.out_req, sizeof R.out_req) < 0) return -1;
@@ -315,7 +365,7 @@ static int read_exact(void *dst, unsigned n) {
             continue;
         }
         if (R.have) { R.have = 0; if (submit_in((R.head + (unsigned)R.urbs - 1) % (unsigned)R.urbs) < 0) return -1; }
-        struct usbdevfs_urb *u = reap(1000);
+        struct usbdevfs_urb *u = reap(R.wait);
         if (!u || u->status != 0) return -1;
         if (u == &g_out) continue;
         if (u != &R.in[R.head]) return -1;
@@ -485,10 +535,13 @@ static int take_frame(unsigned bytes) {
 static int chunk(const req_t *q, const req_t *next) {
     rsp_t r;
     struct iqp_stats st;
-    if (read_exact(&r, sizeof r) < 0 || r.magic != MAGIC || r.cmd != CMD_IQ_STREAM_PACKED) return -1;
+    R.wait = q->a[3] & IQP_F_CONTINUE ? 1000 : RADIO_START_MS;
+    const int got = read_exact(&r, sizeof r);
+    R.wait = 1000;
+    if (got < 0 || r.magic != MAGIC || r.cmd != CMD_IQ_STREAM_PACKED || !r.len) return -1;
     const unsigned f = IQP_STATUS_FMT(r.status), n = IQP_STATUS_N(r.status);
     const unsigned bytes = R.small ? IQP_SMALL_BYTES : (f == IQP_FMT_IQ8X4 ? n * 8u : f == IQP_FMT_PH8X2 ? n * 2u + IQP_PH8X2_PRELUDE : n) + (unsigned)sizeof(struct iqp_frame_hdr);
-    if (R.small && !n) { R.refused = 1; return -1; }
+    if (R.small && !n) { if (r.status) R.unclean = 1; else R.refused = 1; return -1; }
     /* the hook counts from the ring's start: one begun anew in the middle is another run to both */
     if ((q->a[3] & IQP_F_CONTINUE) && !IQP_STATUS_RESUMED(r.status)) { R.pos = 0; R.run++; }
     if (bytes > RADIO_FRAME_MAX || (next && ask(next) < 0)) return -1;
@@ -502,6 +555,11 @@ static int chunk(const req_t *q, const req_t *next) {
         if (!R.st.lat_least || least < R.st.lat_least) R.st.lat_least = (float)least;
     }
     R.st.pack_cycles += (uint64_t)st.pack_cycles_hi << 32 | st.pack_cycles_lo; R.st.packed += st.samples; R.st.usb_cycles += (uint64_t)st.usb_cycles_hi << 32 | st.usb_cycles_lo;
+#if TG_CP_LAYOUT == 2
+    if (st.cp_most > R.st.cp_most) R.st.cp_most = st.cp_most;
+    R.st.align = st.align;
+    R.st.gain_again = st.gain_again;
+#endif
     pthread_mutex_unlock(&R.mu);
     R.good_us = now_us();
     return 0;
@@ -554,6 +612,9 @@ static void gain_msg(gain_msg_t *m, int db) {
 /* Is this the firmware the addresses are for? The gains themselves may be ours, from a run that
  * was killed. */
 static int gain_known(void) {
+#if TG_GAIN_LAYOUT == 2
+    return 1;           /* the hook writes the chip itself, without the L1 core's tables */
+#else
     uint32_t v;
     for (unsigned i = 0; i < GAIN_TABLES; i++) {
         if (read_word(GAIN[i].addr, &v) < 0 || (v & 0xffffu) != (GAIN[i].a & 0xffffu)) return 0;
@@ -562,14 +623,21 @@ static int gain_known(void) {
     for (unsigned i = 0; i < DC_WORDS; i++)
         if (read_word(DC[i], &v) < 0 || (v & ~(DC_STOCK | 1u))) return 0;
     return 1;
+#endif
 }
 
 static int gain_set_idle(int db) {
+#if TG_GAIN_LAYOUT == 2
+    if (db == RADIO_GAIN_NONE) return 0;        /* the L1 core sets its own at each window it opens */
+    uint32_t st = 1;
+    return command(CMD_N3_GAIN, (uint32_t)db, &st) < 0 || st ? -1 : 0;
+#else
     gain_msg_t m;
     rsp_t r;
     gain_msg(&m, db);
     if (bulk(R.ep_out, &m, sizeof m, 1000) != (int)sizeof m || bulk(R.ep_in, &r, sizeof r, 3000) != (int)sizeof r) return -1;
     return r.magic == MAGIC && r.cmd == CMD_WRITE && r.status == m.q.a[0] ? 0 : -1;
+#endif
 }
 
 static int write_streaming(gain_msg_t *pm) {
@@ -588,12 +656,28 @@ static int write_streaming(gain_msg_t *pm) {
  * (beyond the search's own limit of two) about one in 500-1000 of these stalls L1C into an assert and the radio
  * restarts (stress, 2026-12-09); flights change gain about once a minute, so that is one restart in 8-16 hours. */
 #define SEARCH_STATE 0x71248f40u        /* the held search's state: 2 */
+#if TG_GAIN_LAYOUT == 2
+/* The hook answers between two requests, so the reply is among the frames */
+static int gain_set_streaming_n3(int db) {
+    static req_t q;
+    rsp_t r;
+    if (R.out_busy) return -1;
+    q = (req_t){ MAGIC, CMD_N3_GAIN, { (uint32_t)db, 0, 0, 0 } };
+    if (submit(&g_out, R.ep_out, &q, (int)sizeof q) < 0) return -1;
+    R.out_busy = 1;
+    return read_exact(&r, sizeof r) < 0 || r.magic != MAGIC || r.cmd != CMD_N3_GAIN || r.status || r.len ? -1 : 0;
+}
+#endif
 static int gain_set_gapless(int db) {
+#if TG_GAIN_LAYOUT == 2
+    return gain_set_streaming_n3(db);
+#else
     gain_msg_t m;
     gain_msg(&m, db);
     m.w[m.q.a[0] - 1][0] = SEARCH_STATE;           /* instead of releasing the search */
     m.w[m.q.a[0] - 1][1] = 1u;
     return write_streaming(&m);
+#endif
 }
 
 void radio_gain(int db) {
@@ -627,6 +711,9 @@ void radio_gain_again(int db) {
 static int stream(void) {
     R.piece = 0; R.beat = 0;
     R.head = R.off = R.len = 0; R.pos = 0; R.run++; R.have = R.queued = R.out_busy = 0;
+#if TG_TUNE_LAYOUT == 2
+    g_early.wr = g_early.rd = 0;
+#endif
     for (unsigned i = 0; i < (unsigned)R.urbs; i++) if (submit_in(i) < 0) return -1;
     req_t q = R.first, more = R.first, last = R.first;
     more.a[3] |= IQP_F_CONTINUE;
@@ -676,12 +763,13 @@ static void *reader(void *arg) {
     pthread_setschedparam(pthread_self(), SCHED_FIFO, &sp);
     for (int tries = 0;; tries++) {
         const uint32_t before = R.st.frames;        /* only this thread writes it */
+        R.unclean = 0;
         const int r = stream();
         queue_stop();
         if (r == 0) break;
         if (R.st.frames - before > 500) tries = 0;
         /* never a picture's worth from CP: the goggles combine the antennas. What worked and broke off is another matter */
-        if (R.small && !__atomic_load_n(&R.stop, __ATOMIC_ACQUIRE) && (R.refused || (tries && R.st.frames < 500))) {
+        if (R.small && !__atomic_load_n(&R.stop, __ATOMIC_ACQUIRE) && (R.refused || (tries && R.st.frames < 500 && !R.unclean))) {
             fprintf(stderr, "radio: its second core %s, whole frames from now on\n", R.refused ? "does not answer" : "sends nothing");
             plan(0);
             tries = 0;
@@ -710,7 +798,7 @@ int radio_small(void) { return __atomic_load_n(&R.small, __ATOMIC_ACQUIRE); }
 
 int radio_start(int antennas, uint32_t flags) {
     R.antennas = antennas; R.flags = flags; R.refused = 0;
-    plan((flags & IQP_F_CP_OFFLOAD) && (flags & IQP_F_FOUR) && antennas == RADIO_ALL);
+    plan(TG_CAPS_CP && (flags & IQP_F_CP_OFFLOAD) && (flags & IQP_F_FOUR) && antennas == RADIO_ALL);
     __atomic_store_n(&R.stop, 0, __ATOMIC_RELEASE); R.wr = R.rd = 0; R.carry = 0;
     R.gain_in = R.gain_now;
     memset(&R.st, 0, sizeof R.st);
@@ -718,7 +806,7 @@ int radio_start(int antennas, uint32_t flags) {
     if (R.small && !R.sbuf[0]) {
         for (int i = 0; i < SMALL_URBS; i++) {
             void *m = mmap(NULL, IQP_SMALL_URB, PROT_READ | PROT_WRITE, MAP_SHARED, R.fd, 0);
-            if (m == MAP_FAILED) { 
+            if (m == MAP_FAILED) {
                 fprintf(stderr, "radio: no memory for small pieces, whole frames instead\n");
                 while (i--) { munmap(R.sbuf[i], IQP_SMALL_URB); R.sbuf[i] = NULL; }
                 plan(0);

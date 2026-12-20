@@ -47,11 +47,14 @@ static void file(const char *name, const char *text) { char p[128]; snprintf(p, 
 static int has(const char *name, const char *text) { char p[128], b[512]; snprintf(p, sizeof p, "%s/%s", g_dir, name); return get(p, b, sizeof b) >= 0 && strstr(b, text) != NULL; }
 static void gone(const char *name) { char p[128]; snprintf(p, sizeof p, "%s/%s", g_dir, name); unlink(p); }
 
+/* How often a child put the panel's mode back: where only DJI's modes can be had, and nowhere else */
+static char g_panel[80];
+static int modes(int n) { struct stat st; return TG_PANEL_FIXED ? stat(g_panel, &st) == 0 && st.st_size == n : access(g_panel, F_OK) != 0; }
 static pthread_t T; static int g_rc;
 static void *run(void *a) { (void)a; g_rc = service(g_dir, "/proc/self/exe", "hook", &g_quit); return NULL; }
 static void start(const char *cmd, const char *child) {
     g_loads = 0; g_stocks = 0; g_quiets = 0; g_hooked = 0; g_quit = 0; g_load_ms = 5; g_backs = 0;
-    gone("analog.status"); gone("scan-results.txt");
+    gone("analog.status"); gone("scan-results.txt"); unlink(g_panel);
     setenv("CHILD", child, 1);
     file("analog.conf", "locked=1\nband=R\nmode=1\n");
     if (cmd) file("analog.cmd", cmd);
@@ -67,6 +70,7 @@ static volatile int c_term;
 static void on_term(int s) { (void)s; c_term = 1; }
 static int child(int argc, char **argv) {
     const char *how = getenv("CHILD");
+    if (argc == 2 && !strcmp(argv[1], "panel")) { const int fd = open(getenv("PANEL"), O_WRONLY | O_CREAT | O_APPEND, 0600); return write(fd, "1", 1) != 1; }
     if (!strcmp(argv[1], "scan")) {
         char once[300];
         snprintf(once, sizeof once, "%s.deaf", argv[2]);
@@ -274,6 +278,7 @@ static void view_retune_leave(void) {
     pthread_join(T, NULL);
     CHECK(g_rc == 0 && g_stocks == 1 && !has("radio", "-") && has("analog.status", "state=digital") && has("analog.conf", "mode=1"));
     CHECK(g_backs == 1);                        /* the panel's clock: once, for digital */
+    CHECK(access(g_panel, F_OK) != 0);          /* its mode: the picture did that itself */
 }
 static void a_clock_that_stays_is_no_reason_to_stop(void) {
     g_back_fails = 1;
@@ -334,6 +339,7 @@ static void crashes_end_in_digital(void) {
     pthread_join(T, NULL);
     CHECK(g_rc == 1 && g_stocks == 1 && g_loads == 1 + (MAX_FAILS - 2));
     CHECK(g_backs == MAX_FAILS + 1);            /* after every picture that died, and for digital */
+    CHECK(modes(MAX_FAILS));
     CHECK(has("analog.status", "state=failed") && has("analog.conf", "mode=0") && !has("analog.conf", "mode=1") && has("analog.conf", "band=R"));
 }
 static void hang_is_restarted(void) {
@@ -349,6 +355,7 @@ static void stop_always_restores(void) {
     end();
     CHECK(g_rc == 0 && g_stocks == 1 && has("analog.conf", "mode=1"));
     CHECK(g_backs == 2);                        /* after the kill, and for digital */
+    CHECK(modes(1));
     start(R5, "falls");                         /* a picture that dies while it is told to end: before the next one */
     CHECK(until("analog.status", "name=R5"));
     file("analog.cmd", R6);
@@ -529,6 +536,8 @@ int main(int argc, char **argv) {
     if (!mkdtemp(g_dir)) return 1;
     snprintf(g_settings, sizeof g_settings, "%s/settings.conf", g_dir);
     setenv("SETTINGS", g_settings, 1);
+    snprintf(g_panel, sizeof g_panel, "%s/panel", g_dir);
+    setenv("PANEL", g_panel, 1);
     giving_up_keeps_unknown_keys();
     log_stays_small(); log_stays_small_while_viewing(); linked_radio_is_loaded_again(); no_command_is_lost(); half_a_command_is_taken_back(); giving_up_spares_a_newer_choice(); an_armed_aircraft_keeps_its_radio(); nor_is_it_taken_by_a_second_try(); commands(); view_retune_leave(); a_clock_that_stays_is_no_reason_to_stop(); search_then_choose(); live_spectrum_then_choose(); live_spectrum_no_ipc_keeps_mode(); live_spectrum_stops_when_requester_gone(); crashes_end_in_digital(); hang_is_restarted();
     stop_always_restores(); radio_that_does_not_load(); after_a_killed_service(); only_one(); list_gets_the_plane();

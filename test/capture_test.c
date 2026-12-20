@@ -21,9 +21,9 @@ static void make_lib(const char *path, int odd)
 {
     static uint8_t b[LIB_SIZE];
     memset(b, 0x5a, sizeof b);
-    for (int i = 0; i < (int)(sizeof LOOP / sizeof *LOOP); i++) {
-        const uint32_t w = LOOP[i].word ^ (i == odd ? 0x20 : 0);
-        memcpy(b + LOOP[i].at, &w, sizeof w);
+    for (int i = 0; i < (int)LOOPS; i++) {
+        const uint32_t w = WORD[i] ^ (i == odd ? 0x20 : 0);
+        memcpy(b + LOOP[i], &w, sizeof w);
     }
     FILE *f = fopen(path, "we");
     CHECK(f && fwrite(b, 1, sizeof b, f) == sizeof b, "the library is written");
@@ -99,12 +99,12 @@ int main(int argc, char **argv)
 
     /* what the words do: type 0 goes on behind the second wait, type 1 to it, and it is a call */
     {
-        const uint32_t past = LOOP[4].word, one = LOOP[6].word;
-        CHECK(0x5918 + (past >> 5 & 0x7ffff) * 4 == WAIT_AT + 4, "type 0 goes on behind it");
-        CHECK(0x5920 + (one >> 5 & 0x7ffff) * 4 == WAIT_AT - 4, "type 1 goes to it");
+        const uint32_t past = WORD[4], one = WORD[6];
+        CHECK((int)LOOP[4] + (int)(past >> 5 & 0x7ffff) * 4 == WAIT_AT + 4, "type 0 goes on behind it");
+        CHECK((int)LOOP[6] + (int)(one >> 5 & 0x7ffff) * 4 == WAIT_AT - 4, "type 1 goes to it");
         CHECK(WAIT_DJI >> 26 == 0x25 && WAIT_NOT == 0xd503201fu, "a BL and a NOP");
         const int32_t to = WAIT_AT + ((int32_t)(WAIT_DJI << 6) >> 6) * 4;
-        CHECK(to == 0x3230, "the wait's entry in the library's PLT");
+        CHECK(to == (TG_PANEL_FIXED ? 0x6810 : 0x3230), "the wait's entry in the library's PLT");
     }
 
     CHECK(capture_full(1) == CAPTURE_LATER && capture_full(0) == CAPTURE_LATER, "no media service: later");
@@ -130,7 +130,7 @@ int main(int argc, char **argv)
     CHECK(capture_full(1) == CAPTURE_LATER && seen() == WAIT_DJI, "another library with the same words: left alone");
     stop();
 
-    for (int i = 0; i < (int)(sizeof LOOP / sizeof *LOOP); i++) {
+    for (int i = 0; i < (int)LOOPS; i++) {
         make_lib(lib, i);
         const uint32_t w = start(name, lib);
         CHECK(capture_full(1) == CAPTURE_UNKNOWN && capture_full(0) == CAPTURE_UNKNOWN && seen() == w, "a word we do not know: left alone");

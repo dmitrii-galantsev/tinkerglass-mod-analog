@@ -28,7 +28,9 @@ int  screen_timing(int *h, int *v);
 #define SCREEN_START      7870
 #define SCREEN_START_NEW  8670
 #define SCREEN_START_FAST 100
-int  screen_stop(int h, int v);
+int  screen_stop(int h, int v, int pal);         /* pal: DJI's 50 Hz mode, where the timing is not ours to set */
 int  screen_start(void);
 void screen_close(void);
+/* Without a picture: the panel in DJI's mode again, after one that was killed in PAL (service.c; TG_PANEL_FIXED only) */
+int  screen_back(void);
 #endif

@@ -1,14 +1,15 @@
 # Analog FPV (`analog`)
 
-Analog 5.8 GHz video on the DJI Goggles 3, received by their own radio. No receiver module, no PC, nothing
+Analog 5.8 GHz video on the DJI Goggles 3 and Goggles N3, received by their own radio. No receiver module, no PC, nothing
 to solder: **ANALOG** is one more aircraft in the stock Select Aircraft menu.
 
 ```
 VTX ))) the goggles' O4 radio ─ receive hook ─USB─► analog_view ─ FM, NTSC/PAL ─► VIDEO0, below the stock UI
 ```
 
-Status: **stable**, Goggles 3 with firmware 01.00.1600 (build 38460) only. On anything else the mod changes
-nothing. Tested with one NTSC transmitter, on the bench and in flight. What was validated and what was not is in
+Status: **stable** on the Goggles 3 with firmware 01.00.1600 (build 38460), **new** on the Goggles N3 with firmware
+01.00.0900 (build 29024), see [Goggles N3](#goggles-n3). On anything else the mod changes nothing. Tested with one NTSC
+transmitter, on the bench and in flight. What was validated and what was not is in
 [docs/safety.md](https://github.com/tinkerglass-org/tinkerglass/blob/main/docs/safety.md).
 
 ## Using it
@@ -45,7 +46,7 @@ through core.display's lease, which keeps it from the UI only while the UI shows
 | | |
 |---|---|
 | Channels | bands A, B, E, F, R and the others of the list between 5472 and 5967 MHz |
-| Antennas | four of the goggles' six at a time, combined; the left and the right one each from the fold-out or the headband |
+| Antennas | Goggles 3: four of the six at a time, combined; the left and the right one each from the fold-out or the headband. Goggles N3: all four, combined |
 | No signal | the noise stays visible, always: a pilot may still see something in it. DJI's message box names the channel |
 | Interference | lines torn by short bursts (Wi-Fi) are replaced by the previous field's, for two fields at most |
 | Recording | the Record button and the shortcut bar, with the goggles' own recorder: every field, 59.94 fps with NTSC and 50 with PAL (29.97 and 25 where DJI's capture is not the one we know), the goggles' UI is in it. The file lasts as long as the flight: the recorder's frame rate is set to the camera's for each recording and given back after, and the frame times of a finished recording are made even |
@@ -116,10 +117,31 @@ Not tried: several transmitters on the air (with the amplifiers always on, a str
 - The picture starts about a second after a channel change, up to about 10 s when the radio has to start first. The first
   picture after that takes some 0.3 s more: changes of bandwidth, receivers and antenna modes count from the second receive
   window on, and the hook waits for it. Before 2026-12-12 it did not, and a first picture could run on two antennas only.
-- PAL is tested with synthetic signals only.
+- PAL was developed on synthetic signals; with real cameras it is confirmed by pilots' reports, not by measurements.
 - From the camera to the eye it took about 27 ms, about 6 ms more than a Skyzone 04X Pro with the same camera (NTSC; filmed
   at 240 fps before 2026-12-18; the goggles' own part has become about a millisecond shorter since, by its own clocks).
 - Three to four seconds after a picture begins the panel blinks, sometimes a few times: it is set to the camera's rate.
+
+## Goggles N3
+
+Firmware 01.00.0900 only. The N3 runs the Goggles 3's code; what differs is in `contract.json` per platform and in what follows.
+The measurements in the other chapters are the Goggles 3's.
+
+- **Radio.** Four antennas, none in the headband. DJI's firmware receives with two of them; words in its RAM turn on the others.
+  Its search knows two slots and gives only one of them a bandwidth of its own, so another bandwidth takes a tune. What was
+  measured on the way is in [N3-receiver-notes.md](N3-receiver-notes.md).
+- **Panel.** An LCD of 60 Hz whose timing is not ours to set. For NTSC its pixel clock runs 0.1 % slower, for PAL the panel goes to
+  DJI's own 50 Hz mode, and the clock follows the camera from there. A picture's end puts both back, the service does after one
+  that died, and the next picture after a service that did.
+- **Menu.** DJI's UI has no More menu on the N3. The tinkerglass console is the first row of the main menu (middle button), so where
+  this file says More > tinkerglass, it is **tinkerglass** there.
+- **2.4 GHz.** DJI's module stays on: how to put it to sleep is not known here. Keep the goggles some metres from a 2.4 GHz
+  transmitter's antenna and check the link before take-off.
+
+On one Goggles N3 with one NTSC transmitter (2026-12-19): in flight at 10 MHz (one stream of 23 minutes) and at 20 MHz (some
+minutes), no restart of the radio, no sample lost; recordings, and going between O4 with an aircraft and analog. On a weak
+signal 10 MHz looked a little better to the pilot and 20 MHz had the better colours. Other pilots flew it on their own N3s, with PAL
+cameras too, and reported no problems (2026-12-20).
 
 ## How it works
 
@@ -176,7 +198,7 @@ With `cp_offload` off, or when the CP does not answer, the hook passes `IQ8X4` o
 combine all four antennas on Linux NEON ([view/mrc4.c](view/mrc4.c)).
 The 8-bit rounding is about 16 times coarser than the 16-bit samples', so the gain goes up to +35 dB instead of +20 in this mode.
 
-**The headband's antennas.** The goggles have six antennas for the radio's four receivers. The crossed pair in the middle
+**The headband's antennas.** The Goggles 3 have six antennas for the radio's four receivers. The crossed pair in the middle
 has two of its own; the left and the right receiver each have a switch between a fold-out antenna and one in the headband.
 DJI's firmware picks among them for O4, on reference signals of the aircraft. For analog it names the fold-outs, so until
 now the headband's were never in use. Both switches are pins of the radio (0x5200c818, bits 0 and 1), and a switch goes over
@@ -282,7 +304,7 @@ ANALOG row stays after DJI's rows, with a copy of the first aircraft tile that i
 
 - **The mod only receives.** The hook has no command to transmit and refuses writes to the transmitter's registers.
   Whether DJI's firmware sends anything by itself while it searches for an aircraft was not measured.
-- **The 2.4 GHz link to DJI's remotes is off while analog is on** ([view/gfsk.c](view/gfsk.c)). It is a module of its
+- **The 2.4 GHz link to DJI's remotes is off while analog is on**, on the Goggles 3 only ([view/gfsk.c](view/gfsk.c)). It is a module of its
   own that hops over its channels without a remote too. Its DJI service is stopped and the module put to sleep the way
   DJI leaves it with the goggles off: its radio off, its clock on. The goggles have no clock of their own and take the
   time from this one at the next start. A module that does not answer is held in reset instead; its clock then stands
@@ -300,15 +322,16 @@ ANALOG row stays after DJI's rows, with a copy of the first aircraft tile that i
   are about to change are compared first. If one differs, it is left alone.
 - **The panel gets its timing back.** Analog changes its blanking only, for 59.94 or 50 Hz, with DJI's own calls, and goes back to
   the mode it found when the picture ends. A timing of one's own must not stay: DJI's player would bring the panel to a standstill after a
-  video. After a crash it stays until the picture begins and ends again, or a power cycle.
+  video. After a crash it stays until the picture begins and ends again, or a power cycle. The Goggles N3 get no timing of
+  ours, only DJI's 50 Hz mode for PAL; after a crash the service sets the 60 Hz mode again.
 - **The panel's clock gets its rate back.** While a picture is shown, the fraction of the PLL behind the panel's pixel clock
-  is written directly, by at most 100 millionths: the kernel has no call for it and never changes it after boot. The DSI
+  is written directly, by at most 250 millionths (on the Goggles N3 from 999 below DJI's rate, 21 in PAL): the kernel has no call for it and never changes it after boot. The DSI
   link's reference, the front camera's clock and the second display path come from the same PLL and move with it. It is
   written only where the device tree names the known PLL, marks its rate as one the kernel leaves alone, and its
   registers read as its own rate, or as what a run that was killed may have left of it. While it follows, it moves by
-  one millionth a refresh at most; it is put back in one step: by the picture when it ends, by the service after a
-  picture that died or was killed and on every way back to digital. After a killed service it stays, within those 100
-  millionths, until the next picture starts, or a power cycle; so it does where the service cannot reach it, which it says
+  10 millionths a refresh at most; it is put back in one step: by the picture when it ends, by the service after a
+  picture that died or was killed and on every way back to digital. After a killed service it stays, within that
+  range, until the next picture starts, or a power cycle; so it does where the service cannot reach it, which it says
   in its log.
 - No writes to `/system`, `/vendor` or any partition.
 
@@ -363,6 +386,8 @@ The order does not mean roles; everyone here made the mod better.
 - [FLORIANSV35](https://github.com/FLORIANSV35): button sounds on the quick bar, the smoothed antenna power behind the HUD's bars
 - [Zuim](https://github.com/zuim): the display code, from PC Display; working together with Aircraft list; the channel list from the Status menu
 - [stv0g](https://github.com/stv0g): key hints drawn as keycaps, safer file writing
+- [TamairNV](https://github.com/TamairNV) (Tamer Vassib): the first port to the Goggles N3, which the one here began from
+- [wrexik](https://github.com/wrexik) (Kryštof Šebek): N3 gain and scan slot work, tests for both goggles
 - [FelipeCris](https://github.com/FelipeCris): proposed automatic colour control, PAL line averaging and the strided input in OpenDJI PR 6; written anew here
 
 Thank you also to everyone who tested the mod, reported problems and shared ideas.

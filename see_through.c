@@ -31,6 +31,7 @@
 
 #include "see_through.h"
 #include "stock_ui.h"
+#include "tg_sym.h"
 
 #define VLV_TOGGLE "_ZN16VirtualLvManager32triggerVirtualToggleRequestByIMUEv"
 #define VST_TOGGLE "_ZN10VstManager29triggerNormalVstToggleRequestEv"
@@ -107,7 +108,7 @@ __attribute__((visibility("default")))
 long _ZN10VstManager16pushVstStateToEWE20LIVEVIEW_VST_STATE_t19VST_SWITCH_RESULT_E(void *self, int state, int result)
 {
     static long (*real)(void *, int, int);
-    if (!real) real = (long (*)(void *, int, int))dlsym(RTLD_NEXT, "_ZN10VstManager16pushVstStateToEWE20LIVEVIEW_VST_STATE_t19VST_SWITCH_RESULT_E");
+    if (!real) real = (long (*)(void *, int, int))tg_sym_next("_ZN10VstManager16pushVstStateToEWE20LIVEVIEW_VST_STATE_t19VST_SWITCH_RESULT_E", NULL);
     pushed_state(self, state, result, "vst", 1);
     return real ? real(self, state, result) : 0;
 }
@@ -117,7 +118,7 @@ __attribute__((visibility("default")))
 long _ZN10VstManager22pushVirtualLvStateToEWE20LIVEVIEW_VST_STATE_t19VST_SWITCH_RESULT_E(void *self, int state, int result)
 {
     static long (*real)(void *, int, int);
-    if (!real) real = (long (*)(void *, int, int))dlsym(RTLD_NEXT, "_ZN10VstManager22pushVirtualLvStateToEWE20LIVEVIEW_VST_STATE_t19VST_SWITCH_RESULT_E");
+    if (!real) real = (long (*)(void *, int, int))tg_sym_next("_ZN10VstManager22pushVirtualLvStateToEWE20LIVEVIEW_VST_STATE_t19VST_SWITCH_RESULT_E", NULL);
     pushed_state(self, state, result, "virtual lv", 0);
     return real ? real(self, state, result) : 0;
 }
@@ -127,7 +128,7 @@ __attribute__((visibility("default")))
 long _ZN10VstManager22pushNormalVstStateToEWE20LIVEVIEW_VST_STATE_t19VST_SWITCH_RESULT_E(void *self, int state, int result)
 {
     static long (*real)(void *, int, int);
-    if (!real) real = (long (*)(void *, int, int))dlsym(RTLD_NEXT, "_ZN10VstManager22pushNormalVstStateToEWE20LIVEVIEW_VST_STATE_t19VST_SWITCH_RESULT_E");
+    if (!real) real = (long (*)(void *, int, int))tg_sym_next("_ZN10VstManager22pushNormalVstStateToEWE20LIVEVIEW_VST_STATE_t19VST_SWITCH_RESULT_E", NULL);
     pushed_state(self, state, result, "normal vst", 0);
     return real ? real(self, state, result) : 0;
 }
@@ -137,7 +138,7 @@ __attribute__((visibility("default")))
 long _ZN10VstManager15pushVstTypeToEWE19LIVEVIEW_VST_TYPE_t(void *self, int type)
 {
     static long (*real)(void *, int);
-    if (!real) real = (long (*)(void *, int))dlsym(RTLD_NEXT, "_ZN10VstManager15pushVstTypeToEWE19LIVEVIEW_VST_TYPE_t");
+    if (!real) real = (long (*)(void *, int))tg_sym_next("_ZN10VstManager15pushVstTypeToEWE19LIVEVIEW_VST_TYPE_t", NULL);
     if (self) __atomic_store_n(&g_vst, self, __ATOMIC_RELAXED);
     __atomic_store_n(&g_type, type, __ATOMIC_RELAXED);
     return real ? real(self, type) : 0;
@@ -156,9 +157,14 @@ static int dropped(const char *what)
 
 static void (*g_toggle[2])(void *);    /* the real ones; host tests put theirs */
 
+__attribute__((visibility("default"))) void _ZN16VirtualLvManager32triggerVirtualToggleRequestByIMUEv(void *self);
+__attribute__((visibility("default"))) void _ZN10VstManager29triggerNormalVstToggleRequestEv(void *self);
+
 static void (*real_toggle(int vlv))(void *)
 {
-    if (!g_toggle[vlv]) g_toggle[vlv] = (void (*)(void *))dlsym(RTLD_NEXT, vlv ? VLV_TOGGLE : VST_TOGGLE);
+    if (!g_toggle[vlv])
+        g_toggle[vlv] = (void (*)(void *))tg_sym_next(
+            vlv ? VLV_TOGGLE : VST_TOGGLE, NULL);
     return g_toggle[vlv];
 }
 
@@ -190,7 +196,7 @@ static int turn_off(int state)
     const int type = __atomic_load_n(&g_type, __ATOMIC_RELAXED), vlv = type == TYPE_VIRTUAL_LV;
     void *self = __atomic_load_n(vlv ? &g_vlv : &g_vst, __ATOMIC_RELAXED);
     if (!self && vlv) {         /* turned on by other means than a tap */
-        void *(*instance)(void) = (void *(*)(void))dlsym(RTLD_DEFAULT, VLV_INSTANCE);
+        void *(*instance)(void) = (void *(*)(void))tg_sym(VLV_INSTANCE);
         if (instance) self = instance();
     }
     void (*toggle)(void *) = real_toggle(vlv);

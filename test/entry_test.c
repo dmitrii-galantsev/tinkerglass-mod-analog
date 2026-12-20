@@ -2,6 +2,9 @@
  * Host test for the analog entry logic (entry.c, no device): the decision
  * table over text buffers, exactly as the worker reads the files.
  */
+#ifndef _GNU_SOURCE
+#define _GNU_SOURCE
+#endif
 #include <stdio.h>
 #include <time.h>
 #include <fcntl.h>
@@ -475,7 +478,12 @@ int main(void)
     /* ---- what the message box says ---- */
     char msg[STOCK_UI_MESSAGE];
     test_no_signal("state=viewing\nvideo=0\nchannel=R6\nfreq_mhz=5843\n", msg, sizeof msg);
-    CHECK(!strcmp(msg, "No video signal on R6 (5843 MHz). Check the video transmitter or select another channel in More > tinkerglass > Mods > Analog FPV"), "no signal: says where");
+    CHECK(!strcmp(msg, "No video signal on R6 (5843 MHz). Check the video transmitter or select another channel in "
+#if TG_TUNE_LAYOUT == 2
+                 "tinkerglass > Mods > Analog FPV"), "no signal: says where");
+#else
+                 "More > tinkerglass > Mods > Analog FPV"), "no signal: says where");
+#endif
     test_no_signal("state=viewing\nvideo=1\nchannel=R6\nfreq_mhz=5843\n", msg, sizeof msg);
     CHECK(!msg[0], "a picture: says nothing");
     test_no_signal("state=paused\nvideo=0\n", msg, sizeof msg);
