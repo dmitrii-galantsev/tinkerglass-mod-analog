@@ -69,12 +69,15 @@ static const volatile int *g_stop;
 static int stopped(void) { return g_stop && *g_stop; }
 
 static int fail(const char *f, ...) {
+    char b[512];
     va_list a;
     va_start(a, f);
-    fprintf(stderr, "radio: ");
-    vfprintf(stderr, f, a);
-    fputc('\n', stderr);
+    int k = snprintf(b, sizeof b, "radio: ");
+    k += vsnprintf(b + k, sizeof b - (size_t)k, f, a);
     va_end(a);
+    if (k >= (int)sizeof b - 1) k = (int)sizeof b - 2;
+    b[k++] = '\n';
+    (void)!write(STDERR_FILENO, b, (size_t)k);       /* one write: a line another process prints cannot land inside it */
     return -1;
 }
 

@@ -52,12 +52,15 @@ static int64_t mono_ms(void) {
 }
 
 static void say(const char *f, ...) {
+    char b[512];
     va_list a;
     va_start(a, f);
-    fprintf(stderr, "service: ");
-    vfprintf(stderr, f, a);
-    fputc('\n', stderr);
+    int k = snprintf(b, sizeof b, "service: ");
+    k += vsnprintf(b + k, sizeof b - (size_t)k, f, a);
     va_end(a);
+    if (k >= (int)sizeof b - 1) k = (int)sizeof b - 2;
+    b[k++] = '\n';
+    (void)!write(STDERR_FILENO, b, (size_t)k);       /* one write: a line another process prints cannot land inside it */
 }
 
 static int put(const char *path, const char *text) {
@@ -125,8 +128,9 @@ static int take(want_t *w) {
 }
 
 /* ---- the child ---- */
-/* What we and our children print goes to one file, opened by the UI; DJI's display library adds a line a second. All
- * share the file's offset. */
+/* What we and our children print goes to one file, opened by the UI; DJI's display library adds a line a second. In the
+ * running service it reaches the file through logstamp.c, which keeps the file small itself; here stderr is the file
+ * where the tests give it one. */
 static void log_cap(int fd, off_t max) {
     struct stat s;
     if (fstat(fd, &s) == 0 && S_ISREG(s.st_mode) && s.st_size > max && ftruncate(fd, 0) == 0) lseek(fd, 0, SEEK_SET);

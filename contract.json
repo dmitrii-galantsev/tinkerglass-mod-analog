@@ -37,5 +37,11 @@
     "version": 32,
     "fixed": "dji,no-change-rate",
     "most_ppm": 250
+  },
+  "service_log": {
+    "$comment": "What the service and its children print, in the mod's run directory (run/analog), each line `[seconds.millis] ` of the monotonic clock and then the text (view/logstamp.c). file: ours, capped at the platform's log_bytes; dji_file: the lines DJI's libraries print into the same pipes (a DUSS<nn> :<module>: tag, about 60 a minute while a picture runs), kept apart so that they do not push ours out, emptied at dji_bytes. Only file is in mod.json's logs: the Logs screen has room for five sources.",
+    "file": "service.log",
+    "dji_file": "service-dji.log",
+    "dji_bytes": 65536
   }
 }

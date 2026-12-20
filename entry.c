@@ -43,6 +43,7 @@
 #include "record.h"
 #include "see_through.h"
 #include "stock_ui.h"
+#include "tg_analog_contract.h"
 
 #define ENTER_FRESH_MS 5000
 #define POLL_MS 250
@@ -325,7 +326,7 @@ static int service_runs(void)
 }
 
 /* As the menu starts an app: not our child, its own session, and without our
- * preloads. Its messages go to a file that starts anew with it. */
+ * preloads. Its messages go to a file that starts anew with it; O_APPEND so that no writer's own offset can overwrite. */
 static void service_start(void)
 {
     extern char **environ;
@@ -339,7 +340,7 @@ static void service_start(void)
     if (pid == 0) {
         if (fork() != 0) _exit(0);
         setsid();
-        int nul = open("/dev/null", O_RDWR), out = open(g_out, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+        int nul = open("/dev/null", O_RDWR), out = open(g_out, O_WRONLY | O_CREAT | O_TRUNC | O_APPEND, 0644);
         if (nul >= 0) dup2(nul, 0);
         if (out < 0) out = nul;
         if (out >= 0) { dup2(out, 1); dup2(out, 2); }
@@ -561,7 +562,7 @@ static void entry_run_paths(const tg_host *host, const char *fallback)
     char run[200];
     const int have_run = host->path(TG_PATH_KIND_RUN, NULL, run, sizeof run) > 0;
     if (have_run) snprintf(g_home, sizeof g_home, "%s/" TG_HOME_STATUS, run);
-    snprintf(g_out, sizeof g_out, "%s/service.log", have_run ? run : fallback);
+    snprintf(g_out, sizeof g_out, "%s/" TG_SERVICE_LOG_FILE, have_run ? run : fallback);
 }
 
 int analog_entry_start(const tg_host *host)
