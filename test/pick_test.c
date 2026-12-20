@@ -30,6 +30,7 @@ static void file(const char *name, const char *text) {
     if (f) { fputs(text, f); fclose(f); }
 }
 
+void logstamp_child(void) {}
 /* radio.c, pointerless */
 int radio_hooked(void) { return 1; }
 int radio_load(const char *hook, const volatile int *stop) { (void)hook; (void)stop; return 0; }

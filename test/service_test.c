@@ -20,6 +20,7 @@ static _Atomic int g_linked;    /* the hook answers, but the radio went its own 
 static _Atomic int g_hooked, g_loads, g_stocks, g_load_fails, g_load_ms = 5;
 static volatile int g_quit;
 static char g_dir[64];
+void logstamp_child(void) {}
 int radio_hooked(void) { return g_hooked; }
 int radio_load(const char *hook, const volatile int *stop) {
     (void)hook;

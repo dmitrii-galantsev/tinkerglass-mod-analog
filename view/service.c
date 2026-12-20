@@ -19,6 +19,7 @@
 #include "../gen/tg_analog_contract.h"
 #include "gfsk.h"
 #include "load.h"
+#include "logstamp.h"
 #include "radio.h"
 #include "scan.h"
 #include "settings.h"
@@ -202,6 +203,7 @@ static pid_t spawn(const char *self, const want_t *w) {
     if (p == 0) {
         prctl(PR_SET_PDEATHSIG, SIGTERM);       /* a killed service takes the picture with it */
         if (getppid() != us) _exit(127);        /* it was killed before that */
+        logstamp_child();
         execv(self, (char *const *)(w->what == W_VIEW ? view : w->what == W_AUDIENCE ? aud : scan));
         _exit(127);
     }

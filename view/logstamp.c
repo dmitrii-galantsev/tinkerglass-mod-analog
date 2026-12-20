@@ -18,8 +18,13 @@
 #include "tg_contract.h"
 #include "../gen/tg_analog_contract.h"
 
-/* A child that outlives the service only loses its messages (SIGPIPE is ignored). */
-static struct { int in; pthread_t th; volatile int run, up; } L;
+/* A child that outlives the service only loses its messages (SIGPIPE is ignored). kids: the write end children get
+ * (logstamp_child); the service's own stdout and stderr are the other pipe. */
+static struct { int kids; pthread_t th; volatile int run, up; } L = { .kids = -1 };
+/* One input per writer: a line one of them left unfinished routes only that writer's rest, so a DJI piece a child
+ * cut cannot take the service's next line into DJI's file. */
+typedef struct { int fd, to; size_t n; int64_t at, last; char line[2048]; } in_t;
+static in_t I[2];
 /* What one read produced is written with one write(2) per file. dji: DJI's own lines; fd < 0 where stderr was no
  * file with a path: they stay with ours. */
 static struct { int fd; off_t size, cap; char b[4096 + 40]; size_t n; } O[2];
@@ -63,38 +68,53 @@ static int put_line(const char *s, size_t n, int64_t ms, int to) {
     return i;
 }
 
+#define IDLE_MS 50
+
+/* After IDLE_MS without input from this writer: one that cut its line (stdio flushes whole blocks) must not swallow
+ * the next one's, and its next bytes may come from another process on the same pipe. */
+static void close_line(in_t *s) {
+    if (s->n) put_line(s->line, s->n, s->at, s->to);
+    s->n = 0;
+    s->to = -1;
+}
+
+/* -1 when every writer of this input is gone */
+static int take(in_t *s) {
+    char in[1024];
+    const ssize_t got = read(s->fd, in, sizeof in);
+    if (got < 0 && errno == EINTR) return 0;
+    if (got <= 0) return -1;
+    const int64_t now = mono_ms();
+    s->last = now;
+    for (ssize_t i = 0; i < got; i++) {
+        if (!s->n) s->at = now;
+        s->line[s->n++] = in[i];
+        if (in[i] != '\n' && s->n < sizeof s->line) continue;
+        /* the rest of a line longer than ours goes where its start went: only that has the tag */
+        const int went = put_line(s->line, s->n, s->at, s->to);
+        s->to = in[i] == '\n' ? -1 : went;
+        s->n = 0;
+    }
+    return 0;
+}
+
 static void *pump(void *arg) {
-    char in[1024], line[2048];
-    size_t n = 0;
-    int64_t at = 0;
-    int to = -1;            /* the rest of a line longer than ours goes where its start went: only that has the tag */
     (void)arg;
     for (;;) {
-        struct pollfd p = { .fd = L.in, .events = POLLIN };
-        const int r = poll(&p, 1, 50);
-        if (r == 0) {       /* a writer that cut its line (stdio flushes whole blocks) must not swallow the next one's */
-            if (n) { put_line(line, n, at, to); n = 0; }
-            to = -1;
-            flush_all();
-            if (!L.run) break;
-            continue;
-        }
-        if (r < 0) { if (errno != EINTR) break; continue; }
-        const ssize_t got = read(L.in, in, sizeof in);
-        if (got < 0 && errno == EINTR) continue;
-        if (got <= 0) break;
+        struct pollfd p[2] = { { .fd = I[0].fd, .events = POLLIN }, { .fd = I[1].fd, .events = POLLIN } };
+        if (p[0].fd < 0 && p[1].fd < 0) break;
+        const int r = poll(p, 2, IDLE_MS);
+        if (r < 0 && errno != EINTR) break;
+        for (int i = 0; i < 2 && r > 0; i++)
+            if (p[i].revents && take(&I[i]) < 0) I[i].fd = -1;
         const int64_t now = mono_ms();
-        for (ssize_t i = 0; i < got; i++) {
-            if (!n) at = now;
-            line[n++] = in[i];
-            if (in[i] != '\n' && n < sizeof line) continue;
-            const int went = put_line(line, n, at, to);
-            to = in[i] == '\n' ? -1 : went;
-            n = 0;
-        }
+        for (int i = 0; i < 2; i++)
+            if (now - I[i].last >= IDLE_MS) close_line(&I[i]);
         flush_all();
+        if (r == 0 && !L.run) break;
     }
-    if (n) put_line(line, n, at, to);
+    close_line(&I[0]);
+    close_line(&I[1]);
     flush_all();
     return NULL;
 }
@@ -104,14 +124,18 @@ void logstamp_lines(void) {
 }
 
 int logstamp_start(void) {
-    int p[2];
+    int p[2], q[2];
     char path[300], dji[320];
     const int out = fcntl(STDERR_FILENO, F_DUPFD_CLOEXEC, 10);
     if (out < 0) return -1;
     if (pipe2(p, O_CLOEXEC) < 0) { close(out); return -1; }
+    if (pipe2(q, O_CLOEXEC) < 0) { close(p[0]); close(p[1]); close(out); return -1; }
     struct stat st;
     const int file = fstat(out, &st) == 0 && S_ISREG(st.st_mode);
-    L.in = p[0];
+    const int64_t now = mono_ms();
+    I[0] = (in_t){ .fd = p[0], .to = -1, .last = now };       /* the service's own */
+    I[1] = (in_t){ .fd = q[0], .to = -1, .last = now };       /* its children's */
+    L.kids = q[1];
     O[0].fd = out;
     O[0].cap = TG_LIMIT_LOG_BYTES;
     O[0].size = file ? st.st_size : 0;
@@ -123,7 +147,12 @@ int logstamp_start(void) {
     if (slash && file && (size_t)snprintf(dji, sizeof dji, "%.*s/" TG_SERVICE_LOG_DJI_FILE, (int)(slash - path), path) < sizeof dji)
         O[1].fd = open(dji, O_WRONLY | O_CREAT | O_TRUNC | O_APPEND | O_CLOEXEC, 0644);
     L.run = 1;
-    if (pthread_create(&L.th, NULL, pump, NULL) != 0) { close(p[0]); close(p[1]); close(out); if (O[1].fd >= 0) close(O[1].fd); return -1; }
+    if (pthread_create(&L.th, NULL, pump, NULL) != 0) {
+        close(p[0]); close(p[1]); close(q[0]); close(q[1]); close(out);
+        if (O[1].fd >= 0) close(O[1].fd);
+        L.kids = -1;
+        return -1;
+    }
     L.up = 1;
     fflush(stdout);
     dup2(p[1], STDOUT_FILENO);
@@ -133,14 +162,28 @@ int logstamp_start(void) {
     return 0;
 }
 
+void logstamp_child(void) {
+    if (L.kids < 0) return;
+    dup2(L.kids, STDOUT_FILENO);
+    dup2(L.kids, STDERR_FILENO);
+}
+
+static int pending(void) {
+    int a = 0, b = 0;
+    if (I[0].fd >= 0 && ioctl(I[0].fd, FIONREAD, &a) < 0) a = 0;
+    if (I[1].fd >= 0 && ioctl(I[1].fd, FIONREAD, &b) < 0) b = 0;
+    return a + b;
+}
+
 void logstamp_stop(void) {
-    int left = 0;
     if (!L.up) return;
     fflush(stdout);
-    for (int i = 0; i < 40 && ioctl(L.in, FIONREAD, &left) == 0 && left > 0; i++) usleep(5000);
+    for (int i = 0; i < 40 && pending() > 0; i++) usleep(5000);
     L.run = 0;
     pthread_join(L.th, NULL);
     L.up = 0;
     if (O[1].fd >= 0) close(O[1].fd);
     O[1].fd = -1;
+    if (L.kids >= 0) close(L.kids);
+    L.kids = -1;
 }
