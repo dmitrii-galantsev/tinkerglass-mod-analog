@@ -10,7 +10,7 @@ VTX ))) the goggles' O4 radio ─ receive hook ─USB─► analog_view ─ FM, 
 Status: **experimental picture controls**, the clean picture for Screen Cast (30 or 60 fps), recording by Back
 twice or at sync lock, and the Audience (with a scan of every channel that puts the live ones on tiles, and a speed pass: a sweep that
 backs off, a dwell cut to what the radio allows, no radio reload on opening, a 3-tile layout), on upstream Analog
-0.7.0 (the radio's small pieces and its naps between them), as 0.7.0+tg.16. Upstream 0.7.0's streaming ran on the goggles on 2026-12-19 on noise only (10 and 20 MHz, 4 to 7 minutes each, 0 radio restarts; no PAL, no transmitter). On 2026-12-19 a recording was made in Analog on a flight with the cable unplugged (3 min 34 s, 1080p at 59.94 fps); whether auto-record, Back pushed twice or the Record button started it was not logged. The Audience tiles with a
+0.7.0 (the radio's small pieces and its naps between them), as 0.7.0+tg.20. Upstream 0.7.0's streaming ran on the goggles on 2026-12-19 on noise only (10 and 20 MHz, 4 to 7 minutes each, 0 radio restarts; no PAL, no transmitter). On 2026-12-19 a recording was made in Analog on a flight with the cable unplugged (3 min 34 s, 1080p at 59.94 fps); whether auto-record, Back pushed twice or the Record button started it was not logged. The Audience tiles with a
 real picture were seen by the owner on 2026-12-19; every Audience speed number (visits a second, time to find a
 pilot, open and pick times) is from host simulation, not measured on the goggles. Keep the controls neutral outside bench tests. Goggles 3 with firmware 01.00.1600 (build 38460) only. On anything else the mod changes
 nothing. For upstream validation without these controls, see
