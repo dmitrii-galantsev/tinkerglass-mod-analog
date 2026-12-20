@@ -1,20 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 #include "settings.h"
 #include <stdio.h>
-#include <stdlib.h>
 #include <string.h>
 
 static int on(const char *v, int dflt) {
     return v[0] == '1' ? 1 : v[0] == '0' ? 0 : dflt;
-}
-
-static int setting_int(const char *v, int dflt, int lo, int hi) {
-    char *end;
-    long n = strtol(v, &end, 10);
-    if (end == v || *end) return dflt;
-    if (n < lo) return lo;
-    if (n > hi) return hi;
-    return (int)n;
 }
 
 /* click_filter's 0 and 1 from before it got a third choice: the default, as Settings shows them (tgc_cfg_get) */
@@ -29,7 +19,6 @@ static int choice(const char *v, const char *const *labels, int dflt) {
     for (int i = 0; labels[i]; i++) if (!strcmp(v, labels[i])) return i;
     return dflt;
 }
-static const char *const OFF_ON[] = { "Off", "On", NULL };
 static const char *const PICTURE_CALM[] = { "Off", "Colour", "Colour + edges", NULL };   /* picture.h's PICTURE_CALM_* */
 static const char *const FILM[] = { "Off", "Soft", "Strong", NULL };                     /* fm_cvbs_demod.h's CVBS_FILM_* */
 static const char *const HUD_SIDE[] = { "Off", "Left", "Right", "Center", NULL };
@@ -40,11 +29,6 @@ void settings_read(const char *path, analog_settings_t *s) {
     s->wide = 1;
     s->combine = 2;
     s->shape = PIC_SHAPE_43;
-    s->tuning = 0;
-    s->saturation = 100;
-    s->contrast = 100;
-    s->brightness = 0;
-    s->gamma = 100;
     s->film = FILM_OFF;
     s->click_filter = 2;
     s->temporal = 1;
@@ -70,11 +54,6 @@ void settings_read(const char *path, analog_settings_t *s) {
         if (!strcmp(line, "antennas"))
             s->combine = !strncmp(v, "All", 3) ? 2 : !strncmp(v, "Two", 3) ? 1 : !strncmp(v, "Best", 4) ? 0 : s->combine;
         if (!strcmp(line, "picture_shape")) s->shape = !strcmp(v, "16:9") ? PIC_SHAPE_169 : !strcmp(v, "Native 2x") ? PIC_SHAPE_2X : !strcmp(v, "4:3") ? PIC_SHAPE_43 : s->shape;
-        if (!strcmp(line, "picture_tuning")) s->tuning = choice(v, OFF_ON, 0);
-        if (!strcmp(line, "saturation")) s->saturation = setting_int(v, 100, 0, 200);
-        if (!strcmp(line, "contrast")) s->contrast = setting_int(v, 100, 0, 200);
-        if (!strcmp(line, "brightness")) s->brightness = setting_int(v, 0, -100, 100);
-        if (!strcmp(line, "gamma")) s->gamma = setting_int(v, 100, 50, 200);
         if (!strcmp(line, "film")) s->film = choice(v, FILM, 0);
         if (!strcmp(line, "click_filter")) s->click_filter = click_choice(v, 2);
         if (!strcmp(line, "channel_filter")) s->channel_filter = on(v, 1);
@@ -90,19 +69,12 @@ void settings_read(const char *path, analog_settings_t *s) {
         if (!strcmp(line, "hud_size")) s->hud_size = choice(v, HUD_SIZE, 1);
     }
     fclose(f);
-    if (!s->tuning) {
-        s->saturation = 100;
-        s->contrast = 100;
-        s->brightness = 0;
-        s->gamma = 100;
-        s->film = FILM_OFF;
-        s->picture_calm = 0;
-    }
 }
 
 void settings_apply(const analog_settings_t *s, int *despike, int *steady, int *calm, int *lowpass, int *flywheel, int *hold,
-                    int *picture, int *chroma_lp) {
+                    int *picture, int *chroma_lp, int *film) {
     *despike = s->click_filter;
+    *film = s->film;
     *steady = s->steady_black;
     *flywheel = s->flywheel;
     __atomic_store_n(hold, s->hold_lost, __ATOMIC_RELAXED);

@@ -3,15 +3,13 @@
 /*
  * fm_cvbs_demod.c — Real-time Analog FPV (NTSC / PAL) FM-CVBS demodulator
  *
- * Self-contained C for GCC / Clang: tables are built at init, so it compiles on a
- * host and into the goggles' aarch64 binaries.
+ * Self-contained C for GCC / Clang: no libc, no libm, tables built at init, so it
+ * compiles on a host and into freestanding -nostdlib aarch64 binaries.
  *
  * The data path is 16-bit fixed point. The discriminator output is Q13 radians per
- * sample (int16), and everything after it stays in int16 until the pixel pack:
+ * sample (int16), and everything after it stays in int16 until the ARGB pixel:
  * on the in-order Cortex-A53/A55 a 128-bit NEON operation costs two cycles whatever
- * the lane width, so eight int16 lanes do twice the work of four float lanes. A live
- * picture grade (fm_cvbs_grade_set) widens luma to int32; its legacy tone curve uses float,
- * while the film look stays in fixed point.
+ * the lane width, so eight int16 lanes do twice the work of four float lanes.
  *
  * Every kernel exists twice: a plain C reference (any host; this is what the x86
  * test suite runs) and a NEON version for AArch64 with the same arithmetic
@@ -36,7 +34,6 @@
  */
 
 #include "fm_cvbs_demod.h"
-#include <math.h>
 #include <string.h>
 
 #if defined(__aarch64__) && !defined(CVBS_NO_NEON)
@@ -774,6 +771,7 @@ typedef struct {
     int             sy;             /* luma gain = my * 2^sy, to Q6 pixel units */
     int16_t         my;
     int             simd;
+    const cvbs_film_t *film;        /* the film look, or 0 for the stock pack (YUV output only) */
 } px_cfg_t;
 
 #ifdef CVBS_OUT_YUV
@@ -808,431 +806,332 @@ static inline void yuv16(uint8x16_t b, uint8x16_t g, uint8x16_t r, uint8_t *y, u
 #define PX_OUT_T uint32_t *
 #endif
 
-/* ---- Live grade before the pixel pack ----
- * NEON cannot gather a full tone map. Fit gamma once per settings change, then evaluate it
- * on Q6 luma before clipping. One sequence count keeps the entire line on the same grade. */
-#define GRADE_ONE  (255 * 64)
-#define GRADE_UNIT 8192                         /* chroma gain of saturation 100 %, Q13 */
-#define FILM_BINS 64                            /* table bins: one 4-register TBL per plane */
-#define FILM_BIN_SHIFT 8                        /* a bin is 256 Q6 luma units (64 * 256 > GRADE_ONE) */
-#define FILM_TAB_WORDS (4 * FILM_BINS / 8)      /* 4 planes of 64 bytes as aligned atomic uint64_t */
-enum { TONE_NONE, TONE_LINEAR, TONE_GAMMA };
-typedef union {
-    struct {
-        uint8_t base_lo[FILM_BINS], base_hi[FILM_BINS];   /* Q6 luma at bin starts, planar for byte TBL */
-        uint8_t slope[FILM_BINS];               /* half the Q6 rise over one bin, rounded down */
-        uint8_t taper[FILM_BINS];               /* Q8 shadow taper */
-    };
-    uint64_t words[FILM_TAB_WORDS];
-} grade_film_tables_t;
-_Static_assert(sizeof(grade_film_tables_t) == 4 * FILM_BINS, "film table words cover the byte tables");
+#ifdef CVBS_OUT_YUV
+/* ---- Film look ----
+ * Luma goes through an S curve: a cubic in display gamma pivoting near 18 % grey, between a lifted black and a
+ * lowered white. Colour is scaled by the curve's chord between the pixel's lowest and highest channel, so it fades
+ * where the curve flattens and the hue stays; a taper takes a little more out of the deep shadows. It works on the
+ * decoder's levels before the 8-bit pack: luma in Q6, saturated once and held between black and white, and the colour
+ * offsets unclipped, so a channel past white or black keeps its own level where the stock pack clips it. Q6 luma: 0
+ * black, FILM_ONE white. */
+#define FILM_ONE       (255 * 64)
+#define FILM_BIN_SHIFT 8                /* 64 bins of 256 cover FILM_ONE */
+#define FILM_SPREAD    (FILM_ONE * 4 / 5)   /* channels spread less: the lower bound is black */
+#define FILM_KY        9761289          /* Q31 of 1 / 220, the converter's luma weights' sum */
 
-typedef struct {
-    int32_t chroma;     /* Q13 */
-    int32_t kl, kc;     /* Q31 scales of grade_colour(): chroma / 220 and chroma / 1024 */
-    int32_t tone;       /* TONE_* */
-    int32_t film;       /* CVBS_FILM_* */
-    int32_t f_fixed;    /* nonzero: film On, the fixed-point film kernel draws the line; 0 = legacy path */
-    int32_t f_fbq6, f_fwbq6;    /* fixed-point Q6 endpoints */
-    int32_t f_taper_mul;        /* taper table index: raw * mul >> FILM_BIN_SHIFT */
-    int32_t f_fx_a1, f_fx_c2, f_fx_c3; /* fixed cubic chord constants, Q12/Q13/Q14 */
-    float   k, c0;      /* v = k * g + c0, Q6 */
-    float   p;          /* gamma exponent, 100 / gamma */
-    float   oct[16];    /* GRADE_ONE^(1-p) * 2^(e p), e the octave of x: x = 2^e m, 1 <= m < 2 */
-    float   a[5];       /* m^p ~ a0 + a1 t + ... + a4 t^4, t = m - 1 (Chebyshev interpolation, 1.3e-5) */
-    grade_film_tables_t film_tab;               /* the line's own snapshot, copied under the seqlock */
-} grade_t;
-static struct { unsigned seq; grade_t g; } g_grade = { .g = { .chroma = GRADE_UNIT } };
-
-typedef struct {
-    float c, glow, b, w;        /* f(x) = b + (w - b)(c1 x + c2 x^2 + c3 x^3), c1..c3 from c and glow */
-    float as, ys;               /* shadow taper 1 - as*(1-smoothstep(x/ys)) */
-} grade_film_cfg_t;
-/* Film Soft and Strong: a cubic S curve pivoting near 18 % grey, with a shadow chroma taper. */
-static const grade_film_cfg_t GRADE_FILM[] = {
-    { 0.65f, 0.15f, 0.005f, 0.978f, 0.10f, 0.20f },   /* Soft */
-    { 1.00f, 0.35f, 0.010f, 0.958f, 0.15f, 0.25f },   /* Strong */
+/* f(x) = b + (w - b)(c1 x + c2 x^2 + c3 x^3), c1..c3 from the strength c and the highlight lift glow; the shadow
+ * taper is 1 - as (1 - smoothstep(x / ys)) */
+typedef struct { float c, glow, b, w, as, ys; } film_shape_t;
+static const film_shape_t FILM_SHAPE[2] = {
+    { 0.65f, 0.15f, 0.005f, 0.978f, 0.10f, 0.20f },     /* Soft */
+    { 1.00f, 0.35f, 0.010f, 0.958f, 0.15f, 0.25f },     /* Strong */
 };
 
-static int grade_clamp(int v, int lo, int hi)
+static inline int32_t film_clamp(int32_t v, int32_t lo, int32_t hi)
 {
     if (v < lo) return lo;
     if (v > hi) return hi;
     return v;
 }
 
-/* x^p for the gamma as GRADE_ONE^(1-p) 2^(e p) m^p: a table over the octave e, which the vector code
- * reads with one TBL, and a quartic in the mantissa, interpolated at Chebyshev nodes (on the settings
- * thread, so the decoder needs no log or exp). */
-static void grade_gamma_fit(grade_t *g, double p)
+/* To nearest, ties to even, as lrint() does: a few of the curve's values are ties */
+static int32_t film_round(double v)
 {
-    for (int e = 0; e < 16; e++) g->oct[e] = (float)(pow(GRADE_ONE, 1.0 - p) * pow(2.0, e * p));
-    double v[5][6];
-    for (int i = 0; i < 5; i++) {
-        const double t = 0.5 + 0.5 * cos((2 * i + 1) * M_PI / 10);
-        for (int j = 0; j < 5; j++) v[i][j] = pow(t, j);
-        v[i][5] = pow(1.0 + t, p);
-    }
-    for (int col = 0; col < 5; col++) {          /* Gauss-Jordan with partial pivoting */
-        int piv = col;
-        for (int r = col + 1; r < 5; r++) if (fabs(v[r][col]) > fabs(v[piv][col])) piv = r;
-        for (int j = 0; j < 6; j++) { const double t = v[col][j]; v[col][j] = v[piv][j]; v[piv][j] = t; }
-        for (int r = 0; r < 5; r++) {
-            if (r == col) continue;
-            const double f = v[r][col] / v[col][col];
-            for (int j = col; j < 6; j++) v[r][j] -= f * v[col][j];
-        }
-    }
-    for (int i = 0; i < 5; i++) g->a[i] = (float)(v[i][5] / v[i][i]);
+    const int32_t r = rnd_d(v);
+    if (!(r & 1)) return r;
+    if ((double)r - v == 0.5) return r - 1;
+    if (v - (double)r == 0.5) return r + 1;
+    return r;
 }
 
-/* The film curve in float, settings thread only; explicit FMAs keep the tables independent of FP contraction. */
-static inline float grade_film_x_h2(float x, float c1, float c2, float c3, float b, float w)
+/* Explicit FMAs: the tables do not depend on whether the compiler contracts */
+static float film_curve(float x, const float k[3], const film_shape_t *s)
 {
     if (x < 0.0f) x = 0.0f;
     if (x > 1.0f) x = 1.0f;
-    float q = c3;
-    q = __builtin_fmaf(q, x, c2);
-    q = __builtin_fmaf(q, x, c1);
-    q = __builtin_fmaf(q, x, 0.0f);
-    return __builtin_fmaf(w - b, q, b);
+    const float q = __builtin_fmaf(__builtin_fmaf(k[2], x, k[1]), x, k[0]) * x;
+    return __builtin_fmaf(s->w - s->b, q, s->b);
 }
 
-/* Fit the fixed-point film constants for one strength on the settings thread. */
-static void grade_film_fit(grade_t *g, int film, float co[5])
+/* The slope of the last bin, which ends at white 192 units in, is scaled to a whole bin. The slope is half the rise,
+ * rounded down, so a bin never passes the next one's start. */
+static void film_fit(cvbs_film_t *f, const film_shape_t *s)
 {
-    co[0] = co[1] = co[2] = co[3] = co[4] = 0.0f;
-    if (!film) {
-        g->f_fixed = 0;
-        return;
+    const double m = 0.4586564468643811;       /* 0.18^(1 / 2.2): 18 % grey in display gamma */
+    const double c1 = 1.0 - 1.4 * s->c * m, c2 = 1.4 * s->c * (1.0 + m) + 0.1 * s->glow, c3 = -1.4 * s->c;
+    const float k[3] = { (float)c1, (float)c2, (float)c3 };
+    const double unit = FILM_ONE / 16384.0, span = (double)s->w - s->b;
+    f->black = (int16_t)film_clamp(film_round(s->b * (double)FILM_ONE), 0, FILM_ONE);
+    f->white = (int16_t)film_clamp(film_round(film_curve(1.0f, k, s) * (double)FILM_ONE), 0, FILM_ONE);
+    f->a1 = (int16_t)film_round(span * c1 * 4096.0);
+    f->c2 = (int16_t)film_clamp(film_round(span * c2 / unit * 8192.0), -32768, 32767);
+    f->c3 = (int16_t)film_clamp(film_round(span * c3 / (unit * unit) * 16384.0), -32768, 32767);
+    f->taper_mul = (int16_t)film_round(1.0f / s->ys);
+    int end[CVBS_FILM_BINS + 1];
+    for (int i = 0; i <= CVBS_FILM_BINS; i++) {
+        const float x = (float)((double)(i << FILM_BIN_SHIFT) / FILM_ONE);
+        end[i] = film_clamp(film_round(film_curve(x, k, s) * (float)FILM_ONE), 0, FILM_ONE);
     }
-    const grade_film_cfg_t *fp = &GRADE_FILM[film - 1];
-    const double m = pow(0.18, 1.0 / 2.2), cc = fp->c;
-    const double c1 = 1.0 - 1.4 * cc * m;
-    const double c2 = 1.4 * cc * (1.0 + m) + 0.1 * fp->glow;
-    const double c3 = -1.4 * cc;
-    const float c1f = (float)c1, c2f = (float)c2, c3f = (float)c3;
-    const float bf = fp->b, wf = fp->w;
-    const float f_wb = grade_film_x_h2(1.0f, c1f, c2f, c3f, bf, wf);
-    g->f_fixed = 2;
-    const int qb = (int)lrint(fp->b * (double)GRADE_ONE);
-    const int qw = (int)lrint((double)f_wb * (double)GRADE_ONE);
-    g->f_fbq6 = grade_clamp(qb, 0, GRADE_ONE);
-    g->f_fwbq6 = grade_clamp(qw, 0, GRADE_ONE);
-    const double ccq = (double)GRADE_ONE / 16384.0, dlt = (double)fp->w - (double)fp->b;
-    g->f_fx_a1 = (int32_t)lrint(dlt * c1 * 4096.0);
-    const int c2q = (int32_t)lrint(dlt * c2 / ccq * 8192.0);
-    const int c3q = (int32_t)lrint(dlt * c3 / (ccq * ccq) * 16384.0);
-    g->f_fx_c2 = grade_clamp(c2q, -32768, 32767);
-    g->f_fx_c3 = grade_clamp(c3q, -32768, 32767);
-    g->f_taper_mul = (int32_t)lrintf(1.0f / fp->ys);
-    co[0] = c1f; co[1] = c2f; co[2] = c3f; co[3] = bf; co[4] = wf;
-}
-
-/* Build the four 64-byte tables in the settings thread's local grade snapshot. Endpoints are the curve at
- * the bin starts; the slope is half the rise to the next endpoint, rounded down, so a bin never overshoots
- * the next endpoint and adjacent bins stay monotone. The presets' largest rise per bin is 336 Q6. The last
- * bin ends at x = 1 (192 units), so its rise is scaled up to a full bin. */
-static void grade_lut_fit(grade_t *g, grade_film_tables_t *t, const float co[5], float as)
-{
-    if (!g->f_fixed) return;
-    const float c1 = co[0], c2 = co[1], c3 = co[2], b = co[3], w = co[4];
-    int endpoint[FILM_BINS + 1];
-    for (int i = 0; i <= FILM_BINS; i++) {
-        double x = (double)(i << FILM_BIN_SHIFT) / (double)GRADE_ONE;
-        if (x > 1.0) x = 1.0;
-        const float fx = grade_film_x_h2((float)x, c1, c2, c3, b, w);
-        endpoint[i] = grade_clamp((int)lrintf(fx * (float)GRADE_ONE), 0, GRADE_ONE);
-    }
-    for (int i = 0; i < FILM_BINS; i++) {
-        t->base_lo[i] = (uint8_t)endpoint[i];
-        t->base_hi[i] = (uint8_t)(endpoint[i] >> 8);
-        int rise = endpoint[i + 1] - endpoint[i];
-        if (i == FILM_BINS - 1) rise = rise * (1 << FILM_BIN_SHIFT) / (GRADE_ONE - (i << FILM_BIN_SHIFT));
-        t->slope[i] = (uint8_t)grade_clamp(rise / 2, 0, 255);
-    }
-    for (int i = 0; i < FILM_BINS; i++) {
-        float tt = ((float)(4 * i) + 1.5f) / 255.0f;     /* centre of the 4 entries of the 256-entry shape */
-        if (tt > 1.0f) tt = 1.0f;
-        const float sm = tt * tt * (3.0f - 2.0f * tt);
-        const float tap = 1.0f - as * (1.0f - sm);
-        const int q8 = (int)lrintf(tap * 255.0f);
-        t->taper[i] = (uint8_t)grade_clamp(q8, 0, 255);
+    for (int i = 0; i < CVBS_FILM_BINS; i++) {
+        f->base_lo[i] = (uint8_t)end[i];
+        f->base_hi[i] = (uint8_t)(end[i] >> 8);
+        int rise = end[i + 1] - end[i];
+        if (i == CVBS_FILM_BINS - 1) rise = rise * (1 << FILM_BIN_SHIFT) / (FILM_ONE - (i << FILM_BIN_SHIFT));
+        f->slope[i] = (uint8_t)film_clamp(rise / 2, 0, 255);
+        float t = ((float)(4 * i) + 1.5f) / 255.0f;
+        if (t > 1.0f) t = 1.0f;
+        const float smooth = t * t * __builtin_fmaf(-2.0f, t, 3.0f);
+        f->taper[i] = (uint8_t)film_clamp(film_round(__builtin_fmaf(-s->as, 1.0f - smooth, 1.0f) * 255.0f), 0, 255);
     }
 }
 
-static int32_t grade_tone_kind(int contrast, int brightness, int gamma, int film)
-{
-    if (film != 0) return TONE_LINEAR;          /* film replaces legacy gamma/contrast/brightness */
-    if (gamma != 100) return TONE_GAMMA;
-    if (contrast != 100 || brightness != 0) return TONE_LINEAR;
-    return TONE_NONE;
-}
-
-void fm_cvbs_grade_set(int saturation, int contrast, int brightness, int gamma, int film)
-{
-    static int last[5] = { 100, 100, 0, 100, 0 };
-    saturation = grade_clamp(saturation, 0, 200);
-    contrast   = grade_clamp(contrast, 0, 200);
-    brightness = grade_clamp(brightness, -100, 100);
-    gamma      = grade_clamp(gamma, 50, 200);
-    film       = grade_clamp(film, CVBS_FILM_OFF, CVBS_FILM_STRONG);
-    if (last[0] == saturation && last[1] == contrast && last[2] == brightness && last[3] == gamma && last[4] == film) return;
-    last[0] = saturation; last[1] = contrast; last[2] = brightness; last[3] = gamma; last[4] = film;
-
-    const double k = contrast / 100.0, p = 100.0 / gamma;
-    float co[5];
-    grade_t g = {
-        .chroma = (saturation * GRADE_UNIT + 50) / 100,
-        .kl     = (int32_t)lround((saturation * GRADE_UNIT + 50) / 100 * (262144.0 / 220.0)),
-        .kc     = (saturation * GRADE_UNIT + 50) / 100 * 256,
-        .tone   = grade_tone_kind(contrast, brightness, gamma, film),
-        .film   = film,
-        .k      = (float)k,
-        .c0     = (float)(GRADE_ONE * (0.5 - 0.5 * k + brightness * (0.25 / 100.0))),
-        .p      = (float)p,
-    };
-    grade_gamma_fit(&g, p);
-    grade_film_fit(&g, film, co);
-    if (film) grade_lut_fit(&g, &g.film_tab, co, GRADE_FILM[film - 1].as);
-    __atomic_store_n(&g_grade.seq, g_grade.seq + 1, __ATOMIC_RELAXED);
-    __atomic_thread_fence(__ATOMIC_RELEASE);    /* the odd count before any change below */
-    __atomic_store(&g_grade.g.chroma, &g.chroma, __ATOMIC_RELAXED);
-    __atomic_store(&g_grade.g.kl, &g.kl, __ATOMIC_RELAXED);
-    __atomic_store(&g_grade.g.kc, &g.kc, __ATOMIC_RELAXED);
-    __atomic_store(&g_grade.g.tone, &g.tone, __ATOMIC_RELAXED);
-    __atomic_store(&g_grade.g.film, &g.film, __ATOMIC_RELAXED);
-    __atomic_store(&g_grade.g.f_fixed, &g.f_fixed, __ATOMIC_RELAXED);
-    __atomic_store(&g_grade.g.f_fbq6, &g.f_fbq6, __ATOMIC_RELAXED);
-    __atomic_store(&g_grade.g.f_fwbq6, &g.f_fwbq6, __ATOMIC_RELAXED);
-    __atomic_store(&g_grade.g.f_taper_mul, &g.f_taper_mul, __ATOMIC_RELAXED);
-    __atomic_store(&g_grade.g.f_fx_a1, &g.f_fx_a1, __ATOMIC_RELAXED);
-    __atomic_store(&g_grade.g.f_fx_c2, &g.f_fx_c2, __ATOMIC_RELAXED);
-    __atomic_store(&g_grade.g.f_fx_c3, &g.f_fx_c3, __ATOMIC_RELAXED);
-    if (g.f_fixed) {
-        for (int i = 0; i < FILM_TAB_WORDS; i++)
-            __atomic_store(&g_grade.g.film_tab.words[i], &g.film_tab.words[i], __ATOMIC_RELAXED);
-    }
-    __atomic_store(&g_grade.g.k, &g.k, __ATOMIC_RELAXED);
-    __atomic_store(&g_grade.g.c0, &g.c0, __ATOMIC_RELAXED);
-    __atomic_store(&g_grade.g.p, &g.p, __ATOMIC_RELAXED);
-    for (int i = 0; i < 16; i++) __atomic_store(&g_grade.g.oct[i], &g.oct[i], __ATOMIC_RELAXED);
-    for (int i = 0; i < 5; i++) __atomic_store(&g_grade.g.a[i], &g.a[i], __ATOMIC_RELAXED);
-    __atomic_store_n(&g_grade.seq, g_grade.seq + 1, __ATOMIC_RELEASE);
-}
-
-static void grade_read(grade_t *g)
-{
-    for (;;) {
-        const unsigned seq = __atomic_load_n(&g_grade.seq, __ATOMIC_ACQUIRE);
-        if (seq & 1) continue;
-        __atomic_load(&g_grade.g.chroma, &g->chroma, __ATOMIC_RELAXED);
-        __atomic_load(&g_grade.g.kl, &g->kl, __ATOMIC_RELAXED);
-        __atomic_load(&g_grade.g.kc, &g->kc, __ATOMIC_RELAXED);
-        __atomic_load(&g_grade.g.tone, &g->tone, __ATOMIC_RELAXED);
-        __atomic_load(&g_grade.g.film, &g->film, __ATOMIC_RELAXED);
-        __atomic_load(&g_grade.g.f_fixed, &g->f_fixed, __ATOMIC_RELAXED);
-        __atomic_load(&g_grade.g.f_fbq6, &g->f_fbq6, __ATOMIC_RELAXED);
-        __atomic_load(&g_grade.g.f_fwbq6, &g->f_fwbq6, __ATOMIC_RELAXED);
-        __atomic_load(&g_grade.g.f_taper_mul, &g->f_taper_mul, __ATOMIC_RELAXED);
-        __atomic_load(&g_grade.g.f_fx_a1, &g->f_fx_a1, __ATOMIC_RELAXED);
-        __atomic_load(&g_grade.g.f_fx_c2, &g->f_fx_c2, __ATOMIC_RELAXED);
-        __atomic_load(&g_grade.g.f_fx_c3, &g->f_fx_c3, __ATOMIC_RELAXED);
-        if (g->f_fixed) {
-            for (int i = 0; i < FILM_TAB_WORDS; i++)
-                __atomic_load(&g_grade.g.film_tab.words[i], &g->film_tab.words[i], __ATOMIC_RELAXED);
-        }
-        __atomic_load(&g_grade.g.k, &g->k, __ATOMIC_RELAXED);
-        __atomic_load(&g_grade.g.c0, &g->c0, __ATOMIC_RELAXED);
-        __atomic_load(&g_grade.g.p, &g->p, __ATOMIC_RELAXED);
-        for (int i = 0; i < 16; i++) __atomic_load(&g_grade.g.oct[i], &g->oct[i], __ATOMIC_RELAXED);
-        for (int i = 0; i < 5; i++) __atomic_load(&g_grade.g.a[i], &g->a[i], __ATOMIC_RELAXED);
-        __atomic_thread_fence(__ATOMIC_ACQUIRE);    /* the loads complete before the count's second read */
-        if (__atomic_load_n(&g_grade.seq, __ATOMIC_RELAXED) == seq) return;
-    }
-}
-
-/* x^p between black and white, the curve's end slopes outside them; the vector code's operations in
- * its order, fused where it fuses, so both give the same bits */
-static inline float grade_gamma(float x, const grade_t *g)
-{
-    if (x <= 0.0f) return x;
-    if (x >= (float)GRADE_ONE) return __builtin_fmaf(x - (float)GRADE_ONE, g->p, (float)GRADE_ONE);
-    uint32_t b;
-    memcpy(&b, &x, sizeof b);
-    const int e = (int)(b >> 23) - 127;
-    b = (b & 0x7fffffu) | 0x3f800000u;
-    float m;
-    memcpy(&m, &b, sizeof m);
-    const float t = m - 1.0f;
-    float q = g->a[4];
-    q = __builtin_fmaf(q, t, g->a[3]);
-    q = __builtin_fmaf(q, t, g->a[2]);
-    q = __builtin_fmaf(q, t, g->a[1]);
-    q = __builtin_fmaf(q, t, g->a[0]);
-    return g->oct[e] * q;
-}
-
-/* Fixed-point Q15 multiply, identical rounding and saturation in scalar and NEON (SQRDMULH):
- * result = sat16((2*a*b + 32768) >> 16). */
-static inline int32_t fx_qrd16(int32_t a, int32_t b)
-{
-    int64_t v = ((int64_t)a * b * 2 + 32768) >> 16;
-    if (v < -32768) v = -32768;
-    if (v > 32767) v = 32767;
-    return (int32_t)v;
-}
-
-/* 64-bin Q6 luma endpoints + slope interpolation, identical arithmetic in scalar and NEON. */
-static inline int32_t grade_lum_table_q6(int32_t y, const grade_film_tables_t *t)
-{
-    y = grade_clamp(y, 0, GRADE_ONE);
-    const int idx = y >> FILM_BIN_SHIFT, frac = y & ((1 << FILM_BIN_SHIFT) - 1);
-    const int endpoint = t->base_lo[idx] | (t->base_hi[idx] << 8);
-    const int add = ((int32_t)t->slope[idx] * frac + 64) >> 7;
-    return grade_clamp(endpoint + add, 0, GRADE_ONE);
-}
-
-/* Fixed-point cubic chord: exact secant of the film curve at the clamped RGB channel extremes, no table
- * finite difference (which vanishes when both ends clamp and is noisy at tiny chroma spans). */
-static inline int32_t fx_chord_cubic_q15(int32_t raw, int32_t dhi, int32_t dlo, const grade_t *gr)
-{
-    if (raw < 0) raw = 0;
-    if (raw > GRADE_ONE) raw = GRADE_ONE;
-    int32_t m = raw + dhi, l = raw + dlo;
-    if (m < 0) m = 0;
-    if (m > GRADE_ONE) m = GRADE_ONE;
-    if (l < 0) l = 0;
-    if (l > GRADE_ONE) l = GRADE_ONE;
-    const int32_t S = m + l;
-    const int32_t E = fx_qrd16(m, m) + fx_qrd16(m, l) + fx_qrd16(l, l);
-    const int32_t q12 = gr->f_fx_a1 + fx_qrd16(gr->f_fx_c2, S) + fx_qrd16(gr->f_fx_c3, E);
-    const int32_t c12 = grade_clamp(q12, 0, 4096);
-    const int32_t c15 = c12 * 8;
-    if (c15 > 32767) return 32767;
-    return c15;
-}
-
-static inline int32_t fx_taper_apply(int32_t chord, int32_t raw, const grade_t *gr, const grade_film_tables_t *t)
-{
-    int32_t idx = (int32_t)(((int64_t)raw * gr->f_taper_mul) >> 8);
-    if (idx < 0) idx = 0;
-    if (idx > FILM_BINS - 1) idx = FILM_BINS - 1;
-    const int32_t q8 = (int32_t)t->taper[idx];
-    const int32_t tap15 = (q8 << 7) + (q8 >> 1);   /* Q15 of q8/255, plateau = 32767 */
-    return fx_qrd16(chord, tap15);
-}
-
-static inline void fx_bounds(int32_t chord, int32_t dhi, int32_t dlo, int32_t raw, const grade_t *gr,
-                             int32_t *lolim, int32_t *hilim)
-{
-    const int32_t offhi = (int32_t)(((int64_t)chord * dhi + 16384) >> 15);
-    const int32_t offlo = (int32_t)(((int64_t)chord * dlo + 16384) >> 15);
-    const int32_t rc = grade_clamp(raw, 0, GRADE_ONE);
-    int32_t m = rc + dhi, l = rc + dlo;
-    if (m < 0) m = 0;
-    if (m > GRADE_ONE) m = GRADE_ONE;
-    if (l < 0) l = 0;
-    if (l > GRADE_ONE) l = GRADE_ONE;
-    int32_t upper = gr->f_fwbq6 - offhi;
-    int32_t lower = gr->f_fbq6 - offlo;
-    if (upper < 0) upper = 0;
-    if (upper > GRADE_ONE) upper = GRADE_ONE;
-    if (lower < 0) lower = 0;
-    if (lower > GRADE_ONE) lower = GRADE_ONE;
-    if (m - l <= 13056) lower = 0;           /* clamped spread > 0.8 gate */
-    if (lower > upper) { const int32_t s = lower; lower = upper; upper = s; }
-    *lolim = lower;
-    *hilim = upper;
-}
-
-/* Q6 luma through the legacy tone curve, to black..white (film On takes the fixed path instead). */
-static inline int32_t grade_tone(int32_t y, const grade_t *g)
-{
-    float v = (float)y;
-    if (g->tone == TONE_GAMMA) v = grade_gamma(v, g);
-    v = __builtin_fmaf(v, g->k, g->c0);
-    v = __builtin_fmaxf(v, 0.0f);
-    v = __builtin_fminf(v, (float)GRADE_ONE);
-    return (int32_t)__builtin_nearbyintf(v);
-}
-
-#ifdef CVBS_OUT_YUV
-/* The line's colour, once per chroma sample instead of per pixel: the converter's luma weights on the
- * offsets as a Q6 luma correction, lo = (47 dR + 157 dG + 16 dB) / 220, and its colour weights, which sum
- * to zero so Y drops out, as cb = (112 dB - 86 dG - 26 dR) / 1024 and cr = (112 dR - 102 dG - 10 dB) / 1024
- * (a pair of them is the pixel pair's Cb - 128 in 1/32 codes). The saturation gain is in the Q31 scales
- * (SQRDMULH). Samples [0, n): n from the last group's base, so only samples the caller set are read. */
+/* Per chroma sample: the offsets' luma dy = (47 dR + 157 dG + 16 dB) / 220, as the converter weighs them;
+ * cb = (112 dB - 86 dG - 26 dR) / 1024 and cr = (112 dR - 102 dG - 10 dB) / 1024, a pair of them the pixel pair's
+ * Cb - 128 in 1/32 codes; and the highest and lowest offset. Samples [0, n), n from the last group's base. */
 typedef struct {
-    int16_t lo[CVBS_CHROMA_MAX], cb[CVBS_CHROMA_MAX], cr[CVBS_CHROMA_MAX];
-    int16_t dhi[CVBS_CHROMA_MAX], dlo[CVBS_CHROMA_MAX];   /* scaled RGB deviations from luma, Q6 */
-} grade_colour_t;
+    int16_t dy[CVBS_CHROMA_MAX], cb[CVBS_CHROMA_MAX], cr[CVBS_CHROMA_MAX];
+    int16_t hi[CVBS_CHROMA_MAX], lo[CVBS_CHROMA_MAX];
+} film_colour_t;
 
-static inline int16_t grade_q31(int32_t a, int32_t k)       /* SQRDMULH, then SQXTN */
-{
-    return (int16_t)sat16((int32_t)(((int64_t)a * k * 2 + (1LL << 31)) >> 32));
-}
-
-static inline void grade_hi_lo(int32_t r, int32_t g, int32_t b, int32_t chroma, int16_t *hi, int16_t *lo)
-{
-    const int32_t sr = sat16((r * chroma + 4096) >> 13);
-    const int32_t sg = sat16((g * chroma + 4096) >> 13);
-    const int32_t sb = sat16((b * chroma + 4096) >> 13);
-    int32_t mx = sr > sg ? sr : sg;
-    if (sb > mx) mx = sb;
-    int32_t mn = sr < sg ? sr : sg;
-    if (sb < mn) mn = sb;
-    *hi = (int16_t)mx;
-    *lo = (int16_t)mn;
-}
-
-static void grade_colour(const px_cfg_t *c, const int16_t *dr, const int16_t *dg, const int16_t *db, const grade_t *gr,
-                         grade_colour_t *o)
+static void film_colour(const px_cfg_t *c, const int16_t *dr, const int16_t *dg, const int16_t *db, film_colour_t *o)
 {
     int n = (c->cbase[CVBS_PX_GROUPS - 1] + 8 + 7) & ~7;
     if (n > CVBS_CHROMA_MAX) n = CVBS_CHROMA_MAX & ~7;
     int i = 0;
 #if CVBS_NEON
-    for (; i + 8 <= n; i += 8) {      /* eight at a time: two independent chains for the in-order core */
+    for (; i + 8 <= n; i += 8) {
         const int16x8_t r = vld1q_s16(dr + i), g = vld1q_s16(dg + i), b = vld1q_s16(db + i);
-        const int32x4_t l0 = vmlal_n_s16(vmlal_n_s16(vmull_n_s16(vget_low_s16(r), 47), vget_low_s16(g), 157), vget_low_s16(b), 16);
-        const int32x4_t l1 = vmlal_high_n_s16(vmlal_high_n_s16(vmull_high_n_s16(r, 47), g, 157), b, 16);
-        const int32x4_t b0 = vmlsl_n_s16(vmlsl_n_s16(vmull_n_s16(vget_low_s16(b), 112), vget_low_s16(g), 86), vget_low_s16(r), 26);
-        const int32x4_t b1 = vmlsl_high_n_s16(vmlsl_high_n_s16(vmull_high_n_s16(b, 112), g, 86), r, 26);
-        const int32x4_t r0 = vmlsl_n_s16(vmlsl_n_s16(vmull_n_s16(vget_low_s16(r), 112), vget_low_s16(g), 102), vget_low_s16(b), 10);
-        const int32x4_t r1 = vmlsl_high_n_s16(vmlsl_high_n_s16(vmull_high_n_s16(r, 112), g, 102), b, 10);
-        vst1q_s16(o->lo + i, vqmovn_high_s32(vqmovn_s32(vqrdmulhq_n_s32(l0, gr->kl)), vqrdmulhq_n_s32(l1, gr->kl)));
-        vst1q_s16(o->cb + i, vqmovn_high_s32(vqmovn_s32(vqrdmulhq_n_s32(b0, gr->kc)), vqrdmulhq_n_s32(b1, gr->kc)));
-        vst1q_s16(o->cr + i, vqmovn_high_s32(vqmovn_s32(vqrdmulhq_n_s32(r0, gr->kc)), vqrdmulhq_n_s32(r1, gr->kc)));
-        if (!gr->f_fixed) continue;             /* only the film kernel reads the channel extremes */
-        const int16x8_t ck = vdupq_n_s16((int16_t)gr->chroma), round = vdupq_n_s32(4096);
-        int32x4_t sr0 = vshrq_n_s32(vaddq_s32(vmull_s16(vget_low_s16(r), vget_low_s16(ck)), round), 13);
-        int32x4_t sr1 = vshrq_n_s32(vaddq_s32(vmull_high_s16(r, ck), round), 13);
-        int32x4_t sg0 = vshrq_n_s32(vaddq_s32(vmull_s16(vget_low_s16(g), vget_low_s16(ck)), round), 13);
-        int32x4_t sg1 = vshrq_n_s32(vaddq_s32(vmull_high_s16(g, ck), round), 13);
-        int32x4_t sb0 = vshrq_n_s32(vaddq_s32(vmull_s16(vget_low_s16(b), vget_low_s16(ck)), round), 13);
-        int32x4_t sb1 = vshrq_n_s32(vaddq_s32(vmull_high_s16(b, ck), round), 13);
-        const int16x8_t vhi = vmaxq_s16(vmaxq_s16(vqmovn_high_s32(vqmovn_s32(sr0), sr1), vqmovn_high_s32(vqmovn_s32(sg0), sg1)),
-                                        vqmovn_high_s32(vqmovn_s32(sb0), sb1));
-        const int16x8_t vlo = vminq_s16(vminq_s16(vqmovn_high_s32(vqmovn_s32(sr0), sr1), vqmovn_high_s32(vqmovn_s32(sg0), sg1)),
-                                        vqmovn_high_s32(vqmovn_s32(sb0), sb1));
-        vst1q_s16(o->dhi + i, vhi);
-        vst1q_s16(o->dlo + i, vlo);
+        const int32x4_t y0 = vmlal_n_s16(vmlal_n_s16(vmull_n_s16(vget_low_s16(r), 47), vget_low_s16(g), 157), vget_low_s16(b), 16);
+        const int32x4_t y1 = vmlal_high_n_s16(vmlal_high_n_s16(vmull_high_n_s16(r, 47), g, 157), b, 16);
+        const int32x4_t u0 = vmlsl_n_s16(vmlsl_n_s16(vmull_n_s16(vget_low_s16(b), 112), vget_low_s16(g), 86), vget_low_s16(r), 26);
+        const int32x4_t u1 = vmlsl_high_n_s16(vmlsl_high_n_s16(vmull_high_n_s16(b, 112), g, 86), r, 26);
+        const int32x4_t v0 = vmlsl_n_s16(vmlsl_n_s16(vmull_n_s16(vget_low_s16(r), 112), vget_low_s16(g), 102), vget_low_s16(b), 10);
+        const int32x4_t v1 = vmlsl_high_n_s16(vmlsl_high_n_s16(vmull_high_n_s16(r, 112), g, 102), b, 10);
+        vst1q_s16(o->dy + i, vqmovn_high_s32(vqmovn_s32(vqrdmulhq_n_s32(y0, FILM_KY)), vqrdmulhq_n_s32(y1, FILM_KY)));
+        vst1q_s16(o->cb + i, vrshrn_high_n_s32(vrshrn_n_s32(u0, 10), u1, 10));
+        vst1q_s16(o->cr + i, vrshrn_high_n_s32(vrshrn_n_s32(v0, 10), v1, 10));
+        vst1q_s16(o->hi + i, vmaxq_s16(vmaxq_s16(r, g), b));
+        vst1q_s16(o->lo + i, vminq_s16(vminq_s16(r, g), b));
     }
 #endif
     for (; i < n; i++) {
         const int32_t r = dr[i], g = dg[i], b = db[i];
-        o->lo[i] = grade_q31(47 * r + 157 * g + 16 * b, gr->kl);
-        o->cb[i] = grade_q31(112 * b - 86 * g - 26 * r, gr->kc);
-        o->cr[i] = grade_q31(112 * r - 102 * g - 10 * b, gr->kc);
-        if (gr->f_fixed) grade_hi_lo(r, g, b, gr->chroma, &o->dhi[i], &o->dlo[i]);
+        o->dy[i] = (int16_t)sat16((int32_t)(((int64_t)(47 * r + 157 * g + 16 * b) * FILM_KY * 2 + (1LL << 31)) >> 32));
+        o->cb[i] = (int16_t)((112 * b - 86 * g - 26 * r + 512) >> 10);
+        o->cr[i] = (int16_t)((112 * r - 102 * g - 10 * b + 512) >> 10);
+        int32_t hi = r, lo = r;
+        if (g > hi) hi = g;
+        if (g < lo) lo = g;
+        if (b > hi) hi = b;
+        if (b < lo) lo = b;
+        o->hi[i] = (int16_t)hi;
+        o->lo[i] = (int16_t)lo;
+    }
+}
+
+/* Q6 luma of a pixel, saturated once; the gain my 2^sy as a rounding shift by 15 - sy, then clamped to black..white */
+static inline int32_t film_luma(const int16_t *p, int16_t w, const px_cfg_t *c)
+{
+    const int sh = 15 - c->sy;
+    const int64_t d = (int64_t)(p[0] - c->blank) + ((qsub16(p[1], p[0]) * w + 0x4000) >> 15);
+    return film_clamp(sat16((int32_t)((d * c->my + (1LL << (sh - 1))) >> sh)), 0, FILM_ONE);
+}
+
+static inline int32_t film_table(int32_t y, const cvbs_film_t *f)
+{
+    const int i = y >> FILM_BIN_SHIFT, frac = y & ((1 << FILM_BIN_SHIFT) - 1);
+    return (f->base_lo[i] | f->base_hi[i] << 8) + ((f->slope[i] * frac + 64) >> 7);
+}
+
+/* The curve's chord between the clamped lowest and highest channel, Q15 in [0, 1]: its exact secant from the cubic,
+ * so it holds where both ends clip and at a small spread; then the shadow taper */
+static inline int32_t film_chord(int32_t y, int32_t m, int32_t l, const cvbs_film_t *f)
+{
+    const int32_t e = q15mul(m, m) + q15mul(m, l) + q15mul(l, l);
+    const int32_t q12 = f->a1 + q15mul(f->c2, m + l) + q15mul(f->c3, e);
+    int32_t chord = film_clamp(q12, 0, 4096) * 8;
+    if (chord > 32767) chord = 32767;
+    int32_t i = (y * f->taper_mul) >> 8;
+    if (i > CVBS_FILM_BINS - 1) i = CVBS_FILM_BINS - 1;
+    const int32_t t = f->taper[i];
+    return q15mul(chord, (t << 7) + (t >> 1));
+}
+
+/* One pixel's Q6 luma: the curve, held between the bounds that keep its channels from passing black and white */
+static inline int32_t film_pixel(int32_t y, int32_t hi, int32_t lo, int32_t dy, int32_t *chord, const cvbs_film_t *f)
+{
+    const int32_t m = film_clamp(y + hi, 0, FILM_ONE), l = film_clamp(y + lo, 0, FILM_ONE);
+    const int32_t k = film_chord(y, m, l, f);
+    int32_t upper = film_clamp(f->white - ((k * hi + 16384) >> 15), 0, FILM_ONE);
+    int32_t lower = film_clamp(f->black - ((k * lo + 16384) >> 15), 0, FILM_ONE);
+    if (m - l <= FILM_SPREAD) lower = 0;
+    if (lower > upper) {
+        const int32_t s = lower;
+        lower = upper;
+        upper = s;
+    }
+    *chord = k;
+    return sat16(film_clamp(film_table(y, f), lower, upper) + q15mul(dy, k));
+}
+
+/* The reference for the NEON kernel, which gives the same bits */
+static void film_pixels(const int16_t *yb, const px_cfg_t *c, const film_colour_t *col, const cvbs_film_t *f,
+                        px_out_t row)
+{
+    for (int x = 0; x < CVBS_OUT_W; x += 2) {
+        int32_t k[2], cb = 0, cr = 0;
+        for (int p = 0; p < 2; p++) {
+            const int g = (x + p) >> 3, j = (x + p) & 7;
+            const int32_t y = film_luma(yb + c->base[g] + (c->idx[g][2 * j] >> 1), c->w[g][j], c);
+            const int s = c->cbase[g] + (c->cidx[g][2 * j] >> 1);
+            const int32_t v = film_pixel(y, col->hi[s], col->lo[s], col->dy[s], &k[p], f);
+            row.y[x + p] = (uint8_t)film_clamp(16 + ((220 * v + 8192) >> 14), 16, 235);
+            cb += col->cb[s];
+            cr += col->cr[s];
+        }
+        const int32_t kp = (k[0] + k[1] + 1) >> 1;
+        row.cb[x / 2] = (uint8_t)film_clamp(128 + ((q15mul(cb, kp) + 16) >> 5), 16, 240);
+        row.cr[x / 2] = (uint8_t)film_clamp(128 + ((q15mul(cr, kp) + 16) >> 5), 16, 240);
+    }
+}
+
+#if CVBS_NEON
+static inline int16x8_t film_luma_v(const int16_t *yb, const px_cfg_t *c, int g, int16x8_t blank, int32x4_t my,
+                                    int32x4_t sh)
+{
+    const uint8_t *src = (const uint8_t *)(yb + c->base[g]);
+    const uint8x16x2_t t = { { vld1q_u8(src), vld1q_u8(src + 16) } };
+    const uint8x16_t ix = vld1q_u8(c->idx[g]);
+    const int16x8_t ya = vreinterpretq_s16_u8(vqtbl2q_u8(t, ix));
+    const int16x8_t diff = vqsubq_s16(vreinterpretq_s16_u8(vqtbl2q_u8(t, vaddq_u8(ix, vdupq_n_u8(2)))), ya);
+    /* the blend lies between the two samples, so it fits int16 before the blanking level comes off */
+    const int16x8_t p = vaddq_s16(ya, vqrdmulhq_s16(diff, vld1q_s16(c->w[g])));
+    const int32x4_t lo = vsubl_s16(vget_low_s16(p), vget_low_s16(blank)), hi = vsubl_high_s16(p, blank);
+    const int16x8_t y = vqmovn_high_s32(vqmovn_s32(vrshlq_s32(vmulq_s32(lo, my), sh)), vrshlq_s32(vmulq_s32(hi, my), sh));
+    return vminq_s16(vmaxq_s16(y, vdupq_n_s16(0)), vdupq_n_s16(FILM_ONE));
+}
+
+static inline int16x8_t film_gather_v(const int16_t *v, const px_cfg_t *c, int g)
+{
+    return vreinterpretq_s16_u8(vqtbl1q_u8(vreinterpretq_u8_s16(vld1q_s16(v + c->cbase[g])), vld1q_u8(c->cidx[g])));
+}
+
+typedef struct {
+    uint8x16x4_t base_lo, base_hi, slope, taper;
+    int16x8_t black, white, mul, top, a1, c2, c3;
+} film_v_t;
+
+static inline film_v_t film_v(const cvbs_film_t *f)
+{
+    return (film_v_t){
+        .base_lo = vld1q_u8_x4(f->base_lo), .base_hi = vld1q_u8_x4(f->base_hi),
+        .slope = vld1q_u8_x4(f->slope), .taper = vld1q_u8_x4(f->taper),
+        .black = vdupq_n_s16(f->black), .white = vdupq_n_s16(f->white), .mul = vdupq_n_s16(f->taper_mul),
+        .top = vdupq_n_s16((int16_t)((CVBS_FILM_BINS << FILM_BIN_SHIFT) / f->taper_mul)),
+        .a1 = vdupq_n_s16(f->a1), .c2 = vdupq_n_s16(f->c2), .c3 = vdupq_n_s16(f->c3),
+    };
+}
+
+/* film_table() and the taper's Q15 gain for 16 pixels, as bytes for TBL */
+static inline void film_table_v(int16x8_t y0, int16x8_t y1, const film_v_t *v, int16x8_t *fy0, int16x8_t *fy1,
+                                int16x8_t *tp0, int16x8_t *tp1)
+{
+    const uint16x8_t u0 = vreinterpretq_u16_s16(y0), u1 = vreinterpretq_u16_s16(y1);
+    const uint8x16_t bin = vshrn_high_n_u16(vshrn_n_u16(u0, FILM_BIN_SHIFT), u1, FILM_BIN_SHIFT);
+    const uint8x16_t frac = vuzp1q_u8(vreinterpretq_u8_u16(u0), vreinterpretq_u8_u16(u1));
+    const uint8x16_t base_lo = vqtbl4q_u8(v->base_lo, bin), base_hi = vqtbl4q_u8(v->base_hi, bin);
+    const uint8x16_t slope = vqtbl4q_u8(v->slope, bin);
+    *fy0 = vreinterpretq_s16_u16(vaddq_u16(vreinterpretq_u16_u8(vzip1q_u8(base_lo, base_hi)),
+                                           vrshrq_n_u16(vmull_u8(vget_low_u8(slope), vget_low_u8(frac)), 7)));
+    *fy1 = vreinterpretq_s16_u16(vaddq_u16(vreinterpretq_u16_u8(vzip2q_u8(base_lo, base_hi)),
+                                           vrshrq_n_u16(vmull_high_u8(slope, frac), 7)));
+    /* below top, y * mul fits int16; every y above it is in the last bin */
+    const int16x8_t t0 = vshrq_n_s16(vmulq_s16(vminq_s16(y0, v->top), v->mul), 8);
+    const int16x8_t t1 = vshrq_n_s16(vmulq_s16(vminq_s16(y1, v->top), v->mul), 8);
+    const uint8x16_t tb = vminq_u8(vuzp1q_u8(vreinterpretq_u8_s16(t0), vreinterpretq_u8_s16(t1)), vdupq_n_u8(CVBS_FILM_BINS - 1));
+    const uint8x16_t tq = vqtbl4q_u8(v->taper, tb), th = vshrq_n_u8(tq, 1);
+    *tp0 = vreinterpretq_s16_u16(vaddw_u8(vshll_n_u8(vget_low_u8(tq), 7), vget_low_u8(th)));
+    *tp1 = vreinterpretq_s16_u16(vaddw_high_u8(vshll_high_n_u8(tq, 7), th));
+}
+
+/* film_chord() and film_pixel() for eight pixels, with the taper's gain from film_table_v() */
+static inline int16x8_t film_pixel_v(int16x8_t y, int16x8_t fy, int16x8_t hi, int16x8_t lo, int16x8_t dy,
+                                     int16x8_t taper, const film_v_t *v, int16x8_t *chord)
+{
+    const int16x8_t zero = vdupq_n_s16(0), one = vdupq_n_s16(FILM_ONE);
+    const int16x8_t m = vminq_s16(vmaxq_s16(vqaddq_s16(y, hi), zero), one);
+    const int16x8_t l = vminq_s16(vmaxq_s16(vqaddq_s16(y, lo), zero), one);
+    const int16x8_t e = vqaddq_s16(vqaddq_s16(vqrdmulhq_s16(m, m), vqrdmulhq_s16(m, l)), vqrdmulhq_s16(l, l));
+    const int16x8_t q12 = vaddq_s16(vaddq_s16(v->a1, vqrdmulhq_s16(v->c2, vaddq_s16(m, l))), vqrdmulhq_s16(v->c3, e));
+    /* q12 above 4096 saturates the shift: the clamp to 4096 is in it */
+    const int16x8_t k = vqrdmulhq_s16(vmaxq_s16(vqshlq_n_s16(q12, 3), zero), taper);
+    /* k >= 0: SQRDMULH is film_pixel()'s rounded product, and never saturates */
+    const int16x8_t upper = vqsubq_s16(v->white, vqrdmulhq_s16(k, hi));
+    int16x8_t lower = vqsubq_s16(v->black, vqrdmulhq_s16(k, lo));
+    lower = vbslq_s16(vcgtq_s16(vsubq_s16(m, l), vdupq_n_s16(FILM_SPREAD)), lower, zero);
+    *chord = k;
+    /* fy is inside black..white, so clamping the bounds to it first, as film_pixel() does, is the same as clamping
+     * the held value */
+    const int16x8_t held = vminq_s16(vmaxq_s16(fy, vminq_s16(lower, upper)), vmaxq_s16(lower, upper));
+    return vqaddq_s16(vminq_s16(vmaxq_s16(held, zero), one), vqrdmulhq_s16(dy, k));
+}
+
+static void film_pixels_neon(const int16_t *yb, const px_cfg_t *c, const film_colour_t *col, const cvbs_film_t *f,
+                             px_out_t row)
+{
+    const film_v_t v = film_v(f);
+    const int16x8_t blank = vdupq_n_s16(c->blank), c16 = vdupq_n_s16(16), c128 = vdupq_n_s16(128);
+    const int16x8_t c235 = vdupq_n_s16(235), c240 = vdupq_n_s16(240);
+    const int32x4_t my = vdupq_n_s32(c->my), sh = vdupq_n_s32(c->sy - 15);
+    for (int g = 0; g < CVBS_PX_GROUPS; g += 2) {
+        const int16x8_t y0 = film_luma_v(yb, c, g, blank, my, sh), y1 = film_luma_v(yb, c, g + 1, blank, my, sh);
+        int16x8_t fy0, fy1, tp0, tp1, k0, k1;
+        film_table_v(y0, y1, &v, &fy0, &fy1, &tp0, &tp1);
+        int16x8_t out0 = film_pixel_v(y0, fy0, film_gather_v(col->hi, c, g), film_gather_v(col->lo, c, g),
+                                      film_gather_v(col->dy, c, g), tp0, &v, &k0);
+        int16x8_t out1 = film_pixel_v(y1, fy1, film_gather_v(col->hi, c, g + 1), film_gather_v(col->lo, c, g + 1),
+                                      film_gather_v(col->dy, c, g + 1), tp1, &v, &k1);
+        out0 = vminq_s16(vmaxq_s16(vaddq_s16(vqrdmulhq_n_s16(out0, 440), c16), c16), c235);   /* (220 y + 8192) >> 14 */
+        out1 = vminq_s16(vmaxq_s16(vaddq_s16(vqrdmulhq_n_s16(out1, 440), c16), c16), c235);
+        vst1q_u8(row.y + 8 * g, vcombine_u8(vqmovun_s16(out0), vqmovun_s16(out1)));
+        const int16x8_t kp = vreinterpretq_s16_u16(vrshrq_n_u16(vpaddq_u16(vreinterpretq_u16_s16(k0), vreinterpretq_u16_s16(k1)), 1));
+        const int16x8_t cb = vpaddq_s16(film_gather_v(col->cb, c, g), film_gather_v(col->cb, c, g + 1));
+        const int16x8_t cr = vpaddq_s16(film_gather_v(col->cr, c, g), film_gather_v(col->cr, c, g + 1));
+        vst1_u8(row.cb + 4 * g, vqmovun_s16(vminq_s16(vmaxq_s16(vaddq_s16(vrshrq_n_s16(vqrdmulhq_s16(cb, kp), 5), c128), c16), c240)));
+        vst1_u8(row.cr + 4 * g, vqmovun_s16(vminq_s16(vmaxq_s16(vaddq_s16(vrshrq_n_s16(vqrdmulhq_s16(cr, kp), 5), c128), c16), c240)));
     }
 }
 #endif
 
-static void pixels_line_neutral(const int16_t *yb, const px_cfg_t *c, const int16_t *dr, const int16_t *dg,
-                                const int16_t *db, PX_OUT_T row)
+static void film_line(const int16_t *yb, const px_cfg_t *c, const int16_t *dr, const int16_t *dg, const int16_t *db,
+                      px_out_t row)
 {
+    static const film_colour_t grey;
+    film_colour_t col;
+    const film_colour_t *k = &grey;
+    if (dr) {
+        film_colour(c, dr, dg, db, &col);
+        k = &col;
+    }
+#if CVBS_NEON
+    if (c->simd) {
+        film_pixels_neon(yb, c, k, c->film, row);
+        return;
+    }
+#endif
+    film_pixels(yb, c, k, c->film, row);
+}
+#endif
+
+static void pixels_line(const int16_t *yb, const px_cfg_t *c, const int16_t *dr, const int16_t *dg,
+                        const int16_t *db, PX_OUT_T row)
+{
+#ifdef CVBS_OUT_YUV
+    if (c->film) {
+        film_line(yb, c, dr, dg, db, row);
+        return;
+    }
+#endif
 #if CVBS_NEON
     if (c->simd) {
         const int16x8_t blank = vdupq_n_s16(c->blank), my = vdupq_n_s16(c->my), sy = vdupq_n_s16((int16_t)c->sy);
@@ -1307,396 +1206,6 @@ static void pixels_line_neutral(const int16_t *yb, const px_cfg_t *c, const int1
 #endif
         }
     }
-}
-
-/* The graded pixels, the reference for the NEON kernel below (which gives the same bits) and the
- * whole path where there is none. Luma is interpolated as in pixels_line_neutral(), but blanking and
- * gain go through int32 with one saturation to int16 at the end (+-512 codes, beyond the tone curve's
- * headroom, where the neutral path can clip at 256); the gain my * 2^sy is applied as a rounding shift by 15 - sy, the same
- * rounding as one by 15 after the multiply. Then Y = 16 + 220 (Y' + lo) / 2^14 and Cb, Cr from the
- * pair's colour (grade_colour); R, G and B are never formed. */
-static inline int32_t grade_luma_raw(const int16_t *p, int16_t w, const px_cfg_t *c)
-{
-    const int sh = 15 - c->sy;
-    const int64_t d = (int64_t)(p[0] - c->blank) + ((qsub16(p[1], p[0]) * w + 0x4000) >> 15);
-    return sat16((int32_t)((d * c->my + (1LL << (sh - 1))) >> sh));
-}
-
-static inline int32_t grade_luma(const int16_t *p, int16_t w, const px_cfg_t *c, const grade_t *gr)
-{
-    const int32_t y = grade_luma_raw(p, w, c);
-    if (gr->tone == TONE_NONE) return y;
-    return grade_tone(y, gr);
-}
-
-#ifdef CVBS_OUT_YUV
-static void pixels_line_graded(const int16_t *yb, const px_cfg_t *c, const grade_colour_t *col, const grade_t *gr,
-                               PX_OUT_T row)
-{
-    int32_t cb0 = 0, cr0 = 0;           /* the pixel before */
-    for (int g = 0; g < CVBS_PX_GROUPS; g++) {
-        for (int j = 0; j < 8; j++) {
-            const int32_t y = grade_luma(yb + c->base[g] + (c->idx[g][2 * j] >> 1), c->w[g][j], c, gr);
-            int32_t lo = 0, cb = 0, cr = 0;
-            if (col) {
-                const int ck = c->cbase[g] + (c->cidx[g][2 * j] >> 1);
-                lo = col->lo[ck];
-                cb = col->cb[ck];
-                cr = col->cr[ck];
-            }
-            const int x = 8 * g + j;
-            row.y[x] = (uint8_t)grade_clamp(16 + ((220 * sat16(y + lo) + 8192) >> 14), 16, 235);
-            if (x & 1) {
-                row.cb[x / 2] = (uint8_t)grade_clamp(128 + ((cb0 + cb + 16) >> 5), 16, 240);
-                row.cr[x / 2] = (uint8_t)grade_clamp(128 + ((cr0 + cr + 16) >> 5), 16, 240);
-            }
-            cb0 = cb;
-            cr0 = cr;
-        }
-    }
-}
-
-/* Film scalar reference: per-pixel chord gain, its pair's mean on chroma. */
-static void pixels_line_graded_fx(const int16_t *yb, const px_cfg_t *c, const grade_colour_t *col, const grade_t *gr,
-                                  const grade_film_tables_t *t, PX_OUT_T row)
-{
-    for (int x = 0; x < CVBS_OUT_W; x += 2) {
-        int32_t raw[2], ck[2];
-        for (int p = 0; p < 2; p++) {
-            const int px = x + p, g = px >> 3, j = px & 7;
-            const int16_t *pt = yb + c->base[g] + (c->idx[g][2 * j] >> 1);
-            raw[p] = grade_luma_raw(pt, c->w[g][j], c);
-            ck[p] = c->cbase[g] + (c->cidx[g][2 * j] >> 1);
-        }
-        int32_t yo[2], cb_o[2], cr_o[2], kp[2], kpair;
-        for (int p = 0; p < 2; p++) {
-            int32_t hi = 0, dl = 0, lo = 0, cb = 0, cr = 0;
-            if (col) {
-                hi = col->dhi[ck[p]]; dl = col->dlo[ck[p]];
-                lo = col->lo[ck[p]]; cb = col->cb[ck[p]]; cr = col->cr[ck[p]];
-            }
-            int32_t chord = fx_chord_cubic_q15(raw[p], hi, dl, gr);
-            chord = fx_taper_apply(chord, raw[p], gr, t);
-            kp[p] = chord;
-            int32_t lol, hil;
-            fx_bounds(chord, hi, dl, raw[p], gr, &lol, &hil);
-            const int32_t fY = grade_lum_table_q6(raw[p], t);
-            const int32_t yc = grade_clamp(fY, lol, hil);
-            yo[p] = sat16(yc + fx_qrd16(lo, chord));
-            cb_o[p] = cb; cr_o[p] = cr;
-        }
-        kpair = (kp[0] + kp[1] + 1) >> 1;
-        for (int p = 0; p < 2; p++) {
-            row.y[x + p] = (uint8_t)grade_clamp(16 + ((220 * sat16(yo[p]) + 8192) >> 14), 16, 235);
-        }
-        if (col) {
-            const int16_t cbs = (int16_t)(cb_o[0] + cb_o[1]);
-            const int16_t crs = (int16_t)(cr_o[0] + cr_o[1]);
-            const int32_t cbw = fx_qrd16(cbs, kpair);
-            const int32_t crw = fx_qrd16(crs, kpair);
-            row.cb[x / 2] = (uint8_t)grade_clamp(128 + ((cbw + 16) >> 5), 16, 240);
-            row.cr[x / 2] = (uint8_t)grade_clamp(128 + ((crw + 16) >> 5), 16, 240);
-        } else {
-            row.cb[x / 2] = 128;
-            row.cr[x / 2] = 128;
-        }
-    }
-}
-#else
-/* ARGB (hosts' tests only): R, G and B from the gained offsets */
-static void pixels_line_graded_argb(const int16_t *yb, const px_cfg_t *c, const int16_t *dr, const int16_t *dg,
-                                    const int16_t *db, const grade_t *gr, PX_OUT_T row)
-{
-    for (int g = 0; g < CVBS_PX_GROUPS; g++) {
-        for (int j = 0; j < 8; j++) {
-            const int32_t y = grade_luma(yb + c->base[g] + (c->idx[g][2 * j] >> 1), c->w[g][j], c, gr);
-            int32_t r = y, gg = y, b = y;
-            if (dr) {
-                const int ck = c->cbase[g] + (c->cidx[g][2 * j] >> 1);
-                r += sat16((dr[ck] * gr->chroma + 4096) >> 13);
-                gg += sat16((dg[ck] * gr->chroma + 4096) >> 13);
-                b += sat16((db[ck] * gr->chroma + 4096) >> 13);
-            }
-            row[8 * g + j] = 0xff000000u | (narrow_u8(r) << 16) | (narrow_u8(gg) << 8) | narrow_u8(b);
-        }
-    }
-}
-#endif
-
-#if CVBS_NEON && defined(CVBS_OUT_YUV)
-/* x^p for 1 <= x < GRADE_ONE as grade_gamma(); other lanes give garbage, which the caller replaces */
-/* The grade and the line's luma gain as vectors, made once per line: the kernel's per-pixel code
- * reading them through pointers had them reloaded at every group, as the byte stores may alias them */
-typedef struct {
-    int32_t tone;
-    float32x4_t a0, a1, a2, a3, a4, k, c0, p;
-    uint8x16x4_t oct;
-    int16x8_t blank;
-    int32x4_t my, sh;
-} grade_vec_t;
-
-/* x^p for 1 <= x < GRADE_ONE as grade_gamma(); other lanes give garbage, which the caller replaces */
-static inline float32x4_t grade_gamma_v(float32x4_t x, const grade_vec_t *v)
-{
-    const uint32x4_t b = vreinterpretq_u32_f32(x);
-    /* the octave's four bytes of the table, 4 (exponent - 127) + 0, 1, 2, 3, in one multiply-add */
-    const uint8x16_t ix = vreinterpretq_u8_u32(vmlaq_n_u32(vdupq_n_u32(0x03020100u - 127u * 0x04040404u), vshrq_n_u32(b, 23), 0x04040404u));
-    const float32x4_t scale = vreinterpretq_f32_u8(vqtbl4q_u8(v->oct, ix));
-    const float32x4_t t = vsubq_f32(vreinterpretq_f32_u32(vorrq_u32(vandq_u32(b, vdupq_n_u32(0x7fffffu)), vdupq_n_u32(0x3f800000u))),
-                                    vdupq_n_f32(1.0f));
-    float32x4_t q = vfmaq_f32(v->a3, v->a4, t);
-    q = vfmaq_f32(v->a2, q, t);
-    q = vfmaq_f32(v->a1, q, t);
-    q = vfmaq_f32(v->a0, q, t);
-    return vmulq_f32(scale, q);
-}
-
-static inline int32x4_t grade_tone_v(int32x4_t y, const grade_vec_t *v)
-{
-    const float32x4_t one = vdupq_n_f32((float)GRADE_ONE), x = vcvtq_f32_s32(y);
-    float32x4_t r = x;
-    if (v->tone == TONE_GAMMA) {
-        const float32x4_t above = vfmaq_f32(one, vsubq_f32(x, one), v->p);
-        r = vbslq_f32(vcgeq_f32(x, one), above, vbslq_f32(vcgtq_f32(x, vdupq_n_f32(0.0f)), grade_gamma_v(x, v), x));
-    }
-    r = vminq_f32(vmaxq_f32(vfmaq_f32(v->c0, r, v->k), vdupq_n_f32(0.0f)), one);
-    return vcvtnq_s32_f32(r);
-}
-
-/* Eight pixels' Q6 luma, as grade_luma() */
-static inline int16x8_t grade_luma_v(const int16_t *yb, const px_cfg_t *c, int g, const grade_vec_t *v)
-{
-    const uint8_t *src = (const uint8_t *)(yb + c->base[g]);
-    uint8x16x2_t t;
-    t.val[0] = vld1q_u8(src);
-    t.val[1] = vld1q_u8(src + 16);
-    const uint8x16_t ix = vld1q_u8(c->idx[g]);
-    const int16x8_t ya = vreinterpretq_s16_u8(vqtbl2q_u8(t, ix));
-    const int16x8_t diff = vqsubq_s16(vreinterpretq_s16_u8(vqtbl2q_u8(t, vaddq_u8(ix, vdupq_n_u8(2)))), ya);
-    const int16x8_t w = vld1q_s16(c->w[g]);
-    int32x4_t lo = vaddq_s32(vsubl_s16(vget_low_s16(ya), vget_low_s16(v->blank)),
-                             vrshrq_n_s32(vmull_s16(vget_low_s16(diff), vget_low_s16(w)), 15));
-    int32x4_t hi = vaddq_s32(vsubl_high_s16(ya, v->blank), vrshrq_n_s32(vmull_high_s16(diff, w), 15));
-    const int16x8_t y = vqmovn_high_s32(vqmovn_s32(vrshlq_s32(vmulq_s32(lo, v->my), v->sh)), vrshlq_s32(vmulq_s32(hi, v->my), v->sh));
-    if (v->tone == TONE_NONE) return y;
-    lo = grade_tone_v(vmovl_s16(vget_low_s16(y)), v);
-    hi = grade_tone_v(vmovl_high_s16(y), v);
-    return vqmovn_high_s32(vqmovn_s32(lo), hi);
-}
-
-static inline int16x8_t grade_gather_v(const int16_t *v, const px_cfg_t *c, int g)
-{
-    return vreinterpretq_s16_u8(vqtbl1q_u8(vreinterpretq_u8_s16(vld1q_s16(v + c->cbase[g])), vld1q_u8(c->cidx[g])));
-}
-
-static void pixels_line_graded_neon(const int16_t *yb, const px_cfg_t *c, const grade_colour_t *col, const grade_t *gr,
-                                    PX_OUT_T row)
-{
-    const int16x8_t c16 = vdupq_n_s16(16), c128 = vdupq_n_s16(128), c235 = vdupq_n_s16(235), c240 = vdupq_n_s16(240);
-    const grade_vec_t v = {
-        .tone = gr->tone, .a0 = vdupq_n_f32(gr->a[0]), .a1 = vdupq_n_f32(gr->a[1]), .a2 = vdupq_n_f32(gr->a[2]),
-        .a3 = vdupq_n_f32(gr->a[3]), .a4 = vdupq_n_f32(gr->a[4]), .k = vdupq_n_f32(gr->k), .c0 = vdupq_n_f32(gr->c0),
-        .p = vdupq_n_f32(gr->p), .oct = vld1q_u8_x4((const uint8_t *)gr->oct), .blank = vdupq_n_s16(c->blank),
-        .my = vdupq_n_s32(c->my), .sh = vdupq_n_s32(c->sy - 15),
-    };
-    for (int g = 0; g < CVBS_PX_GROUPS; g += 2) {
-        int16x8_t y0 = grade_luma_v(yb, c, g, &v), y1 = grade_luma_v(yb, c, g + 1, &v);
-        int16x8_t cb = vdupq_n_s16(0), cr = cb;
-        if (col) {
-            y0 = vqaddq_s16(y0, grade_gather_v(col->lo, c, g));
-            y1 = vqaddq_s16(y1, grade_gather_v(col->lo, c, g + 1));
-            cb = vrshrq_n_s16(vpaddq_s16(grade_gather_v(col->cb, c, g), grade_gather_v(col->cb, c, g + 1)), 5);
-            cr = vrshrq_n_s16(vpaddq_s16(grade_gather_v(col->cr, c, g), grade_gather_v(col->cr, c, g + 1)), 5);
-        }
-        y0 = vminq_s16(vmaxq_s16(vaddq_s16(vqrdmulhq_n_s16(y0, 440), c16), c16), c235);   /* (220 y + 8192) >> 14 */
-        y1 = vminq_s16(vmaxq_s16(vaddq_s16(vqrdmulhq_n_s16(y1, 440), c16), c16), c235);
-        vst1q_u8(row.y + 8 * g, vcombine_u8(vqmovun_s16(y0), vqmovun_s16(y1)));
-        vst1_u8(row.cb + 4 * g, vqmovun_s16(vminq_s16(vmaxq_s16(vaddq_s16(cb, c128), c16), c240)));
-        vst1_u8(row.cr + 4 * g, vqmovun_s16(vminq_s16(vmaxq_s16(vaddq_s16(cr, c128), c16), c240)));
-    }
-}
-
-/* Film NEON kernel helpers. */
-static inline uint8x16_t grade_lut64_v(const uint8_t *tab, uint8x16_t idx)
-{
-    return vqtbl4q_u8(vld1q_u8_x4(tab), idx);
-}
-
-static inline void grade_lut_q6_v16(int16x8_t raw0, int16x8_t raw1, const grade_film_tables_t *t,
-                                    int16x8_t *q0, int16x8_t *q1)
-{
-    const int16x8_t zero = vdupq_n_s16(0), maxv = vdupq_n_s16(GRADE_ONE);
-    const int16x8_t a0 = vminq_s16(vmaxq_s16(raw0, zero), maxv);
-    const int16x8_t a1 = vminq_s16(vmaxq_s16(raw1, zero), maxv);
-    const uint8x16_t idx = vcombine_u8(vmovn_u16(vreinterpretq_u16_s16(vshrq_n_s16(a0, FILM_BIN_SHIFT))),
-                                       vmovn_u16(vreinterpretq_u16_s16(vshrq_n_s16(a1, FILM_BIN_SHIFT))));
-    const uint8x16_t frac = vcombine_u8(vmovn_u16(vreinterpretq_u16_s16(a0)), vmovn_u16(vreinterpretq_u16_s16(a1)));
-    const uint8x16_t lo = grade_lut64_v(t->base_lo, idx), hi = grade_lut64_v(t->base_hi, idx);
-    const uint8x16_t slope = grade_lut64_v(t->slope, idx);
-    const uint16x8_t add0 = vrshrq_n_u16(vmull_u8(vget_low_u8(slope), vget_low_u8(frac)), 7);
-    const uint16x8_t add1 = vrshrq_n_u16(vmull_high_u8(slope, frac), 7);
-    const uint16x8_t base0 = vreinterpretq_u16_u8(vzip1q_u8(lo, hi));      /* lo | hi << 8, low eight lanes */
-    const uint16x8_t base1 = vreinterpretq_u16_u8(vzip2q_u8(lo, hi));
-    *q0 = vminq_s16(vmaxq_s16(vaddq_s16(vreinterpretq_s16_u16(base0), vreinterpretq_s16_u16(add0)), zero), maxv);
-    *q1 = vminq_s16(vmaxq_s16(vaddq_s16(vreinterpretq_s16_u16(base1), vreinterpretq_s16_u16(add1)), zero), maxv);
-}
-
-static inline int16x8_t grade_luma_raw_v3(const int16_t *yb, const px_cfg_t *c, int g,
-                                          int16x8_t blank, int32x4_t my, int32x4_t sh)
-{
-    const uint8_t *src = (const uint8_t *)(yb + c->base[g]);
-    uint8x16x2_t t;
-    t.val[0] = vld1q_u8(src);
-    t.val[1] = vld1q_u8(src + 16);
-    const uint8x16_t ix = vld1q_u8(c->idx[g]);
-    const int16x8_t ya = vreinterpretq_s16_u8(vqtbl2q_u8(t, ix));
-    const int16x8_t diff = vqsubq_s16(vreinterpretq_s16_u8(vqtbl2q_u8(t, vaddq_u8(ix, vdupq_n_u8(2)))), ya);
-    const int16x8_t w = vld1q_s16(c->w[g]);
-    int32x4_t lo = vaddq_s32(vsubl_s16(vget_low_s16(ya), vget_low_s16(blank)),
-                             vrshrq_n_s32(vmull_s16(vget_low_s16(diff), vget_low_s16(w)), 15));
-    int32x4_t hi = vaddq_s32(vsubl_high_s16(ya, blank), vrshrq_n_s32(vmull_high_s16(diff, w), 15));
-    return vqmovn_high_s32(vqmovn_s32(vrshlq_s32(vmulq_s32(lo, my), sh)),
-                           vrshlq_s32(vmulq_s32(hi, my), sh));
-}
-
-static inline int16x8_t fx_chord_cubic_v8(int16x8_t raw, int16x8_t dhi, int16x8_t dlo,
-                                          int16x8_t a1, int16x8_t c2, int16x8_t c3,
-                                          int16x8_t *span_out)
-{
-    const int16x8_t zero = vdupq_n_s16(0), g = vdupq_n_s16(GRADE_ONE);
-    const int16x8_t rc = vminq_s16(vmaxq_s16(raw, zero), g);
-    const int16x8_t m = vminq_s16(vmaxq_s16(vqaddq_s16(rc, dhi), zero), g);
-    const int16x8_t l = vminq_s16(vmaxq_s16(vqaddq_s16(rc, dlo), zero), g);
-    *span_out = vsubq_s16(m, l);
-    const int16x8_t S = vaddq_s16(m, l);
-    const int16x8_t E = vqaddq_s16(vqaddq_s16(vqrdmulhq_s16(m, m), vqrdmulhq_s16(m, l)), vqrdmulhq_s16(l, l));
-    int16x8_t q12 = vaddq_s16(vaddq_s16(a1, vqrdmulhq_s16(c2, S)), vqrdmulhq_s16(c3, E));
-    q12 = vminq_s16(vmaxq_s16(q12, zero), vdupq_n_s16(4096));
-    return vqshlq_n_s16(q12, 3);
-}
-
-static inline void fx_taper_v16(int16x8_t chord0, int16x8_t chord1, int16x8_t raw0, int16x8_t raw1,
-                                int16x8_t mulv, const uint8_t *taper_tab, int16x8_t *o0, int16x8_t *o1)
-{
-    const int32x4_t zero = vdupq_n_s32(0), mx = vdupq_n_s32(FILM_BINS - 1);
-    int32x4_t a0 = vminq_s32(vmaxq_s32(vshrq_n_s32(vmull_s16(vget_low_s16(raw0), vget_low_s16(mulv)), 8), zero), mx);
-    int32x4_t a1 = vminq_s32(vmaxq_s32(vshrq_n_s32(vmull_high_s16(raw0, mulv), 8), zero), mx);
-    int32x4_t b0 = vminq_s32(vmaxq_s32(vshrq_n_s32(vmull_s16(vget_low_s16(raw1), vget_low_s16(mulv)), 8), zero), mx);
-    int32x4_t b1 = vminq_s32(vmaxq_s32(vshrq_n_s32(vmull_high_s16(raw1, mulv), 8), zero), mx);
-    const uint8x8_t i0 = vqmovun_s16(vqmovn_high_s32(vqmovn_s32(a0), a1));
-    const uint8x8_t i1 = vqmovun_s16(vqmovn_high_s32(vqmovn_s32(b0), b1));
-    const uint8x16_t b16 = grade_lut64_v(taper_tab, vcombine_u8(i0, i1));
-    const int16x8_t bq0 = vreinterpretq_s16_u16(vmovl_u8(vget_low_u8(b16)));
-    const int16x8_t bq1 = vreinterpretq_s16_u16(vmovl_high_u8(b16));
-    const int16x8_t t0 = vaddq_s16(vshlq_n_s16(bq0, 7), vshrq_n_s16(bq0, 1));
-    const int16x8_t t1 = vaddq_s16(vshlq_n_s16(bq1, 7), vshrq_n_s16(bq1, 1));
-    *o0 = vqrdmulhq_s16(chord0, t0);
-    *o1 = vqrdmulhq_s16(chord1, t1);
-}
-
-static inline void fx_bounds_v8(int16x8_t chord, int16x8_t dhi, int16x8_t dlo, int16x8_t span,
-                                int16x8_t fb, int16x8_t fwb, int16x8_t *lolim, int16x8_t *hilim)
-{
-    int32x4_t pl = vrshrq_n_s32(vmull_s16(vget_low_s16(chord), vget_low_s16(dhi)), 15);
-    int32x4_t ph = vrshrq_n_s32(vmull_high_s16(chord, dhi), 15);
-    const int16x8_t offhi = vqmovn_high_s32(vqmovn_s32(pl), ph);
-    pl = vrshrq_n_s32(vmull_s16(vget_low_s16(chord), vget_low_s16(dlo)), 15);
-    ph = vrshrq_n_s32(vmull_high_s16(chord, dlo), 15);
-    const int16x8_t offlo = vqmovn_high_s32(vqmovn_s32(pl), ph);
-    const int16x8_t zero = vdupq_n_s16(0), g = vdupq_n_s16(GRADE_ONE), gate = vdupq_n_s16(13056);
-    int16x8_t upper = vminq_s16(vmaxq_s16(vqsubq_s16(fwb, offhi), zero), g);   /* offhi reaches +-32766 at 200 % saturation */
-    int16x8_t lower = vminq_s16(vmaxq_s16(vqsubq_s16(fb, offlo), zero), g);
-    lower = vbslq_s16(vcgtq_s16(span, gate), lower, zero);
-    *lolim = vminq_s16(lower, upper);
-    *hilim = vmaxq_s16(lower, upper);
-}
-
-static void pixels_line_graded_neon_fx_pix(const int16_t *yb, const px_cfg_t *c, const grade_colour_t *col,
-                                           const grade_t *gr, const grade_film_tables_t *t, PX_OUT_T row)
-{
-    const int16x8_t c16 = vdupq_n_s16(16), c128 = vdupq_n_s16(128), c235 = vdupq_n_s16(235), c240 = vdupq_n_s16(240);
-    const int16x8_t blank = vdupq_n_s16(c->blank), z = vdupq_n_s16(0);
-    const int32x4_t my = vdupq_n_s32(c->my), sh = vdupq_n_s32(c->sy - 15);
-    const int16x8_t fb = vdupq_n_s16((int16_t)gr->f_fbq6), fwb = vdupq_n_s16((int16_t)gr->f_fwbq6);
-    const int16x8_t mulv = vdupq_n_s16((int16_t)gr->f_taper_mul);
-    const int16x8_t a1 = vdupq_n_s16((int16_t)gr->f_fx_a1);
-    const int16x8_t c2 = vdupq_n_s16((int16_t)gr->f_fx_c2);
-    const int16x8_t c3 = vdupq_n_s16((int16_t)gr->f_fx_c3);
-    for (int g = 0; g < CVBS_PX_GROUPS; g += 2) {
-        const int16x8_t raw0 = grade_luma_raw_v3(yb, c, g, blank, my, sh);
-        const int16x8_t raw1 = grade_luma_raw_v3(yb, c, g + 1, blank, my, sh);
-        int16x8_t fY0, fY1;
-        grade_lut_q6_v16(raw0, raw1, t, &fY0, &fY1);
-        int16x8_t lo0 = z, lo1 = z, cb0 = z, cb1 = z, cr0 = z, cr1 = z, hi0 = z, hi1 = z, dl0 = z, dl1 = z;
-        if (col) {
-            lo0 = grade_gather_v(col->lo, c, g); lo1 = grade_gather_v(col->lo, c, g + 1);
-            cb0 = grade_gather_v(col->cb, c, g); cb1 = grade_gather_v(col->cb, c, g + 1);
-            cr0 = grade_gather_v(col->cr, c, g); cr1 = grade_gather_v(col->cr, c, g + 1);
-            hi0 = grade_gather_v(col->dhi, c, g); hi1 = grade_gather_v(col->dhi, c, g + 1);
-            dl0 = grade_gather_v(col->dlo, c, g); dl1 = grade_gather_v(col->dlo, c, g + 1);
-        }
-        int16x8_t sp0, sp1;
-        int16x8_t chord0 = fx_chord_cubic_v8(raw0, hi0, dl0, a1, c2, c3, &sp0);
-        int16x8_t chord1 = fx_chord_cubic_v8(raw1, hi1, dl1, a1, c2, c3, &sp1);
-        int16x8_t chord0t, chord1t;
-        fx_taper_v16(chord0, chord1, raw0, raw1, mulv, t->taper, &chord0t, &chord1t);
-        chord0 = chord0t; chord1 = chord1t;
-        int16x8_t lol0, hil0, lol1, hil1;
-        fx_bounds_v8(chord0, hi0, dl0, sp0, fb, fwb, &lol0, &hil0);
-        fx_bounds_v8(chord1, hi1, dl1, sp1, fb, fwb, &lol1, &hil1);
-        int16x8_t y0 = vminq_s16(vmaxq_s16(fY0, lol0), hil0);
-        int16x8_t y1 = vminq_s16(vmaxq_s16(fY1, lol1), hil1);
-        y0 = vqaddq_s16(y0, vqrdmulhq_s16(lo0, chord0));
-        y1 = vqaddq_s16(y1, vqrdmulhq_s16(lo1, chord1));
-        const uint16x8_t ksum = vpaddq_u16(vreinterpretq_u16_s16(chord0), vreinterpretq_u16_s16(chord1));
-        const int16x8_t kavg = vreinterpretq_s16_u16(vrshrq_n_u16(ksum, 1));
-        const int16x8_t cbs = vpaddq_s16(cb0, cb1), crs = vpaddq_s16(cr0, cr1);
-        int16x8_t cb = vrshrq_n_s16(vqrdmulhq_s16(cbs, kavg), 5);
-        int16x8_t cr = vrshrq_n_s16(vqrdmulhq_s16(crs, kavg), 5);
-        y0 = vminq_s16(vmaxq_s16(vaddq_s16(vqrdmulhq_n_s16(y0, 440), c16), c16), c235);
-        y1 = vminq_s16(vmaxq_s16(vaddq_s16(vqrdmulhq_n_s16(y1, 440), c16), c16), c235);
-        vst1q_u8(row.y + 8 * g, vcombine_u8(vqmovun_s16(y0), vqmovun_s16(y1)));
-        vst1_u8(row.cb + 4 * g, vqmovun_s16(vminq_s16(vmaxq_s16(vaddq_s16(cb, c128), c16), c240)));
-        vst1_u8(row.cr + 4 * g, vqmovun_s16(vminq_s16(vmaxq_s16(vaddq_s16(cr, c128), c16), c240)));
-    }
-}
-#endif
-
-/* One output line under one grade. Neutral settings, and saturation 0 without a tone change (as a
- * grey line), take pixels_line_neutral() unchanged. */
-static void pixels_line(const int16_t *yb, const px_cfg_t *c, const int16_t *dr, const int16_t *dg,
-                        const int16_t *db, PX_OUT_T row)
-{
-    grade_t gr;
-    grade_read(&gr);
-    if (!gr.chroma) dr = NULL;
-    if (gr.tone == TONE_NONE && (!dr || gr.chroma == GRADE_UNIT)) {
-        pixels_line_neutral(yb, c, dr, dg, db, row);
-        return;
-    }
-#ifdef CVBS_OUT_YUV
-    grade_colour_t col;
-    if (dr) grade_colour(c, dr, dg, db, &gr, &col);
-    if (gr.f_fixed) {
-#if CVBS_NEON
-        if (c->simd) {
-            pixels_line_graded_neon_fx_pix(yb, c, dr ? &col : NULL, &gr, &gr.film_tab, row);
-            return;
-        }
-#endif
-        pixels_line_graded_fx(yb, c, dr ? &col : NULL, &gr, &gr.film_tab, row);
-        return;
-    }
-#if CVBS_NEON
-    if (c->simd) {
-        pixels_line_graded_neon(yb, c, dr ? &col : NULL, &gr, row);
-        return;
-    }
-#endif
-    pixels_line_graded(yb, c, dr ? &col : NULL, &gr, row);
-#else
-    pixels_line_graded_argb(yb, c, dr, dg, db, &gr, row);
-#endif
 }
 
 /* ====================================================================================
@@ -1982,6 +1491,9 @@ void fm_cvbs_init(fm_cvbs_demod_t *d, uint32_t sample_rate_hz, int enable_color)
 #endif
 
     line_tables_init(d);
+#ifdef CVBS_OUT_YUV
+    for (int i = 0; i < 2; i++) film_fit(&d->film_fit[i], &FILM_SHAPE[i]);
+#endif
 
     /* Sync path runs at ~3.84 MSPS: decimate by a power of two */
     d->dec = (sample_rate_hz < 5500000u) ? 1 : (sample_rate_hz < 11000000u) ? 2
@@ -2472,6 +1984,10 @@ static void decode_scanline(fm_cvbs_demod_t *d, const int16_t *line, int avail, 
     pc.cbase = d->pc_base[si];
     pc.cidx  = d->pc_idx[si];
     pc.simd  = d->px_simd[si];
+    pc.film  = 0;
+#ifdef CVBS_OUT_YUV
+    if (d->film == CVBS_FILM_SOFT || d->film == CVBS_FILM_STRONG) pc.film = &d->film_fit[d->film - 1];
+#endif
     {
         /* Black is the blanking level in NTSC too: FPV cameras send no 7.5 IRE setup, and taking it off cut their shadows */
         const float b = blank_avg * Q13_F;

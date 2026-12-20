@@ -25,26 +25,25 @@ test("the quick bar and the Status menu's row open the channel list", () => {
 
 test("the settings keep flat keys and gain section metadata and glyphs", () => {
   const manifest = JSON.parse(readFileSync(join(MOD, "mod.json"), "utf8"));
-  const pictureGlyphs = { picture_tuning: "picture", saturation: "saturation", contrast: "contrast",
-    brightness: "brightness", gamma: "gamma", film: "film", picture_calm: "calm" };
+  const pictureGlyphs = { film: "film", picture_calm: "calm" };
   // "film" is in the host contract since 7cac515c, before the row glyphs above (1d868640), so every host
   // that accepts those accepts it; "hud" and "filter" came later (f647a739), hence the section glyphs below.
-  const portableGlyphs = new Set(["picture", "saturation", "contrast", "brightness", "gamma", "film", "calm", "display", "settings"]);
-  assert.equal(manifest.sections?.picture?.label, "Picture tuning");
+  const portableGlyphs = new Set(["picture", "film", "calm", "display", "settings"]);
+  assert.equal(manifest.sections?.picture?.label, "Picture");
   assert.equal(manifest.sections?.picture?.glyph, "picture");
-  assert.equal(manifest.sections?.picture?.summary, "Colour, tone, film and calm");
-  assert.equal(manifest.sections?.picture?.hint, "On to adjust the picture");
+  assert.equal(manifest.sections?.picture?.summary, "Film look and calm");
+  assert.equal(manifest.sections?.picture?.hint, undefined, "nothing on the page is hidden");
+  assert.deepEqual(Object.keys(manifest.config).filter((k) => manifest.config[k].section === "picture"),
+    Object.keys(pictureGlyphs));
   for (const [key, glyph] of Object.entries(pictureGlyphs)) {
     assert.ok(manifest.config?.[key], `${key} stays in the flat config`);
     assert.equal(manifest.config[key].section, "picture", key);
     assert.equal(manifest.config[key].glyph, glyph, key);
+    assert.equal(manifest.config[key].when, undefined, `${key} is always shown`);
     assert.ok(portableGlyphs.has(glyph), `${key} uses a glyph older hosts know`);
   }
-  for (const key of ["contrast", "brightness", "gamma"])
-    assert.deepEqual(manifest.config?.[key]?.when, { picture_tuning: ["On"], film: ["Off"] }, key);
-  assert.deepEqual(manifest.config?.film?.when, { picture_tuning: ["On"] });
-  assert.deepEqual(manifest.config?.saturation?.when, { picture_tuning: ["On"] });
-  assert.deepEqual(manifest.config?.picture_calm?.when, { picture_tuning: ["On"] });
+  for (const key of ["picture_tuning", "saturation", "contrast", "brightness", "gamma"])
+    assert.equal(manifest.config?.[key], undefined, `${key} is gone`);
   assert.equal(manifest.sections?.hud?.label, "Reception HUD");
   assert.equal(manifest.sections?.hud?.glyph, "display");
   for (const key of ["hud_side", "hud_vpos", "hud_size"])

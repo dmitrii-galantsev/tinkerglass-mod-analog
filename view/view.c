@@ -1011,8 +1011,6 @@ static int g_set_read;                  /* atomic: g_set_next holds a reading no
 static void settings_fetch(void) {
     if (__atomic_load_n(&g_set_read, __ATOMIC_ACQUIRE)) return;
     settings_read(TG_PATH_CONFIG "/" SETTINGS_FILE, &g_set_next);
-    /* Keep the gamma fit off the decoder thread. */
-    fm_cvbs_grade_set(g_set_next.saturation, g_set_next.contrast, g_set_next.brightness, g_set_next.gamma, g_set_next.film);
     __atomic_store_n(&g_set_read, 1, __ATOMIC_RELEASE);
 }
 
@@ -1150,9 +1148,9 @@ int main(int argc, char **argv) {
     g_height = set.shape == PIC_SHAPE_2X ? PIC_2X_H : PIC_H;
     picture_init(g_width, g_height);
     fm_cvbs_init(&D, RADIO_RATE, 1);
-    settings_apply(&set, &D.despike, &D.steady_black, &g_calm, &g_lowpass, &D.flywheel, &g_hold_lost, &g_picture_calm, &D.chroma_lp);
+    settings_apply(&set, &D.despike, &D.steady_black, &g_calm, &g_lowpass, &D.flywheel, &g_hold_lost, &g_picture_calm, &D.chroma_lp,
+                   &D.film);
     D.no_weak = !set.weak_picture;
-    fm_cvbs_grade_set(set.saturation, set.contrast, set.brightness, set.gamma, set.film);
     if (screen_open(g_width, g_height, still_wanted) < 0) goto out;
     if (g_status) {
         const char *root = getenv("TG_RUN_ROOT");
@@ -1256,7 +1254,8 @@ int main(int argc, char **argv) {
             if (__atomic_load_n(&g_set_read, __ATOMIC_ACQUIRE)) {
                 set = g_set_next;
                 __atomic_store_n(&g_set_read, 0, __ATOMIC_RELEASE);
-                settings_apply(&set, &D.despike, &D.steady_black, &g_calm, &g_lowpass, &D.flywheel, &g_hold_lost, &g_picture_calm, &D.chroma_lp);
+                settings_apply(&set, &D.despike, &D.steady_black, &g_calm, &g_lowpass, &D.flywheel, &g_hold_lost, &g_picture_calm,
+                               &D.chroma_lp, &D.film);
                 D.no_weak = !set.weak_picture;
             }
             later_call(LATER_READ, settings_fetch);

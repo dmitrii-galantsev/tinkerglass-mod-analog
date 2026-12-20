@@ -7,13 +7,13 @@ to solder: **ANALOG** is one more aircraft in the stock Select Aircraft menu.
 VTX ))) the goggles' O4 radio ─ receive hook ─USB─► analog_view ─ FM, NTSC/PAL ─► VIDEO0, below the stock UI
 ```
 
-Status: **experimental picture controls**, the clean picture for Screen Cast (30 or 60 fps), recording by Back
+Status: **an experimental film look and picture calm**, the clean picture for Screen Cast (30 or 60 fps), recording by Back
 twice or at sync lock, and the Audience (with a scan of every channel that puts the live ones on tiles, and a speed pass: a sweep that
 backs off, a dwell cut to what the radio allows, no radio reload on opening, a 3-tile layout), on upstream Analog
 0.7.0 (the radio's small pieces and its naps between them), as 0.7.0+tg.21. Upstream 0.7.0's streaming ran on the goggles on 2026-12-19 on noise only (10 and 20 MHz, 4 to 7 minutes each, 0 radio restarts; no PAL, no transmitter). Recording by itself ran on one Goggles 3 (firmware 01.00.1600) on a flight on 2026-12-19, cable unplugged: it started the recording at sync lock and stopped it when the signal went (the mod's log: "the picture locked" at 23:53:05 UTC, "the signal is gone" at 23:56:40 UTC), and the file is 214.40 s, 12851 frames, 1080p at 59.94 fps. The Audience tiles with a
 real picture were seen by the owner on 2026-12-19; every Audience speed number (visits a second, time to find a
-pilot, open and pick times) is from host simulation, not measured on the goggles. Keep the controls neutral outside bench tests. Goggles 3 with firmware 01.00.1600 (build 38460) only. On anything else the mod changes
-nothing. For upstream validation without these controls, see
+pilot, open and pick times) is from host simulation, not measured on the goggles. Keep `film` and `picture_calm` Off outside bench tests. Goggles 3 with firmware 01.00.1600 (build 38460) only. On anything else the mod changes
+nothing. For upstream validation without these settings, see
 [docs/safety.md](https://github.com/tinkerglass-org/tinkerglass/blob/main/docs/safety.md).
 
 ## Using it
@@ -84,28 +84,22 @@ O4's link, battery and connection displays are hidden while analog is on.
 
 In More > tinkerglass > Mods > Analog FPV (or `tg config analog key=value`):
 
-Picture controls apply before the 8-bit pixel pack and temporal filtering. Neutral settings
-use the original decoder. Lower contrast can recover levels the final pack would otherwise
-clip, but not detail already lost in the camera or receiver. On the goggles the mod page has a
-row per group: **Picture tuning** (`picture_tuning` first, then the six controls with their own
-icons), **Reception HUD** (`hud_side`, `hud_vpos`, `hud_size`, its row showing the side),
+On the goggles the mod page has a row per group: **Picture** (`film` and `picture_calm`, its row
+showing how many are on), **Reception HUD** (`hud_side`, `hud_vpos`, `hud_size`, its row showing the side),
 **Audience** (`audience_channels`, `audience_tiles`, `audience_dwell`, `audience_colour`),
 **Signal filters** (`click_filter`, `channel_filter`, `steady_black`, `weak_picture`,
 `sync_flywheel`, `hold_lost_lines`, `temporal_filter`, `search_on_open`, `cp_offload`, its row
 showing how many are active); `auto_rec`, `bandwidth`, `antennas` and `picture_shape` stay on
-the mod's own page. Switched Off,
-the six picture controls are hidden (a muted hint says so) and the picture is the stock one,
-bit for bit, whatever they hold; they keep their values for the next time it is On. With `film`
-On, `contrast`, `brightness` and `gamma` are hidden too and keep their values for `film=Off`.
+the mod's own page.
+
+`picture_tuning`, `saturation`, `contrast`, `brightness` and `gamma` are gone (0.7.0+tg.22). A
+saved file that still has them loads without an error: they have no effect and stay in the file
+until `tg config analog --unset=picture_tuning,saturation,contrast,brightness,gamma`. `picture_tuning=Off`
+used to switch `film` and `picture_calm` off too; now each applies by its own value.
 
 | Setting | Default | What it does |
 |---|---|---|
-| `picture_tuning` | Off | `On` shows and applies the six settings below (`saturation`, `contrast`, `brightness`, `gamma`, `film`, `picture_calm`). `Off`: the stock picture. Applies at once. |
-| `saturation` | 100% | Colour strength from grey (0%) to double (200%). |
-| `contrast` | 100% | Compress or expand the range around mid-grey (0–200%). |
-| `brightness` | 0% | Shift levels by up to a quarter of the black-to-white range (−100% to +100%). |
-| `gamma` | 100% | Darken midtones below 100% or lift them above it (50–200%). |
-| `film` | Off | `Soft` or `Strong` applies a film-like S curve and hue-preserving chroma roll-off. It replaces `contrast`, `brightness` and `gamma`, whose rows are hidden while it is On and whose values return at `Off`. `saturation` and `picture_calm` still apply. `Off` is the picture as before, bit for bit. Applies at once. |
+| `film` | Off | `Soft` or `Strong` applies a film-like S curve and hue-preserving chroma roll-off. `Off` is the picture as before, bit for bit. Applies at once. |
 | `auto_rec` | on | `On`: starts a recording when the picture locks (`link` and `video`) and stops it after 5 s without lock, or when analog ends. A recording started by hand is never stopped by itself; stopped by hand (Back twice or a press), it stays stopped until the signal has been gone. `Off`: only by hand. Back pushed twice over the picture starts or stops a recording; another mod may ask through `rec-toggle` in the mod's data directory (`on`, `off`, or empty to toggle). |
 | `bandwidth` | 20 MHz | 20 MHz has less grain and stronger colour on a weak link; 10 MHz leaves the radio more spare time. The picture starts again within a second when it changes. |
 | `antennas` | All four | All four antennas combined on the goggles, the best two, or the best one alone. The picture starts again within a second when it changes. |

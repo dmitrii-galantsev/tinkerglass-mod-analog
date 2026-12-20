@@ -52,15 +52,20 @@ typedef enum {
 #define CVBS_CLICK_SPIKES   1   /* one sample of frequency far outside both neighbours: their mean */
 #define CVBS_CLICK_IMPULSES 2   /* one sample of phase whose steps in and out disagree: midway */
 
-/* Film look: Off, Soft or Strong. On replaces the legacy tone curve with an S curve and
- * hue-preserving chroma roll-off; saturation still applies. */
-enum { CVBS_FILM_OFF = 0, CVBS_FILM_SOFT = 1, CVBS_FILM_STRONG = 2 };
+#define CVBS_FILM_OFF       0
+#define CVBS_FILM_SOFT      1
+#define CVBS_FILM_STRONG    2
+#define CVBS_FILM_BINS      64  /* luma table bins: one four-register TBL per byte plane */
 
-/* The picture grade of every decoder in the process, before the 8-bit pixel pack; percent, clamped
- * to the settings' ranges; film is CVBS_FILM_*. Not reentrant: one caller at a time (startup, then
- * the settings thread). 100 % saturation, contrast and gamma with 0 brightness and film Off keep the
- * decoder's ungraded output bit for bit. */
-void fm_cvbs_grade_set(int saturation, int contrast, int brightness, int gamma, int film);
+/* One strength of the film look, fitted by fm_cvbs_init() */
+typedef struct {
+    uint8_t base_lo[CVBS_FILM_BINS], base_hi[CVBS_FILM_BINS];  /* Q6 luma at the bins' starts, byte planes */
+    uint8_t slope[CVBS_FILM_BINS];      /* half the Q6 rise over the bin, rounded down */
+    uint8_t taper[CVBS_FILM_BINS];      /* Q8 chroma gain in the shadows */
+    int16_t black, white;               /* Q6 luma of the curve's ends */
+    int16_t taper_mul;                  /* taper bin = Q6 luma * taper_mul >> 8 */
+    int16_t a1, c2, c3;                 /* the curve's chord between two lumas: Q12, Q13, Q14 */
+} cvbs_film_t;
 
 typedef struct {
     /* Configuration */
@@ -70,6 +75,7 @@ typedef struct {
     int      despike;          /* click filter of the phase8 path: CVBS_CLICK_* (default CVBS_CLICK_SPIKES) */
     int      steady_black;     /* 1 = each line takes the smoothed blanking level instead of its own back porch's */
     int      flywheel;         /* 1 = line and field flywheel (pulses only where predicted; default), 0 = any pulse */
+    int      film;             /* CVBS_FILM_*: the film look of the YUV pixel pack (default off) */
     int      chroma_lp;        /* 1 = a further [1 2 1] low-pass on each line's chroma samples (picture_calm) */
     cvbs_std_t force_std;      /* CVBS_STD_AUTO, NTSC, or PAL */
 
@@ -157,6 +163,7 @@ typedef struct {
     uint16_t pc_base[2][CVBS_PX_GROUPS];    /* nearest chroma sample per pixel, same layout */
     uint8_t  pc_idx[2][CVBS_PX_GROUPS][16];
     int      px_simd[2];                /* table offsets fit the vector kernel */
+    cvbs_film_t film_fit[2];            /* CVBS_FILM_SOFT and CVBS_FILM_STRONG */
 
     /* ---- Line decoder running state ---- */
     float    sync_h_ema;       /* smoothed sync pulse height (sync tip -> blanking) */

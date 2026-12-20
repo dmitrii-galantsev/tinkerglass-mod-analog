@@ -5,7 +5,7 @@
   "name": "Analog FPV",
   "version": "0.7.0+tg.21",
   "summary": "Analog 5.8 GHz video, received by the goggles' own radio.",
-  "description": "Analog video via the goggles' own O4 radio, no receiver module. Combines all four antennas for a steadier picture on weak links. Adds ANALOG to the Select Aircraft menu. Experimental picture controls. Goggles 3, firmware 01.00.1600 only.",
+  "description": "Analog video via the goggles' own O4 radio, no receiver module. Combines all four antennas for a steadier picture on weak links. Adds ANALOG to the Select Aircraft menu. Experimental film look and picture calm. Goggles 3, firmware 01.00.1600 only.",
   "authors": [
     {
       "name": "MacieGx",
@@ -167,100 +167,6 @@
       "live": true,
       "help": "4:3 fills 1440x1080; 16:9 fills the whole width for a wide camera. Native 2x centres 1280x960 with doubled pixels across and exact 2x NTSC height (4:3 on PAL), keeping the OSD crisp. The picture starts again a second or two later."
     },
-    "picture_tuning": {
-      "type": "enum",
-      "label": "Picture tuning",
-      "section": "picture",
-      "glyph": "picture",
-      "default": "Off",
-      "options": [
-        "Off",
-        "On"
-      ],
-      "live": true,
-      "help": "Your own picture adjustments, shown below while this is On. Film look hides Contrast, Brightness and Gamma while it is On. Off: the stock picture, whatever they are set to (they keep their values)."
-    },
-    "saturation": {
-      "type": "int",
-      "label": "Saturation",
-      "section": "picture",
-      "glyph": "saturation",
-      "default": 100,
-      "min": 0,
-      "max": 200,
-      "step": 5,
-      "unit": "%",
-      "live": true,
-      "help": "Colour strength around neutral grey. 100 is unchanged, lower is less saturated, 0 is black and white, and higher is stronger. Applied to fixed-point chroma before the 8-bit pixel pack. Applies at once.",
-      "when": {
-        "picture_tuning": [
-          "On"
-        ]
-      }
-    },
-    "contrast": {
-      "type": "int",
-      "label": "Contrast",
-      "section": "picture",
-      "glyph": "contrast",
-      "default": 100,
-      "min": 0,
-      "max": 200,
-      "step": 5,
-      "unit": "%",
-      "live": true,
-      "help": "Luma contrast around the middle of the video range. 100 is unchanged; lower compresses the tones and higher expands them. The fixed-point map keeps shadow and highlight headroom before final clipping at black and white. Applies at once.",
-      "when": {
-        "picture_tuning": [
-          "On"
-        ],
-        "film": [
-          "Off"
-        ]
-      }
-    },
-    "brightness": {
-      "type": "int",
-      "label": "Brightness",
-      "section": "picture",
-      "glyph": "brightness",
-      "default": 0,
-      "min": -100,
-      "max": 100,
-      "step": 5,
-      "unit": "%",
-      "live": true,
-      "help": "Lifts or lowers the whole picture without changing its contrast, in the fixed-point stage before the 8-bit pixel pack. 0 is unchanged; 100 lifts it by a quarter of the range from black to white. Applies at once.",
-      "when": {
-        "picture_tuning": [
-          "On"
-        ],
-        "film": [
-          "Off"
-        ]
-      }
-    },
-    "gamma": {
-      "type": "int",
-      "label": "Gamma",
-      "section": "picture",
-      "glyph": "gamma",
-      "default": 100,
-      "min": 50,
-      "max": 200,
-      "step": 5,
-      "unit": "%",
-      "live": true,
-      "help": "Redistributes midtones while keeping black and white fixed. 100 is unchanged, higher brightens midtones and lower darkens them. The fixed-point map includes highlight headroom, but cannot recover detail clipped at the camera, radio or earlier decoder stages. Applies at once.",
-      "when": {
-        "picture_tuning": [
-          "On"
-        ],
-        "film": [
-          "Off"
-        ]
-      }
-    },
     "film": {
       "type": "enum",
       "label": "Film look",
@@ -273,12 +179,7 @@
         "Strong"
       ],
       "live": true,
-      "help": "Soft or Strong applies a film-like S curve and hue-preserving chroma roll-off. While either is on, Contrast, Brightness and Gamma are hidden and keep their values for Off. Saturation and Picture calm still apply. Applies at once.",
-      "when": {
-        "picture_tuning": [
-          "On"
-        ]
-      }
+      "help": "Soft or Strong applies a film-like S curve and hue-preserving chroma roll-off. Off is the stock picture. Applies at once."
     },
     "picture_calm": {
       "type": "enum",
@@ -292,12 +193,7 @@
         "Colour + edges"
       ],
       "live": true,
-      "help": "Experimental. Colour: less colour speckle, most in dark areas, with a narrower colour filter, colour mixed with the frame before where the picture stands still, and less colour in near black. Colour + edges: also takes the bright and dark bands many cameras' sharpening puts along horizontal edges; OSD text is left alone. Applies from the next field.",
-      "when": {
-        "picture_tuning": [
-          "On"
-        ]
-      }
+      "help": "Experimental. Colour: less colour speckle, most in dark areas, with a narrower colour filter, colour mixed with the frame before where the picture stands still, and less colour in near black. Colour + edges: also takes the bright and dark bands many cameras' sharpening puts along horizontal edges; OSD text is left alone. Applies from the next field."
     },
     "hud_side": {
       "type": "enum",
@@ -467,10 +363,10 @@
   },
   "sections": {
     "picture": {
-      "label": "Picture tuning",
+      "label": "Picture",
       "glyph": "picture",
-      "summary": "Colour, tone, film and calm",
-      "hint": "On to adjust the picture"
+      "summary": "Film look and calm",
+      "count": true
     },
     "hud": {
       "label": "Reception HUD",
