@@ -1,6 +1,6 @@
 // The film look: with it Off the decoded fields are main's bit for bit, and a change applies from the next field;
-// Soft and Strong are an S curve that keeps black and white, a colour roll-off that keeps the hue, keep channels
-// past white and black that the stock pack clips, and the NEON kernel gives the C kernel's bits (in qemu-aarch64);
+// Soft and Strong are the designed flat curve, rolling grey and colour past white and black off instead of cutting
+// them, with the hue kept, and the NEON kernel gives the C kernel's bits (in qemu-aarch64);
 // picture_calm gives the fields it gave before picture tuning went.
 // Run: pnpm test (or tsx --test mods/analog/test/film.test.ts)
 import assert from "node:assert/strict";

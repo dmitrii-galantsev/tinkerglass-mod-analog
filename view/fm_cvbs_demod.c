@@ -808,23 +808,24 @@ static inline void yuv16(uint8x16_t b, uint8x16_t g, uint8x16_t r, uint8_t *y, u
 
 #ifdef CVBS_OUT_YUV
 /* ---- Film look ----
- * Luma goes through an S curve: a cubic in display gamma pivoting near 18 % grey, between a lifted black and a
- * lowered white. Colour is scaled by the curve's chord between the pixel's lowest and highest channel, so it fades
- * where the curve flattens and the hue stays; a taper takes a little more out of the deep shadows. It works on the
- * decoder's levels before the 8-bit pack: luma in Q6, saturated once and held between black and white, and the colour
- * offsets unclipped, so a channel past white or black keeps its own level where the stock pack clips it. Q6 luma: 0
- * black, FILM_ONE white. */
+ * The tone of an analog receiver on a monitor: luma through a line of gain g around c, its ends rolled off into black
+ * and white instead of cut, from the decoder's levels before the 8-bit pack (64 bins over -64 to +448 codes), so
+ * levels past white and black keep their gradation. Colour is scaled by a gain between the pixel's lowest and highest
+ * channel, the same for Cb and Cr (the hue stays), and the pixel's luma is held so that no channel passes black or
+ * white; a taper takes a little more colour out of the deep shadows. Q6 luma: 0 black, FILM_ONE white. */
 #define FILM_ONE       (255 * 64)
-#define FILM_BIN_SHIFT 8                /* 64 bins of 256 cover FILM_ONE */
+#define FILM_OFS       4096             /* the table starts 64 codes below black */
+#define FILM_BIN_SHIFT 9                /* 64 bins of 512 cover -FILM_OFS .. 32767 - FILM_OFS */
 #define FILM_SPREAD    (FILM_ONE * 4 / 5)   /* channels spread less: the lower bound is black */
 #define FILM_KY        9761289          /* Q31 of 1 / 220, the converter's luma weights' sum */
 
-/* f(x) = b + (w - b)(c1 x + c2 x^2 + c3 x^3), c1..c3 from the strength c and the highlight lift glow; the shadow
- * taper is 1 - as (1 - smoothstep(x / ys)) */
-typedef struct { float c, glow, b, w, as, ys; } film_shape_t;
+/* Tone: v = c + g (x - c), rolled off below kl and above 1 - kh by u / sqrt(1 + u^2), so it nears 0 and 1 without
+ * reaching them. Colour gain: the chord of a cubic whose slope is cmid at mid grey and cmid - cq at black and white.
+ * Shadow taper: 1 - as (1 - smoothstep(x / ys)). */
+typedef struct { float g, c, kl, kh, cmid, cq, as, ys; } film_shape_t;
 static const film_shape_t FILM_SHAPE[2] = {
-    { 0.65f, 0.15f, 0.005f, 0.978f, 0.10f, 0.20f },     /* Soft */
-    { 1.00f, 0.35f, 0.010f, 0.958f, 0.15f, 0.25f },     /* Strong */
+    { 0.82f, 0.40f, 0.06f, 0.15f, 1.00f, 0.30f, 0.10f, 0.20f },     /* Soft */
+    { 0.72f, 0.38f, 0.06f, 0.20f, 1.00f, 0.35f, 0.10f, 0.20f },     /* Strong */
 };
 
 static inline int32_t film_clamp(int32_t v, int32_t lo, int32_t hi)
@@ -844,40 +845,38 @@ static int32_t film_round(double v)
     return r;
 }
 
-/* Explicit FMAs: the tables do not depend on whether the compiler contracts */
-static float film_curve(float x, const float k[3], const film_shape_t *s)
+static double film_knee(double u)
 {
-    if (x < 0.0f) x = 0.0f;
-    if (x > 1.0f) x = 1.0f;
-    const float q = __builtin_fmaf(__builtin_fmaf(k[2], x, k[1]), x, k[0]) * x;
-    return __builtin_fmaf(s->w - s->b, q, s->b);
+    return u / __builtin_sqrt(1.0 + u * u);
 }
 
-/* The slope of the last bin, which ends at white 192 units in, is scaled to a whole bin. The slope is half the rise,
- * rounded down, so a bin never passes the next one's start. */
+static double film_tone(double x, const film_shape_t *s)
+{
+    const double v = s->c + s->g * (x - s->c), lo = s->kl, hi = 1.0 - s->kh;
+    if (v > hi) return hi + s->kh * film_knee((v - hi) / s->kh);
+    if (v < lo) return lo - lo * film_knee((lo - v) / lo);
+    return v;
+}
+
+/* The slope of a bin is a quarter of its rise, rounded down, so a bin never passes the next one's start. */
 static void film_fit(cvbs_film_t *f, const film_shape_t *s)
 {
-    const double m = 0.4586564468643811;       /* 0.18^(1 / 2.2): 18 % grey in display gamma */
-    const double c1 = 1.0 - 1.4 * s->c * m, c2 = 1.4 * s->c * (1.0 + m) + 0.1 * s->glow, c3 = -1.4 * s->c;
-    const float k[3] = { (float)c1, (float)c2, (float)c3 };
-    const double unit = FILM_ONE / 16384.0, span = (double)s->w - s->b;
-    f->black = (int16_t)film_clamp(film_round(s->b * (double)FILM_ONE), 0, FILM_ONE);
-    f->white = (int16_t)film_clamp(film_round(film_curve(1.0f, k, s) * (double)FILM_ONE), 0, FILM_ONE);
-    f->a1 = (int16_t)film_round(span * c1 * 4096.0);
-    f->c2 = (int16_t)film_clamp(film_round(span * c2 / unit * 8192.0), -32768, 32767);
-    f->c3 = (int16_t)film_clamp(film_round(span * c3 / (unit * unit) * 16384.0), -32768, 32767);
+    const double unit = FILM_ONE / 16384.0, c1 = (double)s->cmid - s->cq, c2 = 2.0 * s->cq, c3 = -4.0 / 3.0 * s->cq;
+    f->black = 0;
+    f->white = FILM_ONE;
+    f->a1 = (int16_t)film_round(c1 * 4096.0);
+    f->c2 = (int16_t)film_clamp(film_round(c2 / unit * 8192.0), -32768, 32767);
+    f->c3 = (int16_t)film_clamp(film_round(c3 / (unit * unit) * 16384.0), -32768, 32767);
     f->taper_mul = (int16_t)film_round(1.0f / s->ys);
     int end[CVBS_FILM_BINS + 1];
     for (int i = 0; i <= CVBS_FILM_BINS; i++) {
-        const float x = (float)((double)(i << FILM_BIN_SHIFT) / FILM_ONE);
-        end[i] = film_clamp(film_round(film_curve(x, k, s) * (float)FILM_ONE), 0, FILM_ONE);
+        const double x = (double)((i << FILM_BIN_SHIFT) - FILM_OFS) / FILM_ONE;
+        end[i] = film_clamp(film_round(film_tone(x, s) * FILM_ONE), 0, FILM_ONE);
     }
     for (int i = 0; i < CVBS_FILM_BINS; i++) {
         f->base_lo[i] = (uint8_t)end[i];
         f->base_hi[i] = (uint8_t)(end[i] >> 8);
-        int rise = end[i + 1] - end[i];
-        if (i == CVBS_FILM_BINS - 1) rise = rise * (1 << FILM_BIN_SHIFT) / (FILM_ONE - (i << FILM_BIN_SHIFT));
-        f->slope[i] = (uint8_t)film_clamp(rise / 2, 0, 255);
+        f->slope[i] = (uint8_t)film_clamp((end[i + 1] - end[i]) / 4, 0, 255);
         float t = ((float)(4 * i) + 1.5f) / 255.0f;
         if (t > 1.0f) t = 1.0f;
         const float smooth = t * t * __builtin_fmaf(-2.0f, t, 3.0f);
@@ -929,18 +928,20 @@ static void film_colour(const px_cfg_t *c, const int16_t *dr, const int16_t *dg,
     }
 }
 
-/* Q6 luma of a pixel, saturated once; the gain my 2^sy as a rounding shift by 15 - sy, then clamped to black..white */
+/* Q6 luma of a pixel, saturated once; the gain my 2^sy as a rounding shift by 15 - sy */
 static inline int32_t film_luma(const int16_t *p, int16_t w, const px_cfg_t *c)
 {
     const int sh = 15 - c->sy;
     const int64_t d = (int64_t)(p[0] - c->blank) + ((qsub16(p[1], p[0]) * w + 0x4000) >> 15);
-    return film_clamp(sat16((int32_t)((d * c->my + (1LL << (sh - 1))) >> sh)), 0, FILM_ONE);
+    return sat16((int32_t)((d * c->my + (1LL << (sh - 1))) >> sh));
 }
 
-static inline int32_t film_table(int32_t y, const cvbs_film_t *f)
+/* The tone of the unclamped luma; a bin's fraction keeps 8 of its 9 bits */
+static inline int32_t film_table(int32_t raw, const cvbs_film_t *f)
 {
-    const int i = y >> FILM_BIN_SHIFT, frac = y & ((1 << FILM_BIN_SHIFT) - 1);
-    return (f->base_lo[i] | f->base_hi[i] << 8) + ((f->slope[i] * frac + 64) >> 7);
+    const int32_t e = film_clamp(raw + FILM_OFS, 0, 32767);
+    const int i = e >> FILM_BIN_SHIFT, frac = (e >> 1) & 255;
+    return (f->base_lo[i] | f->base_hi[i] << 8) + ((f->slope[i] * frac + 32) >> 6);
 }
 
 /* The curve's chord between the clamped lowest and highest channel, Q15 in [0, 1]: its exact secant from the cubic,
@@ -958,8 +959,9 @@ static inline int32_t film_chord(int32_t y, int32_t m, int32_t l, const cvbs_fil
 }
 
 /* One pixel's Q6 luma: the curve, held between the bounds that keep its channels from passing black and white */
-static inline int32_t film_pixel(int32_t y, int32_t hi, int32_t lo, int32_t dy, int32_t *chord, const cvbs_film_t *f)
+static inline int32_t film_pixel(int32_t raw, int32_t hi, int32_t lo, int32_t dy, int32_t *chord, const cvbs_film_t *f)
 {
+    const int32_t y = film_clamp(raw, 0, FILM_ONE);
     const int32_t m = film_clamp(y + hi, 0, FILM_ONE), l = film_clamp(y + lo, 0, FILM_ONE);
     const int32_t k = film_chord(y, m, l, f);
     int32_t upper = film_clamp(f->white - ((k * hi + 16384) >> 15), 0, FILM_ONE);
@@ -971,7 +973,7 @@ static inline int32_t film_pixel(int32_t y, int32_t hi, int32_t lo, int32_t dy, 
         upper = s;
     }
     *chord = k;
-    return sat16(film_clamp(film_table(y, f), lower, upper) + q15mul(dy, k));
+    return sat16(film_clamp(film_table(raw, f), lower, upper) + q15mul(dy, k));
 }
 
 /* The reference for the NEON kernel, which gives the same bits */
@@ -1007,8 +1009,7 @@ static inline int16x8_t film_luma_v(const int16_t *yb, const px_cfg_t *c, int g,
     /* the blend lies between the two samples, so it fits int16 before the blanking level comes off */
     const int16x8_t p = vaddq_s16(ya, vqrdmulhq_s16(diff, vld1q_s16(c->w[g])));
     const int32x4_t lo = vsubl_s16(vget_low_s16(p), vget_low_s16(blank)), hi = vsubl_high_s16(p, blank);
-    const int16x8_t y = vqmovn_high_s32(vqmovn_s32(vrshlq_s32(vmulq_s32(lo, my), sh)), vrshlq_s32(vmulq_s32(hi, my), sh));
-    return vminq_s16(vmaxq_s16(y, vdupq_n_s16(0)), vdupq_n_s16(FILM_ONE));
+    return vqmovn_high_s32(vqmovn_s32(vrshlq_s32(vmulq_s32(lo, my), sh)), vrshlq_s32(vmulq_s32(hi, my), sh));
 }
 
 static inline int16x8_t film_gather_v(const int16_t *v, const px_cfg_t *c, int g)
@@ -1027,24 +1028,26 @@ static inline film_v_t film_v(const cvbs_film_t *f)
         .base_lo = vld1q_u8_x4(f->base_lo), .base_hi = vld1q_u8_x4(f->base_hi),
         .slope = vld1q_u8_x4(f->slope), .taper = vld1q_u8_x4(f->taper),
         .black = vdupq_n_s16(f->black), .white = vdupq_n_s16(f->white), .mul = vdupq_n_s16(f->taper_mul),
-        .top = vdupq_n_s16((int16_t)((CVBS_FILM_BINS << FILM_BIN_SHIFT) / f->taper_mul)),
+        .top = vdupq_n_s16((int16_t)((CVBS_FILM_BINS << 8) / f->taper_mul)),
         .a1 = vdupq_n_s16(f->a1), .c2 = vdupq_n_s16(f->c2), .c3 = vdupq_n_s16(f->c3),
     };
 }
 
-/* film_table() and the taper's Q15 gain for 16 pixels, as bytes for TBL */
-static inline void film_table_v(int16x8_t y0, int16x8_t y1, const film_v_t *v, int16x8_t *fy0, int16x8_t *fy1,
-                                int16x8_t *tp0, int16x8_t *tp1)
+/* film_table() of the unclamped luma r, and the taper's Q15 gain of the clamped y, for 16 pixels, as bytes for TBL */
+static inline void film_table_v(int16x8_t r0, int16x8_t r1, int16x8_t y0, int16x8_t y1, const film_v_t *v,
+                                int16x8_t *fy0, int16x8_t *fy1, int16x8_t *tp0, int16x8_t *tp1)
 {
-    const uint16x8_t u0 = vreinterpretq_u16_s16(y0), u1 = vreinterpretq_u16_s16(y1);
-    const uint8x16_t bin = vshrn_high_n_u16(vshrn_n_u16(u0, FILM_BIN_SHIFT), u1, FILM_BIN_SHIFT);
-    const uint8x16_t frac = vuzp1q_u8(vreinterpretq_u8_u16(u0), vreinterpretq_u8_u16(u1));
+    const int16x8_t ofs = vdupq_n_s16(FILM_OFS), zero = vdupq_n_s16(0);
+    /* (e >> 1): its high byte is the bin, its low byte the fraction */
+    const uint8x16_t h0 = vreinterpretq_u8_u16(vshrq_n_u16(vreinterpretq_u16_s16(vmaxq_s16(vqaddq_s16(r0, ofs), zero)), 1));
+    const uint8x16_t h1 = vreinterpretq_u8_u16(vshrq_n_u16(vreinterpretq_u16_s16(vmaxq_s16(vqaddq_s16(r1, ofs), zero)), 1));
+    const uint8x16_t bin = vuzp2q_u8(h0, h1), frac = vuzp1q_u8(h0, h1);
     const uint8x16_t base_lo = vqtbl4q_u8(v->base_lo, bin), base_hi = vqtbl4q_u8(v->base_hi, bin);
     const uint8x16_t slope = vqtbl4q_u8(v->slope, bin);
     *fy0 = vreinterpretq_s16_u16(vaddq_u16(vreinterpretq_u16_u8(vzip1q_u8(base_lo, base_hi)),
-                                           vrshrq_n_u16(vmull_u8(vget_low_u8(slope), vget_low_u8(frac)), 7)));
+                                           vrshrq_n_u16(vmull_u8(vget_low_u8(slope), vget_low_u8(frac)), 6)));
     *fy1 = vreinterpretq_s16_u16(vaddq_u16(vreinterpretq_u16_u8(vzip2q_u8(base_lo, base_hi)),
-                                           vrshrq_n_u16(vmull_high_u8(slope, frac), 7)));
+                                           vrshrq_n_u16(vmull_high_u8(slope, frac), 6)));
     /* below top, y * mul fits int16; every y above it is in the last bin */
     const int16x8_t t0 = vshrq_n_s16(vmulq_s16(vminq_s16(y0, v->top), v->mul), 8);
     const int16x8_t t1 = vshrq_n_s16(vmulq_s16(vminq_s16(y1, v->top), v->mul), 8);
@@ -1084,9 +1087,11 @@ static void film_pixels_neon(const int16_t *yb, const px_cfg_t *c, const film_co
     const int16x8_t c235 = vdupq_n_s16(235), c240 = vdupq_n_s16(240);
     const int32x4_t my = vdupq_n_s32(c->my), sh = vdupq_n_s32(c->sy - 15);
     for (int g = 0; g < CVBS_PX_GROUPS; g += 2) {
-        const int16x8_t y0 = film_luma_v(yb, c, g, blank, my, sh), y1 = film_luma_v(yb, c, g + 1, blank, my, sh);
+        const int16x8_t r0 = film_luma_v(yb, c, g, blank, my, sh), r1 = film_luma_v(yb, c, g + 1, blank, my, sh);
+        const int16x8_t y0 = vminq_s16(vmaxq_s16(r0, vdupq_n_s16(0)), vdupq_n_s16(FILM_ONE));
+        const int16x8_t y1 = vminq_s16(vmaxq_s16(r1, vdupq_n_s16(0)), vdupq_n_s16(FILM_ONE));
         int16x8_t fy0, fy1, tp0, tp1, k0, k1;
-        film_table_v(y0, y1, &v, &fy0, &fy1, &tp0, &tp1);
+        film_table_v(r0, r1, y0, y1, &v, &fy0, &fy1, &tp0, &tp1);
         int16x8_t out0 = film_pixel_v(y0, fy0, film_gather_v(col->hi, c, g), film_gather_v(col->lo, c, g),
                                       film_gather_v(col->dy, c, g), tp0, &v, &k0);
         int16x8_t out1 = film_pixel_v(y1, fy1, film_gather_v(col->hi, c, g + 1), film_gather_v(col->lo, c, g + 1),

@@ -179,7 +179,7 @@
         "Strong"
       ],
       "live": true,
-      "help": "Soft or Strong applies a film-like S curve and hue-preserving chroma roll-off. Off is the stock picture. Applies at once."
+      "help": "Lower contrast, like an analog receiver's picture: shadows lifted, bright greys and strong colours rolled off instead of cut. Strong is flatter. Off is the stock picture. Applies at once."
     },
     "picture_calm": {
       "type": "enum",

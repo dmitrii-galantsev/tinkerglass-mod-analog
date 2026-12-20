@@ -60,11 +60,11 @@ typedef enum {
 /* One strength of the film look, fitted by fm_cvbs_init() */
 typedef struct {
     uint8_t base_lo[CVBS_FILM_BINS], base_hi[CVBS_FILM_BINS];  /* Q6 luma at the bins' starts, byte planes */
-    uint8_t slope[CVBS_FILM_BINS];      /* half the Q6 rise over the bin, rounded down */
+    uint8_t slope[CVBS_FILM_BINS];      /* a quarter of the Q6 rise over the bin, rounded down */
     uint8_t taper[CVBS_FILM_BINS];      /* Q8 chroma gain in the shadows */
-    int16_t black, white;               /* Q6 luma of the curve's ends */
+    int16_t black, white;               /* Q6 luma the pixel's channels are held between */
     int16_t taper_mul;                  /* taper bin = Q6 luma * taper_mul >> 8 */
-    int16_t a1, c2, c3;                 /* the curve's chord between two lumas: Q12, Q13, Q14 */
+    int16_t a1, c2, c3;                 /* the colour gain's chord between two lumas: Q12, Q13, Q14 */
 } cvbs_film_t;
 
 typedef struct {

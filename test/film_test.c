@@ -17,7 +17,10 @@
  * picture_tuning=On and neutral sliders */
 static const uint32_t CALM_SUM[3] = { 0x8f1c280fu, 0xc530bc53u, 0x229ff8a3u };
 /* film_pixels() over the random lines of kernel() */
-#define LINE_SUM 0x48df6079u
+#define LINE_SUM 0xcb9f88e2u
+/* The fitted Soft and Strong (film_fit[]): the flat look designed as candidate G, gain 0.82 around 0.40, knees 0.06 and
+ * 0.15, colour 1.00 - 0.30; gain 0.72 around 0.38, knees 0.06 and 0.20, colour 1.00 - 0.35 */
+#define TABLE_SUM 0x140d6d56u
 
 static int fails;
 #define CHECK(c, ...) do { if (!(c)) { fails++; printf("FAIL %s: ", #c); printf(__VA_ARGS__); puts(""); } } while (0)
@@ -189,48 +192,47 @@ static int16_t q6(double x) { return (int16_t)lround(x * FILM_ONE); }
 
 static void curve(void) {
     static line_out_t o[3];
-    const double pivot = 0.4586564468643811;
     for (int x = 0; x < CVBS_OUT_W; x++) line_y[x] = q6(x / (double)(CVBS_OUT_W - 1));
     for (int f = 0; f < 3; f++) line(f, 0, &o[f]);
     for (int f = 1; f < 3; f++) {
         int drops = 0;
         for (int x = 1; x < CVBS_OUT_W; x++) drops += o[f].y[x] < o[f].y[x - 1];
         CHECK(!drops, "film %d ramp falls %d times", f, drops);
-        printf("film %d: black %d, white %d\n", f, o[f].y[0], o[f].y[CVBS_OUT_W - 1]);
-        CHECK(o[f].y[0] >= 16 && o[f].y[0] <= 18, "film %d black at %d", f, o[f].y[0]);
-        CHECK(o[f].y[CVBS_OUT_W - 1] >= 233 && o[f].y[CVBS_OUT_W - 1] <= 235, "film %d white at %d", f, o[f].y[CVBS_OUT_W - 1]);
-        const int p = (int)lround(pivot * (CVBS_OUT_W - 1));
-        CHECK(abs(o[f].y[p] - o[0].y[p]) <= 2, "film %d at the pivot %d, Off %d", f, o[f].y[p], o[0].y[p]);
-        for (int x = 0; x < CVBS_OUT_W; x++) {
-            const double at = x / (double)(CVBS_OUT_W - 1);
-            if (at > 0.08 && at < pivot - 0.08) CHECK(o[f].y[x] < o[0].y[x], "film %d does not darken at %.2f", f, at);
-            if (at > pivot + 0.08 && at < 0.85) CHECK(o[f].y[x] > o[0].y[x], "film %d does not brighten at %.2f", f, at);
-        }
+        const int black = o[f].y[0], white = o[f].y[CVBS_OUT_W - 1];
+        printf("film %d: black %d, white %d\n", f, black, white);
+        CHECK(black > 16 && black <= 40 && white < 235 && white >= 195, "film %d black %d, white %d", f, black, white);
     }
-    /* Soft is the weaker: never further from Off than Strong by more than a code (Strong's shoulder meets Off again
-     * just below white), on the same side of the pivot's either side, and less in all */
-    int further = 0, side = 0, soft = 0, strong = 0;
+    /* Soft is the weaker: never further from Off than Strong by more than a code, and less in all */
+    int further = 0, soft = 0, strong = 0;
     for (int x = 0; x < CVBS_OUT_W; x++) {
-        const double at = x / (double)(CVBS_OUT_W - 1);
         const int ds = o[1].y[x] - o[0].y[x], dg = o[2].y[x] - o[0].y[x];
         further += abs(ds) > abs(dg) + 1;
-        if (at > 0.08 && at < pivot - 0.08) side += o[2].y[x] > o[1].y[x];
-        if (at > pivot + 0.08 && at < 0.85) side += o[2].y[x] < o[1].y[x];
         soft += abs(ds);
         strong += abs(dg);
     }
     printf("codes moved over the ramp: Soft %d, Strong %d\n", soft, strong);
-    CHECK(!further && !side && soft < strong, "Soft is not the weaker: %d further, %d on the wrong side, %d against %d",
-          further, side, soft, strong);
-    /* every Q6 luma: monotone and inside black..white */
+    CHECK(!further && soft < strong, "Soft is not the weaker: %d further, %d against %d", further, soft, strong);
+    /* every luma the table takes: monotone and inside black..white */
     for (int f = 0; f < 2; f++) {
         int bad = 0;
-        for (int32_t y = 0, prev = 0; y <= FILM_ONE; y++) {
+        for (int32_t y = -FILM_OFS - 256, prev = 0; y <= 32767; y++) {
             const int32_t v = film_table(y, &looks.film_fit[f]);
             bad += v < prev || v > FILM_ONE;
             prev = v;
         }
         CHECK(!bad, "film %d table falls or passes white %d times", f + 1, bad);
+    }
+    const uint32_t tables = fnv(2166136261u, (const uint8_t *)looks.film_fit, sizeof looks.film_fit);
+    CHECK(tables == TABLE_SUM, "the looks' tables %08x, the design's %08x", tables, TABLE_SUM);
+    /* a ramp over all the luma the table takes, 64 codes below black to 448 above: nothing reaches black or white */
+    for (int f = 1; f < 3; f++) {
+        int ends = 0, drops = 0;
+        for (int x = 0; x < CVBS_OUT_W; x++) line_y[x] = (int16_t)(-FILM_OFS + x * (32767 / (CVBS_OUT_W - 1)));
+        line(f, 0, &o[f]);
+        for (int x = 0; x < CVBS_OUT_W; x++) ends += o[f].y[x] <= 16 || o[f].y[x] >= 235;
+        for (int x = 1; x < CVBS_OUT_W; x++) drops += o[f].y[x] < o[f].y[x - 1];
+        printf("film %d: wide ramp from %d to %d\n", f, o[f].y[0], o[f].y[CVBS_OUT_W - 1]);
+        CHECK(!ends && !drops, "film %d wide ramp: %d pixels at black or white, falls %d times", f, ends, drops);
     }
 }
 
@@ -262,13 +264,13 @@ static void hue(void) {
             if (lum == 140) {
                 int far = 0;
                 for (int k = 0; k < CVBS_PX_GROUPS; k++) far += abs(on.cb[4 * k] - off.cb[4 * k]) > 1 || abs(on.cr[4 * k] - off.cr[4 * k]) > 1;
-                CHECK(!far, "film %d changes %d midtone colours", f, far);
+                CHECK(far <= CVBS_PX_GROUPS / 20, "film %d changes %d midtone colours", f, far);
             }
             if (lum == 20 || lum == 230) {
                 int kept = 0;
                 for (int k = 0; k < CVBS_PX_GROUPS; k++)
                     kept += abs(on.cb[4 * k] - 128) + abs(on.cr[4 * k] - 128) >= abs(off.cb[4 * k] - 128) + abs(off.cr[4 * k] - 128);
-                CHECK(kept < CVBS_PX_GROUPS / 8, "film %d keeps the colour of %d of %d pixels at luma %d", f, kept, CVBS_PX_GROUPS, lum);
+                CHECK(kept < CVBS_PX_GROUPS / 4, "film %d keeps the colour of %d of %d pixels at luma %d", f, kept, CVBS_PX_GROUPS, lum);
             }
         }
         printf("film %d: hue off by %.2f degrees beyond a code's rounding\n", f, worst * 180 / M_PI);
@@ -277,8 +279,8 @@ static void hue(void) {
 }
 
 /* Tone range: a channel past white or black is clipped by the stock pack, one level whatever it was; the film look
- * takes the channels from the decoder's levels before the pack, so each overshoot keeps its own level. Grey luma
- * itself enters the curve between black and white. */
+ * takes the channels from the decoder's levels before the pack, so each overshoot keeps its own level, and grey luma
+ * past white and black is rolled off, not cut. */
 static int levels(const line_out_t *o, int n) {
     int distinct = 0;
     for (int i = 0; i < n; i++) {
@@ -311,13 +313,16 @@ static void tone_range(void) {
         if (!f) CHECK(bright == 1 && dark == 1, "the stock pack does not clip here: %d %d", bright, dark);
         if (f) CHECK(bright == N && dark == N, "film %d merges overshoots: %d and %d of %d", f, bright, dark, N);
     }
-    for (int f = 1; f < 3; f++) {
-        for (int x = 0; x < CVBS_OUT_W; x++) line_y[x] = (int16_t)(x < 320 ? (256 + x / 4) * 64 : -(x - 319) * 16);
+    /* grey from white to 80 codes past it, and from black to 80 codes below: Off holds each at one level */
+    for (int f = 0; f < 3; f++) {
+        for (int x = 0; x < CVBS_OUT_W; x++) line_y[x] = (int16_t)(x < 320 ? (255 + x / 4) * 64 : -(x - 320) * 16);
         line(f, 0, &o);
         int top = 1, bottom = 1;
-        for (int x = 1; x < 320; x++) top &= o.y[x] == o.y[0];
-        for (int x = 321; x < CVBS_OUT_W; x++) bottom &= o.y[x] == o.y[320];
-        CHECK(top && bottom, "film %d grey luma past white or black is not one level", f);
+        for (int x = 1; x < 320; x++) top += o.y[x] != o.y[x - 1];
+        for (int x = 321; x < CVBS_OUT_W; x++) bottom += o.y[x] != o.y[x - 1];
+        printf("film %d: grey past white %d levels, past black %d\n", f, top, bottom);
+        if (!f) CHECK(top == 1 && bottom == 1, "the stock pack does not clip grey: %d %d", top, bottom);
+        if (f) CHECK(top >= 8 && bottom >= 2, "film %d rolls off too few grey levels: %d past white, %d past black", f, top, bottom);
     }
 }
 
@@ -335,12 +340,15 @@ static void kernel(void) {
     for (int f = 0; f < 2; f++) {
         const cvbs_film_t *fl = &looks.film_fit[f];
         const film_v_t v = film_v(fl);
-        for (int32_t y = 0; y <= FILM_ONE; y += 16) {
-            int16_t ys[16];
-            for (int l = 0; l < 16; l++) ys[l] = (int16_t)(y + l > FILM_ONE ? FILM_ONE : y + l);
+        for (int32_t y = -32768; y <= 32767; y += 16) {
+            int16_t rs[16], ys[16];
+            for (int l = 0; l < 16; l++) {
+                rs[l] = (int16_t)(y + l > 32767 ? 32767 : y + l);
+                ys[l] = (int16_t)film_clamp(rs[l], 0, FILM_ONE);
+            }
             const int16x8_t y0 = vld1q_s16(ys), y1 = vld1q_s16(ys + 8);
             int16x8_t fy[2], tp[2];
-            film_table_v(y0, y1, &v, &fy[0], &fy[1], &tp[0], &tp[1]);
+            film_table_v(vld1q_s16(rs), vld1q_s16(rs + 8), y0, y1, &v, &fy[0], &fy[1], &tp[0], &tp[1]);
             int16_t fys[16], tps[16];
             vst1q_s16(fys, fy[0]); vst1q_s16(fys + 8, fy[1]);
             vst1q_s16(tps, tp[0]); vst1q_s16(tps + 8, tp[1]);
@@ -348,8 +356,9 @@ static void kernel(void) {
                 int32_t i = (ys[l] * fl->taper_mul) >> 8;
                 if (i > CVBS_FILM_BINS - 1) i = CVBS_FILM_BINS - 1;
                 const int32_t t = (fl->taper[i] << 7) + (fl->taper[i] >> 1);
-                table_diff += fys[l] != film_table(ys[l], fl) || tps[l] != t;
+                table_diff += fys[l] != film_table(rs[l], fl) || tps[l] != t;
             }
+            if ((y & 1023) != 0 && (y < -FILM_OFS || y > FILM_ONE + 1024)) continue;   /* the pixel part: the curve's range */
             for (int h = 0; h < DEV; h++) {
                 for (int lo = 0; lo <= h; lo++) {
                     for (int k = 0; k < DYS; k++) {
@@ -361,7 +370,7 @@ static void kernel(void) {
                         vst1q_s16(ks, k0); vst1q_s16(ks + 8, k1);
                         for (int l = 0; l < 16; l++) {
                             int32_t kc;
-                            const int32_t want = film_pixel(ys[l], dev[h], dev[lo], dys[k], &kc, fl);
+                            const int32_t want = film_pixel(rs[l], dev[h], dev[lo], dys[k], &kc, fl);
                             pixel_diff += out[l] != want || ks[l] != kc;
                         }
                     }

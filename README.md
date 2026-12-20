@@ -99,7 +99,7 @@ used to switch `film` and `picture_calm` off too; now each applies by its own va
 
 | Setting | Default | What it does |
 |---|---|---|
-| `film` | Off | `Soft` or `Strong` applies a film-like S curve and hue-preserving chroma roll-off. `Off` is the picture as before, bit for bit. Applies at once. |
+| `film` | Off | Lower contrast, like an analog receiver's picture: shadows lifted, bright greys and strong colours rolled off into black and white instead of cut, hue kept. It works on the decoder's levels before the 8-bit pack (64 codes below black to 448 above), so grey and colour past white or black keep their gradation; nothing the camera or the link already clipped comes back. `Strong` is flatter. `Off` is the stock picture, bit for bit. Applies at once. Checked on the host only (tests and recorded captures), not yet on the goggles. |
 | `auto_rec` | on | `On`: starts a recording when the picture locks (`link` and `video`) and stops it after 5 s without lock, or when analog ends. A recording started by hand is never stopped by itself; stopped by hand (Back twice or a press), it stays stopped until the signal has been gone. `Off`: only by hand. Back pushed twice over the picture starts or stops a recording; another mod may ask through `rec-toggle` in the mod's data directory (`on`, `off`, or empty to toggle). |
 | `bandwidth` | 20 MHz | 20 MHz has less grain and stronger colour on a weak link; 10 MHz leaves the radio more spare time. The picture starts again within a second when it changes. |
 | `antennas` | All four | All four antennas combined on the goggles, the best two, or the best one alone. The picture starts again within a second when it changes. |
