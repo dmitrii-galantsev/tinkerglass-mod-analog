@@ -456,6 +456,8 @@ without the idle detector. No file, no lever. Write it over ADB as root, for exa
 | `idle` | DJI's idle states run (screensaver after 30 s, away with proximity away, which turns the panels off). None is held longer than 150 s, or 30 s under DJI's suspend timeout (its setting, read each round): then busy for a moment, so that DJI never suspends under analog. Without that timeout the lever stays off |
 | `panel` | The panels off through DJI's backlight control, as for proximity away; back on when the word goes or analog ends, unless DJI's proximity says away (then putting the goggles on turns them on, as DJI does). Off with a log line where the UI lacks the symbols |
 | `warn` | The warning that comes before a power-off with `power_save` on `On`: two quiet clicks (the Move button sound, at the Sounds mod's volume, silent with its Off) every 10 s, every 2 s in the last 10 s, 60 s in all; a key, proximity near, an armed aircraft, a move or a signal cancel it. Then it ends by itself: nothing is switched off |
+| `nohold` | The idle detector ignores DJI's own busy reasons (a PC on USB, a gallery, a calibration), so goggles on a computer's USB step down as off it; a signal, wearing them, flying, recording, keys and menus count as before |
+| `fast` | The idle detector's tiers for the bench: the park comes 1 min after the last lock instead of 10 (so at idle, 2 min), the warning 2 min after idle instead of 8; the warning keeps its 60 s and clicks. With `nohold fast` and `power_save` `On` the goggles switch off about 5 min after the last use on a desk |
 
 The service logs each change to `service.log` (`park:`, `power:`), the UI's entry worker to the tinkerglass log
 (`power:`).

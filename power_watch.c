@@ -225,11 +225,15 @@ static int held_lock(const char *name)
     return held;
 }
 
-/* A menu, a panel or a popup has the buttons (view/quickkey.c buttons_taken), or DJI is busy for a reason of its own */
-static int hold(void)
+/* A menu, a panel or a popup has the buttons (view/quickkey.c buttons_taken), or DJI is busy for a reason of its own
+ * (unless the test switch says nohold) */
+static int hold(int bits)
 {
     char p[256];
-    if (stock_ui_dji_busy() || __atomic_load_n(&g_keys_dead, __ATOMIC_RELAXED)) {
+    if (stock_ui_dji_busy() && !(bits & POWER_NOHOLD)) {
+        return 1;
+    }
+    if (__atomic_load_n(&g_keys_dead, __ATOMIC_RELAXED)) {
         return 1;
     }
     snprintf(p, sizeof p, "%s/%s", POWER_WATCH_RUN, TG_FILE_UI_BUSY);
@@ -599,6 +603,33 @@ static const char *on_off(int on)
     return "off";
 }
 
+/* The test switch's bench words: nohold (hold()) and fast, said once when they come and go. The tiers are set every
+ * round: the detector starts anew with the built ones whenever power_save changes. */
+static void bench_words(int bits)
+{
+    static int last;
+    const int now = bits & (POWER_NOHOLD | POWER_FAST);
+    const idle_params dflt = IDLE_PARAMS_DEFAULT;
+    pthread_mutex_lock(&g_mu);
+    g_idle.p.lock_memory_ms = dflt.lock_memory_ms;
+    g_idle.p.deep_ms = dflt.deep_ms;
+    if (now & POWER_FAST) {
+        g_idle.p.lock_memory_ms = IDLE_FAST_LOCK_MEMORY_MS;
+        g_idle.p.deep_ms = IDLE_FAST_DEEP_MS;
+    }
+    pthread_mutex_unlock(&g_mu);
+    if (now == last) {
+        return;
+    }
+    if ((now ^ last) & POWER_NOHOLD) {
+        TG_LOG(H, TG_INFO, "power: test switch: DJI's own busy reasons %s", (now & POWER_NOHOLD) ? "ignored" : "count again");
+    }
+    if ((now ^ last) & POWER_FAST) {
+        TG_LOG(H, TG_INFO, "power: test switch: %s", (now & POWER_FAST) ? "fast tiers, park after 1 min without a lock, warning at 4 min" : "tiers as built");
+    }
+    last = now;
+}
+
 static void ui_levers(const power_switch_t *sw, int analog)
 {
     static int last;
@@ -621,6 +652,7 @@ void power_watch_step(int analog, const char *status)
     /* Off is inert: keys and proximity only for the detector or a test switch (a park's wake) */
     const int watch = analog && (want || sw.bits);
     detector_switch(mode, now);
+    bench_words(sw.bits);
     __atomic_store_n(&g_keys_want, watch, __ATOMIC_RELAXED);
     if (POWER_WATCH_THREADS && watch) {
         start(keys, &g_keys_on);
@@ -636,7 +668,7 @@ void power_watch_step(int analog, const char *status)
     unsigned new_moves = 0;
     if (want) {
         const idle_inputs in = { .now_ms = now, .locked = locked(status), .prox = prox, .flying = flying,
-                                 .recording = record_runs(), .hold = hold() };
+                                 .recording = record_runs(), .hold = hold(sw.bits) };
         new_moves = detector_tick(&in, new_keys);
         power_off(mode);
     }

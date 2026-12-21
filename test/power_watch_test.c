@@ -298,6 +298,76 @@ static void inputs(void)
     g_mode = "Off";
 }
 
+static void words(const char *w)
+{
+    if (!w) {
+        unlink(g_switch);
+        return;
+    }
+    FILE *f = fopen(g_switch, "w");
+    if (f) {
+        fputs(w, f);
+        fclose(f);
+    }
+}
+
+/* The bench words: nohold ignores DJI's own busy only, fast shortens the tiers but not the warning */
+static void bench(void)
+{
+    /* DJI busy (the bench's PC): with nohold the detector goes on as off the PC */
+    g_busy = 1;
+    g_plays = 0;
+    words("nohold\n");
+    begin("On");
+    desk(599, 0);
+    CHECK(!file_has(TG_POWER_REQUEST_FILE, "park") && count("DJI's own busy reasons ignored") == 1, "nohold: said once, no park yet");
+    desk(70, 0);
+    CHECK(file_has(TG_POWER_REQUEST_FILE, "park ddr") && g_offs == 1 && g_plays == 20, "nohold: park, warning, power-off (offs %d)", g_offs);
+    end();
+    g_rec = 1;
+    begin("On");
+    desk(700, 0);
+    CHECK(!file_has(TG_POWER_REQUEST_FILE, "park") && g_offs == 0, "nohold: a recording still holds");
+    end();
+    g_rec = 0;
+
+    /* fast: park at IDLE (lock memory 1 min), warning at 4 min, its 60 s and 20 clicks, power-off at 5 min */
+    g_plays = 0;
+    words("nohold fast\n");
+    begin("On");
+    desk(119, 0);
+    CHECK(!file_has(TG_POWER_REQUEST_FILE, "park") && count("fast tiers") == 1, "fast: said, nothing before IDLE");
+    desk(2, 0);
+    CHECK(file_has(TG_POWER_REQUEST_FILE, "park ddr"), "fast: the park at IDLE, 2 min");
+    desk(118, 0);
+    CHECK(count("warning started (detector)") == 0, "fast: no warning before 4 min");
+    desk(2, 0);
+    CHECK(count("warning started (detector)") == 1, "fast: the warning at 4 min");
+    desk(58, 0);
+    CHECK(g_offs == 0, "fast: the warning keeps its 60 s");
+    desk(3, 0);
+    CHECK(g_offs == 1 && g_plays == 20, "fast: power-off at 5 min after 20 clicks (offs %d, plays %d)", g_offs, g_plays);
+    end();
+
+    /* fast alone: DJI's busy still counts */
+    words("fast\n");
+    begin("On");
+    desk(400, 0);
+    CHECK(!file_has(TG_POWER_REQUEST_FILE, "park") && g_offs == 0, "fast without nohold: DJI busy holds");
+    end();
+    words(NULL);
+    g_busy = 0;
+
+    /* fast taken away: the built tiers again */
+    words("fast\n");
+    begin("On");
+    desk(30, 0);
+    words(NULL);
+    desk(400, 0);
+    CHECK(!file_has(TG_POWER_REQUEST_FILE, "park") && count("tiers as built") == 1, "fast removed: no park before 600 s");
+    end();
+}
+
 int main(void)
 {
     static const tg_host host = { .mod_id = "analog", .log = fake_log, .cfg_get = fake_cfg };
@@ -435,6 +505,7 @@ int main(void)
           "the test switch's warning plays, ends by itself, and switches nothing off (offs %d)", g_offs);
     unlink(g_switch);
     end();
+    bench();
 
     char c[96];
     snprintf(c, sizeof c, "rm -rf %s", g_dir);

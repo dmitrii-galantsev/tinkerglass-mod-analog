@@ -50,6 +50,11 @@ typedef struct {
     .still_ms = 60000, .idle_ms = 120000, .deep_ms = 600000, \
     .lost_hold_ms = 60000, .lock_memory_ms = 600000, .locked_idle = 0, .warn_ms = 60000 }
 
+/* The test switch's fast tiers (power_switch.h POWER_FAST): the lock memory 1 min, WARN 2 min after IDLE; the warning
+ * itself keeps its length */
+#define IDLE_FAST_LOCK_MEMORY_MS 60000
+#define IDLE_FAST_DEEP_MS        240000
+
 /* One tg_hub_imu sample: its quaternion and t_us / 1000 */
 typedef struct { float w, x, y, z; } idle_quat;
 typedef struct {

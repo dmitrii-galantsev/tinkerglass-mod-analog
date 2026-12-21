@@ -2,7 +2,7 @@
 /* The power test switch (contract power.test_switch, README.md "Power test switch"): words in a RAM file that force
  * levers for the bench, without the idle detector. The same words in the request file (contract power.request_file)
  * are what the idle detector asks of the service. The service (view/service.c) reads park and ddr, the UI's entry
- * worker (power_watch.c) idle, panel and warn. */
+ * worker (power_watch.c) idle, panel, warn, nohold and fast. */
 #ifndef ANALOG_POWER_SWITCH_H
 #define ANALOG_POWER_SWITCH_H
 #include <fcntl.h>
@@ -16,6 +16,8 @@ enum {
     POWER_IDLE = 4,             /* L4: DJI's own idle states (screensaver, away) may run */
     POWER_PANEL = 8,            /* L5: panels off through DJI's backlight control (stock_ui.c) */
     POWER_WARN = 16,            /* the warning before a power-off, played once and then cancelled (warn.h) */
+    POWER_NOHOLD = 32,          /* the detector ignores DJI's own busy reasons (a PC on USB): the bench's goggles live there */
+    POWER_FAST = 64,            /* the detector's tiers shortened for the bench: park after 1 min without a lock */
     POWER_UNKNOWN = 1 << 30     /* a word nobody knows */
 };
 
@@ -23,6 +25,7 @@ static inline int power_word(const char *w, size_t n)
 {
     static const struct { const char *name; int bit; } WORDS[] = {
         { "park", POWER_PARK }, { "ddr", POWER_DDR }, { "idle", POWER_IDLE }, { "panel", POWER_PANEL }, { "warn", POWER_WARN },
+        { "nohold", POWER_NOHOLD }, { "fast", POWER_FAST },
     };
     for (size_t i = 0; i < sizeof WORDS / sizeof *WORDS; i++) {
         if (strlen(WORDS[i].name) == n && !strncmp(WORDS[i].name, w, n)) return WORDS[i].bit;
