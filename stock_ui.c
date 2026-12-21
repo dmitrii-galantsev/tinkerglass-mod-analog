@@ -325,6 +325,8 @@ static struct {
     int (*suspend_get)(void *);
     void *light, *light_class;                          /* DJI's panel backlight control */
     void (*light_mode)(void *, int);
+    void *prox, *prox_class;                            /* DJI's proximity as its IdleManager reads it */
+    int (*prox_away)(void *);
 } U;
 
 /* While analog the OSD keeps only what is the goggles' own: the last aircraft's type decides what else it has
@@ -552,9 +554,20 @@ static void panel_lever(int want)
     if (!light) {
         return;
     }
-    U.light_mode(light, want ? LIGHT_OFF : LIGHT_ON);
     off = want;
-    TG_LOG(H, TG_INFO, "power: panels %s (test switch)", want ? "off" : "back on");
+    if (want) {
+        U.light_mode(light, LIGHT_OFF);
+        TG_LOG(H, TG_INFO, "power: panels off (test switch)");
+        return;
+    }
+    void *prox = U.prox_away ? g_auto_object(U.prox, U.prox_class) : NULL;
+    const int away = prox ? U.prox_away(prox) & 0xff : -1;
+    if (!power_panels_back_on(away)) {
+        TG_LOG(H, TG_INFO, "power: panels stay off: DJI's proximity says away, putting the goggles on turns them on");
+        return;
+    }
+    U.light_mode(light, LIGHT_ON);
+    TG_LOG(H, TG_INFO, "power: panels back on (test switch)");
 }
 
 /* ---- is an O4 aircraft flying? (UI thread, 4 times a second) --------------
@@ -774,6 +787,11 @@ void stock_ui_start(const tg_host *host)
     U.light_class = tg_sym("__vmt_DeviceDisplayBackLightControl");
     if (U.light && U.light_class) {
         *(void **)&U.light_mode = tg_sym("DeviceDisplayBackLightControl_OnSetMode");
+    }
+    U.prox = tg_sym("DeviceSYSModegProximity");
+    U.prox_class = tg_sym("__vmt_DeviceSYSModeProximity");
+    if (U.prox && U.prox_class) {
+        *(void **)&U.prox_away = tg_sym("DeviceSYSModeProximity_OnGetAway");
     }
     *(void **)&U.load_str = tg_sym("EwLoadString");
     U.rec_literals = tg_sym("__vmt_DuOSDRecStateGroup");

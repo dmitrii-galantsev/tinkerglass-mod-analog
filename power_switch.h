@@ -92,6 +92,13 @@ static inline long power_suspend_ms(long raw)
     return -1;
 }
 
+/* L5 (stock_ui.c) released: whether the panels go back on. DJI keeps them off while it says away (its proximity), as
+ * its own IdleManager does; away not known (`away` < 0): on, as before the lever. */
+static inline int power_panels_back_on(int away)
+{
+    return away <= 0;
+}
+
 #define POWER_IDLE_HOLD_MAX_MS 150000
 #define POWER_IDLE_MARGIN_MS   30000
 

@@ -63,6 +63,12 @@ static void beeps(void)
     CHECK(warn_beeps(10000) == 5 && warn_beep_ms(0, 10000) == 0, "a short warning is all fast beeps");
 }
 
+static void panels(void)
+{
+    CHECK(!power_panels_back_on(1), "released in DJI's away: the panels stay off");
+    CHECK(power_panels_back_on(0) && power_panels_back_on(-1), "near, or not known: back on");
+}
+
 static void suspend_timeout(void)
 {
     CHECK(power_suspend_ms(180000) == 180000 && power_suspend_ms(180) == 180000, "DJI's default, in ms or in s");
@@ -137,6 +143,7 @@ int main(void)
     words();
     beeps();
     suspend_timeout();
+    panels();
     clocks();
     char c[64];
     snprintf(c, sizeof c, "rm -rf %s", dir);
