@@ -626,12 +626,25 @@ void stock_ui_refuse_later(const char *why)
 static int g_hud_battery;           /* our HUD has a value for the goggles' battery; as g_connecting_next */
 static int g_settled = 1;           /* atomic: digital, and everything hidden is back */
 
+/* DJI holds busy for a reason of its own (a PC on USB, for one): someone uses the goggles. Analog's own BUSY has no
+ * reason (stay_awake), so while analog is on the count is DJI's alone. */
+static int g_dji_busy;                                  /* atomic */
+int stock_ui_dji_busy(void) { return __atomic_load_n(&g_dji_busy, __ATOMIC_RELAXED); }
+
+static void dji_busy_read(void)
+{
+    void *idle = U.has_reason && g_auto_object ? g_auto_object(U.idle, U.idle_class) : NULL;
+    const int busy = idle ? U.has_reason(idle) & 0xff : 0;
+    __atomic_store_n(&g_dji_busy, busy != 0, __ATOMIC_RELAXED);
+}
+
 static void apply(void *arg)
 {
     static int was;
     void *root = __atomic_load_n(&g_root, __ATOMIC_RELAXED);
     const int on = stock_ui_analog();
     (void)arg;
+    dji_busy_read();
     void *osd = root ? child(root, U.osd, 0) : NULL;
     const int power = __atomic_load_n(&g_power, __ATOMIC_RELAXED);
     if (!let_idle(on && (power & POWER_IDLE))) {

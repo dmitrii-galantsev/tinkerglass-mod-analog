@@ -27,7 +27,9 @@ static char g_switch[64] = "/nonexistent";
 #include "../power_watch.c"
 #include "../idle.c"
 
+static int g_busy;
 int stock_ui_flying(void) { return 0; }
+int stock_ui_dji_busy(void) { return g_busy; }
 void stock_ui_power(int bits) { (void)bits; }
 int record_runs(void) { return 0; }
 
@@ -145,6 +147,15 @@ int main(void)
     CHECK(!file_has(TG_POWER_REQUEST_FILE, "park") && file_has(TG_POWER_WAKE_FILE, "a key"), "a key: no request, and a wake for the service");
     snprintf(g_status, sizeof g_status, "state=viewing\nlink=0\nvideo=0\n");
     end();
+    /* DJI busy for a reason of its own (a PC on USB): in use, never parked, never switched off */
+    g_busy = 1;
+    begin("On");
+    desk(1500, 0);
+    CHECK(!file_has(TG_POWER_REQUEST_FILE, "park") && g_offs == 0 && count("warning started") == 0,
+          "DJI busy: no park, no warning, no power-off (offs %d)", g_offs);
+    g_busy = 0;
+    end();
+
     begin("Log");
     desk(300, 0);
     CHECK(!file_has(TG_POWER_REQUEST_FILE, "park"), "Log asks nothing of the service");

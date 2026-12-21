@@ -190,10 +190,13 @@ static int held_lock(const char *name)
     return held;
 }
 
-/* A menu, a panel or a popup has the buttons (view/quickkey.c buttons_taken) */
+/* A menu, a panel or a popup has the buttons (view/quickkey.c buttons_taken), or DJI is busy for a reason of its own */
 static int hold(void)
 {
     char p[256];
+    if (stock_ui_dji_busy()) {
+        return 1;
+    }
     snprintf(p, sizeof p, "%s/%s", TG_PATH_RUN, TG_FILE_UI_BUSY);
     if (access(p, F_OK) == 0) {
         return 1;

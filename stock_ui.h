@@ -29,6 +29,9 @@ static inline int stock_ui_is_flying(int connected, int motors, int64_t now_ms, 
     if (connected) *until = motors ? now_ms + 10000 : 0;
     return now_ms < *until;
 }
+/* Any thread: DJI's IdleManager holds busy for a reason of its own (a PC on USB, a gallery, a calibration); read on
+ * the UI thread each round */
+int stock_ui_dji_busy(void);
 /* Any thread: a connected O4 aircraft has its motors on, or had when the link went less than 10 s ago */
 int stock_ui_flying(void);
 /* UI thread: say why ANALOG was refused (the aircraft is armed) */
