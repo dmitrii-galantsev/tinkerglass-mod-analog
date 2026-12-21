@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 /* power_off — a clean power-off, the way dji_charger asks for one at low battery (contract power.off_level,
- * power.sysmode_host_id): libsysmode_util.so's system power level 5 on an LPC client handle of our own. dji_sys then
+ * power.sysmode_client): libsysmode_util.so's system power level 5 on dji_glasses' own sysmode client. dji_sys then
  * plays DJI's shutdown tune and sets sys.powerctl itself; this code never writes it. Entry worker thread only: with
  * interface mode 1 the request returns without waiting for dji_sys's answer. */
 #ifndef ANALOG_POWER_OFF_H

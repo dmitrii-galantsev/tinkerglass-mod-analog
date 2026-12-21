@@ -18,6 +18,11 @@ before(() => {
   execFileSync("cc", [
     "-O1", "-Wall", "-Wextra", "-Werror", "-std=gnu11", "-D_GNU_SOURCE",
     "-I", join(DIR, "../../../device/sdk"), "-I", join(DIR, "../gen"), "-I", join(DIR, ".."),
+    "-o", join(BIN, "power_off_test"), join(DIR, "power_off_test.c"), "-ldl",
+  ], { stdio: "inherit" });
+  execFileSync("cc", [
+    "-O1", "-Wall", "-Wextra", "-Werror", "-std=gnu11", "-D_GNU_SOURCE",
+    "-I", join(DIR, "../../../device/sdk"), "-I", join(DIR, "../gen"), "-I", join(DIR, ".."),
     "-o", join(BIN, "power_watch_test"), join(DIR, "power_watch_test.c"), "-lm", "-lpthread", "-ldl",
   ], { stdio: "inherit" });
 });
@@ -25,5 +30,10 @@ after(() => rmSync(BIN, { recursive: true, force: true }));
 
 test("IDLE asks for the park, and the power-off comes only after a whole warning with power_save On", () => {
   const r = spawnSync(join(BIN, "power_watch_test"), { encoding: "utf8", timeout: 60_000 });
+  assert.equal(r.status, 0, `the C test failed:\n${r.stdout ?? ""}${r.stderr ?? ""}`);
+});
+
+test("the power-off asks dji_glasses' own sysmode client for level 5, and without that client nothing", () => {
+  const r = spawnSync(join(BIN, "power_off_test"), { encoding: "utf8", timeout: 10_000 });
   assert.equal(r.status, 0, `the C test failed:\n${r.stdout ?? ""}${r.stderr ?? ""}`);
 });
