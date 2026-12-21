@@ -47,6 +47,8 @@
 #endif
 #define HUB_RETRY_MS 5000
 #define SYM_RETRY_TICKS 16              /* 4 s: libapp_util.so may come after us */
+#define SYM_TRIES 8                     /* then the getters are not in this UI (Goggles N3) */
+#define KEY_POLL_MS 500
 
 static const tg_host *H;
 static char g_wake[300], g_want[300];
@@ -54,6 +56,8 @@ static pthread_mutex_t g_mu = PTHREAD_MUTEX_INITIALIZER;
 static idle_t g_idle;                   /* under g_mu: the IMU thread and the worker */
 static int g_detecting;                 /* atomic: power_save = Log while analog is on */
 static int g_keys_on, g_imu_on;         /* the threads run */
+static int g_keys_want;                 /* atomic: the key reader is wanted (the detector, or a test switch) */
+static int g_keys_dead;                 /* atomic: no key device could be read: nobody can say there is no use */
 static unsigned g_keys;                 /* atomic: presses seen */
 static int64_t g_key_ms;                /* atomic: the last one's time */
 static struct { int (*enabled)(void), (*away)(void); int (*play)(unsigned int, const char *, _Bool, unsigned int); } X;
@@ -81,11 +85,16 @@ static void *keys(void *arg)
 {
     (void)arg;
     struct pollfd p[2] = { { open_key(TG_KEY_BACK_DEV), POLLIN, 0 }, { open_key(TG_KEY_UP_DEV), POLLIN, 0 } };
-    while (p[0].fd >= 0 || p[1].fd >= 0) {
-        if (poll(p, 2, -1) <= 0) {
+    while ((p[0].fd >= 0 || p[1].fd >= 0) && __atomic_load_n(&g_keys_want, __ATOMIC_RELAXED)) {
+        if (poll(p, 2, KEY_POLL_MS) <= 0) {
             continue;
         }
         for (int d = 0; d < 2; d++) {
+            if (p[d].revents & (POLLERR | POLLHUP | POLLNVAL)) {
+                close(p[d].fd);
+                p[d].fd = -1;
+                continue;
+            }
             if (!(p[d].revents & POLLIN)) {
                 continue;
             }
@@ -100,6 +109,17 @@ static void *keys(void *arg)
             }
         }
     }
+    const int dead = p[0].fd < 0 && p[1].fd < 0;
+    for (int d = 0; d < 2; d++) {
+        if (p[d].fd >= 0) {
+            close(p[d].fd);
+        }
+    }
+    if (dead) {
+        TG_LOG(H, TG_WARN, "power: no key can be read: the goggles count as in use");
+    }
+    __atomic_store_n(&g_keys_dead, dead, __ATOMIC_RELAXED);
+    __atomic_store_n(&g_keys_on, 0, __ATOMIC_RELEASE);
     return NULL;
 }
 
@@ -171,9 +191,10 @@ static void start(void *(*fn)(void *), int *on)     // NOLINT(readability-non-co
 /* DJI's proximity, read only (ProximityManager in libapp_util.so); its getter says "near" when the sensor is off */
 static int proximity(void)
 {
-    static int ticks;
-    if (!X.away && ticks-- <= 0) {
+    static int ticks, tries;
+    if (!X.away && tries < SYM_TRIES && ticks-- <= 0) {
         ticks = SYM_RETRY_TICKS;
+        tries++;
         *(void **)&X.enabled = POWER_WATCH_SYM("gls_sysmode_get_proximity_enabled");
         *(void **)&X.away = X.enabled ? POWER_WATCH_SYM("gls_sysmode_get_proximity") : NULL;
     }
@@ -203,7 +224,7 @@ static int held_lock(const char *name)
 static int hold(void)
 {
     char p[256];
-    if (stock_ui_dji_busy()) {
+    if (stock_ui_dji_busy() || __atomic_load_n(&g_keys_dead, __ATOMIC_RELAXED)) {
         return 1;
     }
     snprintf(p, sizeof p, "%s/%s", POWER_WATCH_RUN, TG_FILE_UI_BUSY);
@@ -582,8 +603,11 @@ void power_watch_step(int analog, const char *status)
     ui_levers(&sw, analog);
     const int mode = save_mode(analog);
     const int want = mode != SAVE_OFF;
+    /* Off is inert: keys and proximity only for the detector or a test switch (a park's wake) */
+    const int watch = analog && (want || sw.bits);
     detector_switch(mode, now);
-    if (POWER_WATCH_THREADS && analog) {
+    __atomic_store_n(&g_keys_want, watch, __ATOMIC_RELAXED);
+    if (POWER_WATCH_THREADS && watch) {
         start(keys, &g_keys_on);
     }
     if (POWER_WATCH_THREADS && want) {
@@ -592,7 +616,7 @@ void power_watch_step(int analog, const char *status)
     const unsigned keys_now = __atomic_load_n(&g_keys, __ATOMIC_ACQUIRE);
     const unsigned new_keys = keys_now - keys_seen;
     keys_seen = keys_now;
-    const int prox = analog ? proximity() : IDLE_PROX_UNKNOWN;
+    const int prox = watch ? proximity() : IDLE_PROX_UNKNOWN;
     const int flying = stock_ui_flying();
     unsigned new_moves = 0;
     if (want) {

@@ -35,10 +35,20 @@ static int fake_play(unsigned int id, const char *wav, _Bool sync, unsigned int 
     g_plays++;
     return 0;
 }
-static int fake_prox_enabled(void) { return g_prox_on; }
+static int g_prox_reads, g_syms, g_prox_missing, g_prox_syms;
+static int fake_prox_enabled(void)
+{
+    g_prox_reads++;
+    return g_prox_on;
+}
 static int fake_prox_away(void) { return g_prox_away; }
 static void *fake_sym(const char *name)
 {
+    g_syms++;
+    if (g_prox_missing && !strncmp(name, "gls_sysmode_", 12)) {
+        g_prox_syms++;
+        return NULL;
+    }
     if (!strcmp(name, "buzzer_play") && g_buzzer) {
         return (void *)fake_play;
     }
@@ -255,6 +265,29 @@ static void inputs(void)
     g_yaw = 0;
     end();
     snprintf(g_status, sizeof g_status, "state=viewing\nlink=0\nvideo=0\n");
+
+    /* Off with analog on: no proximity read; a dead key reader counts as use */
+    g_prox_reads = 0;
+    begin("Off");
+    desk(60, 0);
+    CHECK(g_prox_reads == 0, "Off reads no proximity, got %d", g_prox_reads);
+    end();
+    g_keys_dead = 1;
+    begin("On");
+    desk(700, 0);
+    CHECK(!file_has(TG_POWER_REQUEST_FILE, "park") && g_offs == 0, "no key reader: in use");
+    end();
+    g_keys_dead = 0;
+
+    /* getters missing from the UI (Goggles N3): looked for a few times, not every 4 s for good */
+    g_prox_missing = 1;
+    X.away = NULL;
+    X.enabled = NULL;
+    begin("Log");
+    desk(600, 0);
+    CHECK(g_prox_syms > 0 && g_prox_syms <= SYM_TRIES, "a few lookups, got %d", g_prox_syms);
+    end();
+    g_prox_missing = 0;
 
     /* analog off: no detector whatever the setting */
     g_mode = "On";
