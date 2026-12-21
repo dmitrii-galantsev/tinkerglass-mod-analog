@@ -41,6 +41,7 @@
 
 #include "../../device/core/display/bgsupp.h"
 #include "record.h"
+#include "power_switch.h"
 #include "stock_ui.h"
 #include "gen/tg_analog_contract.h"
 #include "tg_request.h"
@@ -320,6 +321,9 @@ static struct {
     void *idle, *idle_class;
     void (*become_busy)(void *), (*leave_busy)(void *);
     int (*idle_state)(void *), (*has_reason)(void *);
+    int (*suspend_ms)(void *);                          /* the IdleManager's suspend timeout */
+    void *light, *light_class;                          /* DJI's panel backlight control */
+    void (*light_mode)(void *, int);
 } U;
 
 /* While analog the OSD keeps only what is the goggles' own: the last aircraft's type decides what else it has
@@ -429,6 +433,128 @@ static void stay_awake(int on)
     held = on;
 }
 
+/* ---- power levers of the test switch (power_switch.h) --------------------
+ * L4: DJI's idle states run (SCREENSAVER after 30 s, AWAY with proximity away, panels suspended). AWAY goes on to
+ * SUSPEND after the suspend timeout (UserSettings suspend_timeout, 180 s by default, 1 to 600 s), SCREENSAVER to the
+ * 5 min sleep alarm: either would suspend the system under the analog service. So no idle state is held longer than
+ * IDLE_HOLD_MAX_MS, or 30 s less than the IdleManager's suspend timeout: then BUSY for one round and let go again,
+ * which starts DJI's timers over. Without that timeout the lever stays off. A state past AWAY gets BUSY at once.
+ * L5: DJI's own backlight control, as its IdleManager switches it for proximity away (2: panels off, 3: back). */
+static int64_t mono_ms(void);
+#define IDLE_HOLD_MAX_MS 150000
+#define IDLE_MARGIN_MS   30000
+enum { LIGHT_OFF = 2, LIGHT_ON = 3 };                   /* DeviceDisplayBackLightControl's modes */
+static int g_power;                                     /* atomic: POWER_IDLE, POWER_PANEL */
+
+void stock_ui_power(int bits) { __atomic_store_n(&g_power, bits, __ATOMIC_RELAXED); }
+
+static const char *idle_name(int state)
+{
+    static const char *const NAMES[] = { "active", "screensaver", "suspend", "busy", "away", "sleep alarm", "force suspend",
+                                         "shutdown" };
+    if (state < 0 || state > 7) {
+        return "unknown";
+    }
+    return NAMES[state];
+}
+
+/* How long an idle state may last, 0: the lever cannot be used */
+static int64_t idle_hold_ms(void *idle)
+{
+    if (!U.suspend_ms) {
+        return 0;
+    }
+    const int64_t suspend = U.suspend_ms(idle);
+    if (suspend <= IDLE_MARGIN_MS || suspend > 600000) {
+        return 0;
+    }
+    const int64_t hold = suspend - IDLE_MARGIN_MS;
+    return hold < IDLE_HOLD_MAX_MS ? hold : IDLE_HOLD_MAX_MS;
+}
+
+/* UI thread, every round while analog is on. 1: the lever runs, 0: stay_awake's turn */
+static int let_idle(int want)
+{
+    static int engaged;
+    static int last = -1;
+    static int refused;
+    static int64_t since;
+    void *idle = want && U.become_busy && g_auto_object ? g_auto_object(U.idle, U.idle_class) : NULL;
+    if (!idle) {
+        if (engaged) {
+            TG_LOG(H, TG_INFO, "power: DJI's idle states held off again");
+        }
+        engaged = 0;
+        last = -1;
+        refused = 0;
+        return 0;
+    }
+    const int64_t hold = idle_hold_ms(idle);
+    if (!hold) {
+        if (!refused) {
+            TG_LOG(H, TG_WARN, "power: DJI's idle states stay held off: their suspend timeout is not known or too short");
+        }
+        refused = 1;
+        return 0;
+    }
+    if (!engaged) {
+        TG_LOG(H, TG_INFO, "power: DJI's idle states may run, each for %lld s at most (test switch)", (long long)(hold / 1000));
+    }
+    engaged = 1;
+    const int state = U.idle_state(idle);
+    const int64_t now = mono_ms();
+    if (state != last) {
+        TG_LOG(H, TG_INFO, "power: DJI's idle state %s (%d)", idle_name(state), state);
+        last = state;
+        since = now;
+    }
+    if (state == BUSY) {
+        if (!(U.has_reason(idle) & 0xff)) {
+            U.leave_busy(idle);
+        }
+        return 1;
+    }
+    if (state == ACTIVE) {
+        return 1;
+    }
+    if (state == SCREENSAVER || state == AWAY) {
+        if (now - since < hold) {
+            return 1;
+        }
+        TG_LOG(H, TG_INFO, "power: %s for %lld s: busy for a moment, so that DJI's timers start over", idle_name(state),
+               (long long)((now - since) / 1000));
+        U.become_busy(idle);
+        return 1;
+    }
+    TG_LOG(H, TG_WARN, "power: DJI's idle state %s under analog: busy at once", idle_name(state));
+    U.become_busy(idle);
+    return 1;
+}
+
+/* UI thread: L5. Back on with the lever released and when analog ends */
+static void panel_lever(int want)
+{
+    static int off;
+    static int missing;
+    if (!U.light_mode || !g_auto_object) {
+        if (want && !missing) {
+            TG_LOG(H, TG_WARN, "power: no panel lever in this UI: missing symbols");
+        }
+        missing = want;
+        return;
+    }
+    if (want == off) {
+        return;
+    }
+    void *light = g_auto_object(U.light, U.light_class);
+    if (!light) {
+        return;
+    }
+    U.light_mode(light, want ? LIGHT_OFF : LIGHT_ON);
+    off = want;
+    TG_LOG(H, TG_INFO, "power: panels %s (test switch)", want ? "off" : "back on");
+}
+
 /* ---- is an O4 aircraft flying? (UI thread, 4 times a second) --------------
  * DJI's own summary for the OSD. Seen with an O4 Pro: it follows arming and disarming within half a second. */
 static int g_flying;
@@ -492,7 +618,11 @@ static void apply(void *arg)
     const int on = stock_ui_analog();
     (void)arg;
     void *osd = root ? child(root, U.osd, 0) : NULL;
-    stay_awake(on);
+    const int power = __atomic_load_n(&g_power, __ATOMIC_RELAXED);
+    if (!let_idle(on && (power & POWER_IDLE))) {
+        stay_awake(on);
+    }
+    panel_lever(on && (power & POWER_PANEL));
     if (osd) {
         void *indicators = child(child(osd, U.record, 0), U.indicators, 0);
         const int rec = on && U.rec_flicker && record_runs();
@@ -633,6 +763,12 @@ void stock_ui_start(const tg_host *host)
     *(void **)&U.leave_busy = tg_sym("MxPowerManagementIdleManager_onLeaveBusy");
     if (U.idle && U.idle_class && U.idle_state && U.has_reason && U.leave_busy)
         *(void **)&U.become_busy = tg_sym("MxPowerManagementIdleManager_onBecomeBusy");
+    *(void **)&U.suspend_ms = tg_sym("MxPowerManagementIdleManager_OnGetSuspendTimeout");
+    U.light = tg_sym("DeviceDisplaygBackLightControl");
+    U.light_class = tg_sym("__vmt_DeviceDisplayBackLightControl");
+    if (U.light && U.light_class) {
+        *(void **)&U.light_mode = tg_sym("DeviceDisplayBackLightControl_OnSetMode");
+    }
     *(void **)&U.load_str = tg_sym("EwLoadString");
     U.rec_literals = tg_sym("__vmt_DuOSDRecStateGroup");
     if (U.load_str && U.rec_literals) *(void **)&U.rec_flicker = tg_sym("DuOSDRecordIndicators_flickerTopRec");

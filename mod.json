@@ -45,6 +45,7 @@
     "hides the O4 link, what the OSD shows of an aircraft and the connection messages while analog is on",
     "moves the panel's pixel clock by up to 250 millionths (Goggles N3: 0.13 %) through /dev/mem while an analog picture is shown, so that the panel follows the camera, and puts it back after",
     "keeps the goggles awake while analog is on",
+    "with Power save on Log, logs when the goggles seem unused, from the head's movement, the proximity sensor and the buttons",
     "answers DJI's repeated question for the last O4 background clip from memory while analog is on, which saves CPU",
     "ignores the double tap for DJI's camera view while analog is on, and closes the view before analog starts",
     "adds an Analog FPV page to the tinkerglass console's Mods, the channel list first, and a row on its Home",
@@ -64,11 +65,16 @@
         "capture.c",
         "clip_poll.c",
         "entry.c",
+        "idle.c",
         "movtime.c",
         "playback.c",
+        "power_watch.c",
         "record.c",
         "see_through.c",
         "stock_ui.c"
+      ],
+      "libs": [
+        "m"
       ]
     },
     "bins": {
@@ -353,6 +359,17 @@
         "Smooth"
       ],
       "help": "Snapshot: each tile is one picture, refreshed once a round. Smooth: a longer look at each tile, so a round takes longer. Applies when the Audience opens."
+    },
+    "power_save": {
+      "type": "enum",
+      "label": "Power save",
+      "default": "Off",
+      "options": [
+        "Off",
+        "Log"
+      ],
+      "live": true,
+      "help": "Experimental. Log: logs when the goggles seem unused (head, proximity, buttons, signal). Changes nothing."
     },
     "audience_colour": {
       "type": "bool",

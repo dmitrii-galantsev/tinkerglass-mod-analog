@@ -94,7 +94,7 @@ showing how many are on), **Reception HUD** (`hud_side`, `hud_vpos`, `hud_size`,
 **Audience** (`audience_channels`, `audience_tiles`, `audience_dwell`, `audience_colour`),
 **Signal filters** (`click_filter`, `channel_filter`, `steady_black`, `weak_picture`,
 `sync_flywheel`, `hold_lost_lines`, `temporal_filter`, `search_on_open`, `cp_offload`, its row
-showing how many are active); `auto_rec`, `bandwidth`, `antennas` and `picture_shape` stay on
+showing how many are active); `auto_rec`, `bandwidth`, `antennas`, `picture_shape` and `power_save` stay on
 the mod's own page.
 
 `picture_tuning`, `saturation`, `contrast`, `brightness` and `gamma` are gone (0.7.0+tg.22). A
@@ -122,6 +122,7 @@ used to switch `film` and `picture_calm` off too; now each applies by its own va
 | `audience_tiles` | 4 | `Live`: at most this many tiles (`1`, `2`, `4`, `8`); fewer tiles, a faster refresh each. Read when the Audience opens. |
 | `audience_colour` | on | Colour tiles. Off: grey, a little quicker. Read when the Audience opens. |
 | `search_on_open` | off | Off by default: opening the channel picker goes straight to the matrix on your last channel without scanning. When on, opening in analog mode searches automatically if the last search is older than 10 minutes or found no video (never while a picture is on air or an O4 aircraft is armed). |
+| `power_save` | Off | Experimental. `Log`: while analog is on, the idle detector ([idle.h](idle.h), [power_watch.c](power_watch.c)) follows the head's attitude from core.hub, DJI's proximity sensor (read only), the buttons, the signal lock, an armed O4 aircraft and recording, and logs each change of its state (active, still, idle, warn, deep) with the reason, one line a change. It changes nothing: no beep, no lever. Subscribing starts the MCU's attitude stream. |
 | `cp_offload` | on | All four antennas: the radio's idle second core (CP, `hook/cp_hook.c`) combines them instead of the goggles, and sends the combined I/Q (31 MB/s instead of 123 MB/s). The goggles still run `channel_filter` and take the phase. Without that core the goggles combine as before. The picture starts again within a second when it changes. |
 
 Every picture also writes `radio.log` beside `analog.status`: every 10 s the fields, sync, noise, the weak-picture level (`weak`, 0 off), signal, gain and
@@ -441,6 +442,24 @@ npx tsx --test mods/analog/test/*.test.ts      # rows, list, entry, service, pic
 ./tg dev push --mods=analog                    # RAM install; a reboot undoes it
 ./tg logs --mod=analog                         # expect "installed: ANALOG added to Select Aircraft"
 ```
+
+### Power test switch
+
+For the bench only: words in `/dev/analog-power` (RAM, gone after a reboot; contract `power`) force power levers
+without the idle detector. No file, no lever. Write it over ADB as root, for example
+`echo standby cpu > /dev/analog-power`; `rm /dev/analog-power` releases everything.
+
+| Word | Lever |
+|---|---|
+| `standby` | The picture ends and leaves the radio loaded and tuned ([view/standby.c](view/standby.c)): once a second a burst of 60 ms at the picture's bandwidth looks for line syncs; two bursts with a picture start it again, and so do a key, proximity near, an armed aircraft and a move of the head (with `power_save` on `Log`). Each uses up this writing of the switch: write it again to go back to standby. The panels show DJI's UI at its 100 Hz meanwhile |
+| `cpu` | With `standby`: the CPU clock to 800 MHz (`userspace` governor only), back before the picture starts, when the service ends or crashes, and at the next service's start after a killed one |
+| `ddr` | With `standby`: DDR to 2 GHz, the same way |
+| `idle` | DJI's idle states run (screensaver after 30 s, away with proximity away, which turns the panels off). None is held longer than 150 s, or 30 s under DJI's suspend timeout: then busy for a moment, so that DJI never suspends under analog. Without that timeout the lever stays off |
+| `panel` | The panels off through DJI's backlight control, as for proximity away; back when the word goes or analog ends. Off with a log line where the UI lacks the symbols |
+| `warn` | The warning that will come before a power-off: two quiet clicks (the Move button sound, at the Sounds mod's volume, silent with its Off) every 10 s, every 2 s in the last 10 s, 60 s in all; a key, proximity near, an armed aircraft, a move or a signal cancel it. Then it ends by itself: nothing is switched off |
+
+The service logs each change to `service.log` (`standby:`, `power:`), the UI's entry worker to the tinkerglass log
+(`power:`).
 
 On the goggles `bin/analog_view -f 5843` shows a channel and prints its statistics every 2 s (leave analog first);
 `analog_view load <hook>` and `analog_view stock` restart the radio with the hook or without.

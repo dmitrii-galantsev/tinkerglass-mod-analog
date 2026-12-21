@@ -26,6 +26,8 @@ int stock_ui_analog(void) { return fake_analog; }
 int stock_ui_flying(void) { return 0; }
 void stock_ui_set(int analog, int connecting, int hud_battery, const char *message) { (void)analog; (void)connecting; (void)hud_battery; (void)message; }
 void stock_ui_refuse_later(const char *why) { (void)why; }
+void power_watch_start(const tg_host *host, const char *analog_dir) { (void)host; (void)analog_dir; }
+void power_watch_step(int analog, const char *status) { (void)analog; (void)status; }
 static int posted = -1;
 static void (*queued)(void *);
 static void *queued_arg;
@@ -876,6 +878,11 @@ int main(void)
     CHECK(strstr(home, "tone=amber\nvalue=R5  \xc2\xb7  5806 MHz\ndetail=No video\n"), "no video");
     test_home(home, sizeof home, tuned, "state=audience\nlink=0\n", 1, 0, 0, 0);
     CHECK(strstr(home, "tone=blue\nvalue=Audience\ndetail=Several channels\nshort=Audience\npill=picture blue -\n"), "the audience has the radio");
+    test_home(home, sizeof home, tuned, "state=standby\nlink=0\nvideo=0\nchannel=R5\nfreq_mhz=5806\n", 1, 0, 0, 0);
+    CHECK(strstr(home, "tone=blue\nvalue=Standby\ndetail=R5  \xc2\xb7  5806 MHz\nshort=Standby\npill=picture blue -\n"), "standby: the channel it listens on");
+    test_home(home, sizeof home, tuned, "state=standby\nlink=0\n", 0, 0, 0, 0);
+    CHECK(strstr(home, "tone=grey\nvalue=Off\n"), "a standby status left by a service that is gone: off");
+    CHECK(test_works("state=standby\nlink=0\n"), "standby is a service that works");
     test_home(home, sizeof home, tuned, "state=digital\nlink=0\n", 1, 0, 0, 0);
     CHECK(strstr(home, "value=Stopping\xe2\x80\xa6\n"), "the service on its way out");
     test_home(home, sizeof home, tuned, "", 0, 0, 0, 1);

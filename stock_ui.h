@@ -42,6 +42,10 @@ void *stock_ui_icon(void);
 /* aircraft_switch.c: an aircraft was chosen. 1 = the entry worker will see it */
 int request_digital(void);
 
+/* Any thread: the power test switch's levers in the UI (power_switch.h POWER_IDLE, POWER_PANEL), applied with the next
+ * round while analog is on */
+void stock_ui_power(int bits);
+
 /* Runs fn on the UI thread; -1: it cannot */
 int stock_ui_post(void (*fn)(void *), void *arg);
 
