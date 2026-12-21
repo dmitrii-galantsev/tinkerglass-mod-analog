@@ -40,7 +40,7 @@
 #define SYM_RETRY_TICKS 16              /* 4 s: libapp_util.so may come after us */
 
 static const tg_host *H;
-static char g_wake[300];
+static char g_wake[300], g_want[300];
 static pthread_mutex_t g_mu = PTHREAD_MUTEX_INITIALIZER;
 static idle_t g_idle;                   /* under g_mu: the IMU thread and the worker */
 static int g_detecting;                 /* atomic: power_save = Log while analog is on */
@@ -342,10 +342,37 @@ static void wake(const char *why)
         TG_LOG(H, TG_WARN, "power: %s: %s", g_wake, strerror(errno));
         return;
     }
-    TG_LOG(H, TG_INFO, "power: standby woken: %s", why);
+    TG_LOG(H, TG_INFO, "power: park woken: %s", why);
 }
 
-/* What should end standby now, NULL for nothing. Keys and moves since the last round */
+/* What the detector asks of the service (power_switch.h words in the request file): park ddr from IDLE on */
+static void ask(int bits)
+{
+    static int last;
+    if (bits == last) {
+        return;
+    }
+    if (!bits) {
+        unlink(g_want);
+        TG_LOG(H, TG_INFO, "power: the detector asks the service for nothing");
+        last = bits;
+        return;
+    }
+    static const char WORDS[] = "park ddr\n";
+    static int failed;
+    if (files_replace(g_want, WORDS, sizeof WORDS - 1) != 0) {
+        if (!failed) {
+            TG_LOG(H, TG_WARN, "power: %s: %s", g_want, strerror(errno));
+        }
+        failed = 1;
+        return;
+    }
+    failed = 0;
+    TG_LOG(H, TG_INFO, "power: the detector asks the service for park ddr");
+    last = bits;
+}
+
+/* What should end a park now, NULL for nothing. Keys and moves since the last round */
 static const char *wake_reason(unsigned new_keys, unsigned new_moves, int prox, int flying)
 {
     if (flying) {
@@ -525,7 +552,8 @@ void power_watch_step(int analog, const char *status)
         why = "a signal";
     }
     warn_switch(&sw, analog, why, now);
-    if (why && !strncmp(status, "state=standby\n", 14)) {
+    ask(mode == SAVE_ON && T.last >= IDLE_IDLE ? POWER_PARK | POWER_DDR : 0);
+    if (why && !strncmp(status, "state=parked\n", 13)) {
         wake(why);
     }
 }
@@ -534,6 +562,8 @@ void power_watch_start(const tg_host *host, const char *analog_dir)
 {
     H = host;
     snprintf(g_wake, sizeof g_wake, "%s/%s", analog_dir, TG_POWER_WAKE_FILE);
+    snprintf(g_want, sizeof g_want, "%s/%s", analog_dir, TG_POWER_REQUEST_FILE);
+    unlink(g_want);                     /* a request from a UI that died: this one's detector starts ACTIVE */
 }
 
 #ifdef TG_ANALOG_TEST

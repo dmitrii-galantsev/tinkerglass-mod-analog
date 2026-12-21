@@ -72,6 +72,24 @@ static int count(const char *what)
 
 static int64_t g_t0;
 
+static char g_dir[64];
+static char g_status[64] = "state=viewing\nlink=0\nvideo=0\n";
+
+static int file_has(const char *name, const char *text)
+{
+    char p[128];
+    char b[256];
+    snprintf(p, sizeof p, "%s/%s", g_dir, name);
+    FILE *f = fopen(p, "r");
+    if (!f) {
+        return 0;
+    }
+    const size_t n = fread(b, 1, sizeof b - 1, f);
+    fclose(f);
+    b[n] = 0;
+    return strstr(b, text) != NULL;
+}
+
 /* `seconds` more on a desk, 100 Hz attitude and a 250 ms round; a key at key_s (0: none) */
 static void desk(double seconds, double key_s)
 {
@@ -84,7 +102,7 @@ static void desk(double seconds, double key_s)
             power_watch_test_key(g_now);
         }
         if (g_now % 250 == 0) {
-            power_watch_step(1, "state=viewing\nlink=0\nvideo=0\n");
+            power_watch_step(1, g_status);
         }
     }
 }
@@ -110,7 +128,27 @@ int main(void)
 {
     static const tg_host host = { .mod_id = "analog", .log = fake_log, .cfg_get = fake_cfg };
     g_now = 1000000;
-    power_watch_start(&host, "/nonexistent");
+    snprintf(g_dir, sizeof g_dir, "/tmp/tg-power-watch-XXXXXX");
+    if (!mkdtemp(g_dir)) {
+        return 1;
+    }
+    power_watch_start(&host, g_dir);
+
+    /* IDLE asks for the park and DDR, a key takes it back, and a key while parked wakes the service */
+    begin("On");
+    desk(119, 0);
+    CHECK(!file_has(TG_POWER_REQUEST_FILE, "park"), "On: nothing asked before IDLE");
+    desk(2, 0);
+    CHECK(file_has(TG_POWER_REQUEST_FILE, "park ddr"), "On: IDLE asks the service for park ddr");
+    snprintf(g_status, sizeof g_status, "state=parked\nlink=0\n");
+    desk(10, 130);
+    CHECK(!file_has(TG_POWER_REQUEST_FILE, "park") && file_has(TG_POWER_WAKE_FILE, "a key"), "a key: no request, and a wake for the service");
+    snprintf(g_status, sizeof g_status, "state=viewing\nlink=0\nvideo=0\n");
+    end();
+    begin("Log");
+    desk(300, 0);
+    CHECK(!file_has(TG_POWER_REQUEST_FILE, "park"), "Log asks nothing of the service");
+    end();
 
     begin("On");
     desk(659, 0);
@@ -154,6 +192,11 @@ int main(void)
     unlink(g_switch);
     end();
 
+    char c[96];
+    snprintf(c, sizeof c, "rm -rf %s", g_dir);
+    if (system(c) != 0) {
+        g_fail++;
+    }
     printf("%s: %d checks, %d failed\n", g_fail ? "FAIL" : "ok", g_checks, g_fail);
     return g_fail != 0;
 }

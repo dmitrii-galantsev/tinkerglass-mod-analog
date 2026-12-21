@@ -1,4 +1,4 @@
-// The UI side of power saving (power_watch.c) on a clock of its own: only a whole warning with power_save On
+// The UI side of power saving (power_watch.c) on a clock of its own: IDLE asks the service for the park; only a whole warning with power_save On
 // reaches the power-off; Log, a key in the warning, Off and the test switch's warning never do.
 // Run: pnpm test (or tsx --test mods/analog/test/power_watch.test.ts)
 import assert from "node:assert/strict";
@@ -23,7 +23,7 @@ before(() => {
 });
 after(() => rmSync(BIN, { recursive: true, force: true }));
 
-test("the power-off comes only after a whole warning with power_save On", () => {
+test("IDLE asks for the park, and the power-off comes only after a whole warning with power_save On", () => {
   const r = spawnSync(join(BIN, "power_watch_test"), { encoding: "utf8", timeout: 60_000 });
   assert.equal(r.status, 0, `the C test failed:\n${r.stdout ?? ""}${r.stderr ?? ""}`);
 });

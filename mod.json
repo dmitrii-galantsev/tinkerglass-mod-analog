@@ -45,7 +45,7 @@
     "hides the O4 link, what the OSD shows of an aircraft and the connection messages while analog is on",
     "moves the panel's pixel clock by up to 250 millionths (Goggles N3: 0.13 %) through /dev/mem while an analog picture is shown, so that the panel follows the camera, and puts it back after",
     "keeps the goggles awake while analog is on",
-    "with Power save On, switches the goggles off when unused, after a 60 s warning",
+    "with Power save On, parks the radio when unused, and switches the goggles off after a 60 s warning",
     "answers DJI's repeated question for the last O4 background clip from memory while analog is on, which saves CPU",
     "ignores the double tap for DJI's camera view while analog is on, and closes the view before analog starts",
     "adds an Analog FPV page to the tinkerglass console's Mods, the channel list first, and a row on its Home",
@@ -371,7 +371,7 @@
         "On"
       ],
       "live": true,
-      "help": "Experimental. Log: logs when unused. On: unused 10 min, a soft 60 s warning, then off."
+      "help": "Experimental. Log: logs when unused. On: unused, the radio parks; after 10 min a soft 60 s warning, then off."
     },
     "audience_colour": {
       "type": "bool",

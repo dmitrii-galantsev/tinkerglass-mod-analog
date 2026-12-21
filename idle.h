@@ -6,9 +6,10 @@
  * States step down one at a time and come back to ACTIVE at once. What each state may do is the caller's (levers):
  *   ACTIVE  nothing saved
  *   STILL   only what nobody can see or hear (restore within 100 ms)
- *   IDLE    the picture may go (dim, blank); the radio stays on (restore within 300 ms)
+ *   IDLE    the picture goes and the radio is parked: no signal is heard, keys, motion and proximity wake it (the
+ *           picture is back after a radio load, seconds)
  *   WARN    a warning a person nearby can hear, warn_ms long, before DEEP: the only way into DEEP
- *   DEEP    the radio may stop or the goggles switch off (restore within 2 s; motion, keys and proximity still wake it)
+ *   DEEP    the goggles switch off
  *
  * The rules that keep a pilot's view:
  *   - a locked signal with the goggles worn, or proximity unknown, is ACTIVE, whatever the head does
