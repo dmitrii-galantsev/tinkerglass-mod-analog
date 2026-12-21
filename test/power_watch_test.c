@@ -1,7 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 /* The UI side of power saving on a clock of its own: the goggles on a desk, power_save Off, Log or On, the test
  * switch's warn. Only a whole WARN with power_save On may reach the power-off. */
+#include <fcntl.h>
+#include <math.h>
 #include <stdarg.h>
+#include <sys/file.h>
+#include <sys/stat.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -47,6 +51,8 @@ static void *fake_sym(const char *name)
     return NULL;
 }
 #define POWER_WATCH_SYM(name) fake_sym(name)
+static char g_dir[64];                  /* the analog dir and the run dir */
+#define POWER_WATCH_RUN g_dir
 static unsigned g_client = 0x1c00;      /* contract power.sysmode_client: 0 on the Goggles N3 */
 #define POWER_WATCH_CLIENT g_client
 #define TG_ANALOG_TEST 1
@@ -57,11 +63,11 @@ static unsigned g_client = 0x1c00;      /* contract power.sysmode_client: 0 on t
 #include "../power_watch.c"
 #include "../idle.c"
 
-static int g_busy;
-int stock_ui_flying(void) { return 0; }
+static int g_busy, g_fly, g_rec;
+int stock_ui_flying(void) { return g_fly; }
 int stock_ui_dji_busy(void) { return g_busy; }
 void stock_ui_power(int bits) { (void)bits; }
-int record_runs(void) { return 0; }
+int record_runs(void) { return g_rec; }
 
 static int g_fail, g_checks;
 #define CHECK(c, ...) do { g_checks++; if (!(c)) { g_fail++; printf("FAIL %s:%d: ", __FILE__, __LINE__); printf(__VA_ARGS__); printf("\n"); } } while (0)
@@ -108,7 +114,6 @@ static int count(const char *what)
 
 static int64_t g_t0;
 
-static char g_dir[64];
 static char g_status[64] = "state=viewing\nlink=0\nvideo=0\n";
 
 static int file_has(const char *name, const char *text)
@@ -126,13 +131,15 @@ static int file_has(const char *name, const char *text)
     return strstr(b, text) != NULL;
 }
 
+static float g_yaw;                     /* radians: a turn of the goggles on the desk */
+
 /* `seconds` more on a desk, 100 Hz attitude and a 250 ms round; a key at key_s (0: none) */
 static void desk(double seconds, double key_s)
 {
     const int64_t end = g_now + (int64_t)(seconds * 1000);
     while (g_now < end) {
         g_now += 10;
-        const idle_sample s = { .t_ms = g_now, .q = { .w = 1.0F } };
+        const idle_sample s = { .t_ms = g_now, .q = { .w = cosf(g_yaw / 2), .z = sinf(g_yaw / 2) } };
         power_watch_test_imu(&s);
         if (key_s > 0 && g_now - g_t0 == (int64_t)(key_s * 1000)) {
             power_watch_test_key(g_now);
@@ -160,6 +167,104 @@ static void end(void)
     g_now += 1000;
 }
 
+/* Each input the detector's rules stand on, fed from where power_watch.c reads it */
+static void inputs(void)
+{
+    char p[128];
+    /* a picture with a lock: in use for 30 min, with proximity near or unknown */
+    snprintf(g_status, sizeof g_status, "state=viewing\nlink=1\nvideo=1\n");
+    for (int near = 0; near < 2; near++) {
+        g_prox_on = near;
+        g_prox_away = 0;
+        begin("On");
+        desk(1800, 0);
+        CHECK(count("power: still") == 0 && !file_has(TG_POWER_REQUEST_FILE, "park") && g_offs == 0, "a lock, proximity %s: active",
+              near ? "near" : "unknown");
+        end();
+    }
+    snprintf(g_status, sizeof g_status, "state=viewing\nlink=0\nvideo=0\n");
+
+    /* the proximity getters: off is unknown whatever it says, on maps away and near */
+    g_prox_on = 0;
+    g_prox_away = 1;
+    begin("Log");
+    desk(130, 0);
+    CHECK(count("proximity unknown") >= 1 && count("proximity away") == 0, "a sensor that is off says nothing");
+    end();
+    g_prox_on = 1;
+    begin("Log");
+    desk(130, 0);
+    CHECK(count("proximity away") >= 1, "away read as away");
+    end();
+    g_prox_away = 0;
+    begin("Log");
+    desk(130, 0);
+    CHECK(count("power: idle (") == 0 && count("proximity near") >= 1, "near: worn, never IDLE");
+    end();
+    g_prox_on = 0;
+
+    /* each hold, recording and flying stop the park */
+    snprintf(p, sizeof p, "%s/display", g_dir);
+    mkdir(p, 0755);
+    snprintf(p, sizeof p, "%s/%s", g_dir, TG_FILE_UI_BUSY);
+    FILE *f = fopen(p, "w");
+    if (f) {
+        fclose(f);
+    }
+    begin("On");
+    desk(700, 0);
+    CHECK(!file_has(TG_POWER_REQUEST_FILE, "park") && g_offs == 0, "the UI busy: held");
+    end();
+    unlink(p);
+    snprintf(p, sizeof p, "%s/%s", g_dir, TG_FILE_POPUP_LOCK);
+    const int fd = open(p, O_RDWR | O_CREAT, 0644);
+    flock(fd, LOCK_EX);
+    begin("On");
+    desk(700, 0);
+    CHECK(!file_has(TG_POWER_REQUEST_FILE, "park") && g_offs == 0, "a popup open: held");
+    end();
+    close(fd);
+    g_rec = 1;
+    begin("On");
+    desk(700, 0);
+    CHECK(!file_has(TG_POWER_REQUEST_FILE, "park") && g_offs == 0, "recording: held");
+    end();
+    g_rec = 0;
+    g_fly = 1;
+    begin("On");
+    desk(700, 0);
+    CHECK(!file_has(TG_POWER_REQUEST_FILE, "park") && g_offs == 0 && count("power: still") == 0, "flying: active");
+    end();
+    g_fly = 0;
+
+    /* while parked, a move and proximity near each wake the service */
+    snprintf(g_status, sizeof g_status, "state=parked\nlink=0\n");
+    snprintf(p, sizeof p, "%s/%s", g_dir, TG_POWER_WAKE_FILE);
+    begin("Log");
+    desk(5, 0);
+    unlink(p);
+    g_yaw = 0.2F;
+    desk(1, 0);
+    CHECK(file_has(TG_POWER_WAKE_FILE, "the head moved"), "a move wakes");
+    unlink(p);
+    g_prox_on = 1;
+    desk(1, 0);
+    CHECK(file_has(TG_POWER_WAKE_FILE, "proximity near"), "proximity near wakes");
+    unlink(p);
+    g_prox_on = 0;
+    g_yaw = 0;
+    end();
+    snprintf(g_status, sizeof g_status, "state=viewing\nlink=0\nvideo=0\n");
+
+    /* analog off: no detector whatever the setting */
+    g_mode = "On";
+    g_log_n = 0;
+    g_log[0] = 0;
+    power_watch_step(0, "");
+    CHECK(count("idle detector on") == 0, "analog off: the setting does not start the detector");
+    g_mode = "Off";
+}
+
 int main(void)
 {
     static const tg_host host = { .mod_id = "analog", .log = fake_log, .cfg_get = fake_cfg };
@@ -168,7 +273,16 @@ int main(void)
     if (!mkdtemp(g_dir)) {
         return 1;
     }
+    char stale[128];
+    snprintf(stale, sizeof stale, "%s/%s", g_dir, TG_POWER_REQUEST_FILE);
+    FILE *sf = fopen(stale, "w");
+    if (sf) {
+        fputs("park ddr\n", sf);
+        fclose(sf);
+    }
     power_watch_start(&host, g_dir);
+    CHECK(!file_has(TG_POWER_REQUEST_FILE, "park"), "a request a dead UI left is gone at the start");
+    inputs();
 
     /* IDLE asks for the park and DDR once the lock memory has passed (the start counts as a lock), a key takes it back,
      * and a key while parked wakes the service */

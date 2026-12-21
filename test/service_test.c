@@ -828,6 +828,20 @@ static void a_wake_ends_the_park_until_the_switch_is_written_again(void) {
     power_switch(NULL);
 }
 
+static void a_wake_from_before_the_park_does_not_end_it(void) {
+    file(TG_POWER_WAKE_FILE, "a key\n");                /* left from before the service */
+    start(R5, "good");
+    CHECK(until("analog.status", "name=R5"));
+    file(TG_POWER_WAKE_FILE, "a key\n");                /* while the picture runs */
+    usleep(50000);
+    power_switch("park");
+    CHECK(until("analog.status", "state=parked"));
+    usleep(100000);
+    CHECK(has("analog.status", "state=parked"));
+    end();
+    power_switch(NULL);
+}
+
 static void the_detector_s_request_parks_and_its_end_unparks(void) {
     g_holds = 0;
     start(R5, "good");
@@ -925,6 +939,7 @@ int main(int argc, char **argv) {
     audience_that_hangs_is_restarted(); audience_that_keeps_alive_is_left_alone();
     park_and_back(); parked_goggles_leave_for_digital(); a_search_unparks(); a_stop_while_parked_hands_the_radio_back();
     a_wake_ends_the_park_until_the_switch_is_written_again(); the_detector_s_request_parks_and_its_end_unparks();
+    a_wake_from_before_the_park_does_not_end_it();
     a_radio_that_cannot_be_held_keeps_its_picture(); a_park_lowers_ddr_and_puts_it_back(); ddr_waits_for_the_park();
     a_killed_service_s_ddr_goes_back();
     CHECK(log_starts > 0 && log_starts == log_stops);

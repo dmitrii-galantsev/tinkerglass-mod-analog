@@ -80,6 +80,10 @@ typedef struct {
     double key_at[4];
     double head_switch_at;          /* > 0: then head2 */
     double prox_near_at;            /* > 0: proximity near from then on */
+    double prox_away_from;          /* > 0: proximity away from then until prox_away_to, near before and after */
+    double prox_away_to;
+    int64_t t0_ms;                  /* the detector's clock at the start: the goggles have been up that long */
+    double gap_from, gap_to;        /* no attitude samples between these */
     double lock_at;                 /* > 0: locked from then on */
     double flying_at;               /* > 0: flying from then on */
     enum head_kind head2;
@@ -109,22 +113,29 @@ static void feed_imu(idle_t *d, const scene *s, long i)
         kind = s->head2;
     }
     ypr a;
-    if (!head(kind, &a, t)) {
+    if (!head(kind, &a, t) || (t >= s->gap_from && t < s->gap_to)) {
         return;
     }
-    const idle_sample smp = { .t_ms = (int64_t)i * (1000 / HZ), .q = to_quat(&a) };
+    const idle_sample smp = { .t_ms = s->t0_ms + ((int64_t)i * (1000 / HZ)), .q = to_quat(&a) };
     idle_imu(d, &smp);
 }
 
 static idle_inputs inputs(const scene *s, long i)
 {
     const double t = (double)i / HZ;
-    idle_inputs in = { .now_ms = (int64_t)i * (1000 / HZ), .prox = s->prox, .flying = s->flying, .recording = s->recording,
+    idle_inputs in = { .now_ms = s->t0_ms + ((int64_t)i * (1000 / HZ)), .prox = s->prox, .flying = s->flying, .recording = s->recording,
                        .hold = s->hold };
     in.locked = (s->lock_to > 0 && t >= s->lock_from && t < s->lock_to) || (s->lock_at > 0 && t >= s->lock_at);
     in.flying = s->flying || (s->flying_at > 0 && t >= s->flying_at);
     if (s->prox_near_at > 0 && t >= s->prox_near_at) {
         in.prox = IDLE_PROX_NEAR;
+        return in;
+    }
+    if (s->prox_away_from > 0) {
+        in.prox = IDLE_PROX_NEAR;
+        if (t >= s->prox_away_from && t < s->prox_away_to) {
+            in.prox = IDLE_PROX_AWAY;
+        }
         return in;
     }
     if (s->prox_flap_away_s <= 0) {
@@ -140,7 +151,7 @@ static idle_inputs inputs(const scene *s, long i)
 
 static void record_tick(result *r, const scene *s, const idle_inputs *in, int st)
 {
-    const double t = (double)in->now_ms / 1000;
+    const double t = (double)(in->now_ms - s->t0_ms) / 1000;
     if (r->first[st] < 0) {
         r->first[st] = t;
     }
@@ -169,7 +180,7 @@ static result run(const scene *s, double seconds)
 {
     idle_t d;
     result r = { .first = { -1, -1, -1, -1, -1 }, .max_state = IDLE_ACTIVE, .active_after_lock = -1, .warn_from = -1, .deep_from = -1 };
-    idle_init(&d, &s->p, 0);
+    idle_init(&d, &s->p, s->t0_ms);
     d.expired = on_expired;
     d.ctx = &r;
     const long steps = lround(seconds * HZ);
@@ -177,7 +188,7 @@ static result run(const scene *s, double seconds)
         feed_imu(&d, s, i);
         for (int k = 0; k < 4; k++) {
             if (s->key_at[k] > 0 && i == lround(s->key_at[k] * HZ)) {
-                r.woke_by_key |= idle_key(&d, (int64_t)i * (1000 / HZ));
+                r.woke_by_key |= idle_key(&d, s->t0_ms + ((int64_t)i * (1000 / HZ)));
             }
         }
         if (i % TICK_SAMPLES) {
@@ -423,6 +434,72 @@ static void warn_before_deep(void)
     }
 }
 
+/* The rules' inputs at their edges: a stream that stops, a short away, a start long after boot, a long worn flight,
+ * and WARN only from IDLE */
+static void edges(void)
+{
+    /* the attitude stream stops after the desk was confirmed: no desk any more, so no WARN and no DEEP */
+    scene s = base();
+    s.head = H_DESK;
+    s.prox = IDLE_PROX_AWAY;
+    s.head_switch_at = 300;
+    s.head2 = H_NONE;
+    result r = run(&s, 1200);
+    CHECK(r.max_state == IDLE_IDLE && r.first[IDLE_WARN] < 0, "the stream stops: IDLE at most, got %s", IDLE_STATE_NAME[r.max_state]);
+
+    /* a 10 s gap in the stream just before WARN is due: the desk is confirmed anew after it, WARN comes later */
+    s = base();
+    s.head = H_DESK;
+    s.prox = IDLE_PROX_AWAY;
+    s.gap_from = 590;
+    s.gap_to = 600;
+    r = run(&s, 700);
+    CHECK(r.first[IDLE_WARN] >= 625, "a gap resets the desk: WARN after a new confirmation, got %.2f", r.first[IDLE_WARN]);
+
+    /* away for 20 s when IDLE is due, near around it: away is not confirmed, never IDLE */
+    s = base();
+    s.head = H_DESK;
+    s.prox_away_from = 110;
+    s.prox_away_to = 130;
+    r = run(&s, 140);
+    CHECK(r.first[IDLE_IDLE] < 0, "a 20 s away blip: no IDLE, got %.2f", r.first[IDLE_IDLE]);
+
+    /* a start long after the goggles' boot counts as a lock: with a calm head away, IDLE only after lock_memory */
+    s = base();
+    s.t0_ms = 5000000;
+    s.head = H_WORN_CALM;
+    s.prox = IDLE_PROX_AWAY;
+    r = run(&s, 590);
+    CHECK(r.max_state == IDLE_STILL, "start at 5000 s, calm head away: STILL until lock_memory, got %s", IDLE_STATE_NAME[r.max_state]);
+
+    /* worn with a signal for 30 min, then lost, off the face and on a desk: the time counts from the loss */
+    s = base();
+    s.head = H_WORN_FROZEN;
+    s.lock_from = 0;
+    s.lock_to = 1800;
+    s.prox_near_at = 0;
+    s.prox_away_from = 1800;
+    s.prox_away_to = 1e9;
+    r = run(&s, 2000);
+    CHECK(r.first[IDLE_IDLE] >= 1800 + 120 - 0.3, "a long worn flight: IDLE 120 s after it ends, got %.2f", r.first[IDLE_IDLE]);
+
+    /* the inputs allow DEEP while the state is STILL: one step to IDLE, not WARN */
+    idle_t d;
+    const idle_params p = IDLE_PARAMS_DEFAULT;
+    idle_init(&d, &p, 0);
+    for (int64_t t = 0; t <= 700000; t += 10) {
+        const idle_sample smp = { .t_ms = t, .q = { .w = 1.0F } };
+        idle_imu(&d, &smp);
+        if (t % 250 == 0 && t < 700000) {
+            const idle_inputs in = { .now_ms = t, .prox = IDLE_PROX_AWAY };
+            idle_tick(&d, &in);
+        }
+    }
+    d.state = IDLE_STILL;
+    const idle_inputs in = { .now_ms = 700000, .prox = IDLE_PROX_AWAY };
+    CHECK(idle_tick(&d, &in) == IDLE_IDLE, "STILL steps to IDLE, not WARN");
+}
+
 int main(void)
 {
     desk_still();
@@ -433,6 +510,7 @@ int main(void)
     proximity_flapping();
     imu_and_guards();
     warn_before_deep();
+    edges();
     CHECK(g_steps_skipped == 0, "in every run WARN came only from IDLE and DEEP only from WARN, %d times not", g_steps_skipped);
     printf("%s: %d checks, %d failed\n", g_fail ? "FAIL" : "ok", g_checks, g_fail);
     return g_fail != 0;

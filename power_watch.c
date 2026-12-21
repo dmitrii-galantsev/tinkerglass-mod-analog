@@ -39,6 +39,9 @@
 #ifndef POWER_WATCH_CLIENT
 #define POWER_WATCH_CLIENT TG_POWER_SYSMODE_CLIENT
 #endif
+#ifndef POWER_WATCH_RUN                 /* and its own run directory */
+#define POWER_WATCH_RUN TG_PATH_RUN
+#endif
 #ifndef POWER_WATCH_SYM                 /* the host test hands in its own buzzer and proximity getters */
 #define POWER_WATCH_SYM(name) tg_sym(name)
 #endif
@@ -186,7 +189,7 @@ static int proximity(void)
 static int held_lock(const char *name)
 {
     char p[256];
-    snprintf(p, sizeof p, "%s/%s", TG_PATH_RUN, name);
+    snprintf(p, sizeof p, "%s/%s", POWER_WATCH_RUN, name);
     const int fd = open(p, O_RDWR | O_CLOEXEC);
     if (fd < 0) {
         return 0;
@@ -203,7 +206,7 @@ static int hold(void)
     if (stock_ui_dji_busy()) {
         return 1;
     }
-    snprintf(p, sizeof p, "%s/%s", TG_PATH_RUN, TG_FILE_UI_BUSY);
+    snprintf(p, sizeof p, "%s/%s", POWER_WATCH_RUN, TG_FILE_UI_BUSY);
     if (access(p, F_OK) == 0) {
         return 1;
     }
