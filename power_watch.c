@@ -494,6 +494,14 @@ static void detector_said(int state, int prox, int64_t now)
     T.last = state;
 }
 
+static int lock_quiet(int64_t now)
+{
+    pthread_mutex_lock(&g_mu);
+    const int quiet = idle_lock_quiet(&g_idle, now);
+    pthread_mutex_unlock(&g_mu);
+    return quiet;
+}
+
 /* One tick of the detector; the moves since the last one */
 static unsigned detector_tick(const idle_inputs *in, unsigned new_keys)
 {
@@ -555,7 +563,7 @@ void power_watch_step(int analog, const char *status)
         why = "a signal";
     }
     warn_switch(&sw, analog, why, now);
-    ask(mode == SAVE_ON && T.last >= IDLE_IDLE ? POWER_PARK | POWER_DDR : 0);
+    ask(mode == SAVE_ON && T.last >= IDLE_IDLE && lock_quiet(now) ? POWER_PARK | POWER_DDR : 0);
     if (why && !strncmp(status, "state=parked\n", 13)) {
         wake(why);
     }

@@ -136,17 +136,29 @@ int main(void)
     }
     power_watch_start(&host, g_dir);
 
-    /* IDLE asks for the park and DDR, a key takes it back, and a key while parked wakes the service */
+    /* IDLE asks for the park and DDR once the lock memory has passed (the start counts as a lock), a key takes it back,
+     * and a key while parked wakes the service */
     begin("On");
-    desk(119, 0);
-    CHECK(!file_has(TG_POWER_REQUEST_FILE, "park"), "On: nothing asked before IDLE");
+    desk(599, 0);
+    CHECK(!file_has(TG_POWER_REQUEST_FILE, "park") && count("power: idle (") == 1, "On: IDLE at 120 s, but no park before 600 s");
     desk(2, 0);
-    CHECK(file_has(TG_POWER_REQUEST_FILE, "park ddr"), "On: IDLE asks the service for park ddr");
+    CHECK(file_has(TG_POWER_REQUEST_FILE, "park ddr"), "On: IDLE asks the service for park ddr after the lock memory");
     snprintf(g_status, sizeof g_status, "state=parked\nlink=0\n");
-    desk(10, 130);
+    desk(10, 610);
     CHECK(!file_has(TG_POWER_REQUEST_FILE, "park") && file_has(TG_POWER_WAKE_FILE, "a key"), "a key: no request, and a wake for the service");
     snprintf(g_status, sizeof g_status, "state=viewing\nlink=0\nvideo=0\n");
     end();
+    /* a lock lost at 300 s: IDLE at 420 s, the park only 600 s after the lock, when a signal can no longer be missed */
+    begin("On");
+    snprintf(g_status, sizeof g_status, "state=viewing\nlink=1\nvideo=1\n");
+    desk(300, 0);
+    snprintf(g_status, sizeof g_status, "state=viewing\nlink=0\nvideo=0\n");
+    desk(598, 0);
+    CHECK(count("power: idle (") == 1 && !file_has(TG_POWER_REQUEST_FILE, "park"), "lock lost: IDLE, no park before 600 s after it");
+    desk(4, 0);
+    CHECK(file_has(TG_POWER_REQUEST_FILE, "park ddr"), "lock lost: the park 600 s after it");
+    end();
+
     /* DJI busy for a reason of its own (a PC on USB): in use, never parked, never switched off */
     g_busy = 1;
     begin("On");

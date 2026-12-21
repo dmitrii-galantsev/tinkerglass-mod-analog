@@ -6,8 +6,8 @@
  * States step down one at a time and come back to ACTIVE at once. What each state may do is the caller's (levers):
  *   ACTIVE  nothing saved
  *   STILL   only what nobody can see or hear (restore within 100 ms)
- *   IDLE    the picture goes and the radio is parked: no signal is heard, keys, motion and proximity wake it (the
- *           picture is back after a radio load, seconds)
+ *   IDLE    the picture goes and, once lock_memory_ms has passed without a lock (idle_lock_quiet), the radio is
+ *           parked: no signal is heard, keys, motion and proximity wake it (the picture is back after a radio load)
  *   WARN    a warning a person nearby can hear, warn_ms long, before DEEP: the only way into DEEP
  *   DEEP    the goggles switch off
  *
@@ -98,6 +98,9 @@ int idle_imu(idle_t *d, const idle_sample *s);
 int idle_key(idle_t *d, int64_t t_ms);
 /* Every tick: the new state. A WARN that runs out calls d->expired first. */
 int idle_tick(idle_t *d, const idle_inputs *in);
+/* 1 once lock_memory_ms has gone by without a lock (and since the start, which counts as one): a radio that can no
+ * longer hear may be parked only then, as DEEP may only begin then */
+int idle_lock_quiet(const idle_t *d, int64_t now_ms);
 /* 1 while the IMU says desk-still (for logs) */
 int idle_desk(const idle_t *d, int64_t now_ms);
 

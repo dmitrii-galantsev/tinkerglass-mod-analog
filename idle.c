@@ -138,6 +138,11 @@ int idle_key(idle_t *d, int64_t t_ms)
     return use(d, t_ms, "key");
 }
 
+int idle_lock_quiet(const idle_t *d, int64_t now_ms)
+{
+    return now_ms - d->last_lock >= d->p.lock_memory_ms;
+}
+
 int idle_desk(const idle_t *d, int64_t now_ms)
 {
     if (!d->last_imu || now_ms - d->last_imu > d->p.imu_stale_ms) {
