@@ -49,6 +49,7 @@
 #include "scan.h"
 #include "screen.h"
 #include "service.h"
+#include "standby.h"
 #include "trim.h"
 #include "video.h"
 #include "tg_contract.h"
@@ -67,7 +68,13 @@ static void first_in_line(int prio) {
 }
 
 static volatile int g_exit;
-static void on_signal(int s) { (void)s; g_exit = 1; }
+static volatile int g_tuned;            /* SIGUSR1: standby follows, the radio is left loaded and tuned (standby.h) */
+static void on_signal(int s) {
+    if (s == SIGUSR1) {
+        g_tuned = 1;
+    }
+    g_exit = 1;
+}
 
 /* ---- decoder → scaler: fields that are still growing ---- */
 static struct {
@@ -1104,7 +1111,7 @@ int main(int argc, char **argv) {
     settings_read(TG_PATH_CONFIG "/" SETTINGS_FILE, &set);
     const char *file = NULL;
     struct sigaction sa = { .sa_handler = on_signal };
-    sigaction(SIGINT, &sa, NULL); sigaction(SIGTERM, &sa, NULL); sigaction(SIGHUP, &sa, NULL);
+    sigaction(SIGINT, &sa, NULL); sigaction(SIGTERM, &sa, NULL); sigaction(SIGHUP, &sa, NULL); sigaction(SIGUSR1, &sa, NULL);
     signal(SIGPIPE, SIG_IGN);
     if (argc == 3 && !strcmp(argv[1], "serve")) return service(TG_PATH_ANALOG_DIR, "/proc/self/exe", argv[2], &g_exit);
     if (argc == 3 && !strcmp(argv[1], "load")) return radio_load(argv[2], &g_exit) < 0 ? (radio_stock(1), 1) : 0;
@@ -1119,6 +1126,9 @@ int main(int argc, char **argv) {
         }
         const int r = scan(argv[2], common, &g_exit);
         return r == -2 ? SCAN_DEAF : r < 0;
+    }
+    if (argc == 5 && !strcmp(argv[1], "standby")) {
+        return standby_run(atoi(argv[2]), argv[3], argv[4], &g_exit);
     }
     if (argc >= 2 && !strcmp(argv[1], "audience")) {
         if (argc != 4 || !audience_run) {
@@ -1144,7 +1154,8 @@ int main(int argc, char **argv) {
                         "       %s load <hook> | stock        restart the radio with the hook or without\n"
                         "       %s scan <results> [common]\n"
                         "       %s audience <dir> <run>       tiles of several channels (audience.c)\n"
-                        "       %s serve <hook>               what the menu starts (service.c)\n", argv[0], argv[0], argv[0], argv[0], argv[0]);
+                        "       %s standby <MHz> <status> <name>   listen in bursts until a signal (standby.c)\n"
+                        "       %s serve <hook>               what the menu starts (service.c)\n", argv[0], argv[0], argv[0], argv[0], argv[0], argv[0]);
         return 2;
     }
 
@@ -1296,7 +1307,14 @@ out:
     trim_close();
     cast_close();
     screen_close();
-    radio_close();
+    if (g_tuned) {
+        radio_close_tuned();
+    } else {
+        radio_close();
+    }
+    if (g_tuned && rc == 0) {
+        rc = VIEW_STANDBY;
+    }
     fflush(NULL);
     _exit(rc);                  /* not through the destructors of DJI's libraries */
 }

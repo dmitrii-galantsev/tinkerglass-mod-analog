@@ -291,6 +291,21 @@
     "dji_file": "service-dji.log",
     "dji_bytes": 65536
   },
+  "power": {
+    "$comment": "Power saving while analog is on (view/power.c, view/standby.c, power_watch.c; README.md \"Power test switch\"). test_switch: a RAM file (tmpfs, gone after a reboot) whose words force levers for the bench: standby, cpu, ddr, idle, panel (radio-off is reserved, not implemented). Standby ends the picture with the radio left loaded and tuned and listens every burst_ms for listen_ms of samples, after settle_ms for the radio's own gain to settle; a burst with at least heard_lines lines whose sync came on time (half of the 944 lines in 60 ms, video.h LINES_VIDEO; noise gives at most 8 %), twice in a row, is a signal. wake_file in the analog dir: the UI's entry worker writes it with the reason when a key, the proximity sensor, an armed aircraft or a move of the head should end standby. cpufreq: the policy that clocks all four cores (one PLL); cpu_khz: its clock in standby, 0 where not known (zv300); cpu_saved in the analog dir: the boot and the clock to put back. ddr_devfreq: DDR's devfreq device (userspace governor, 0.8, 2, 3.2 and 4 GHz on Goggles 3, at 4 GHz by DJI); ddr_hz: its rate in standby, two steps down: 0.8 GHz is left out because the panels still scan out at 100 Hz in standby; ddr_saved like cpu_saved.",
+    "test_switch": "/dev/analog-power",
+    "burst_ms": 1000,
+    "listen_ms": 60,
+    "settle_ms": 16,
+    "heard_lines": 470,
+    "wake_file": "power-wake",
+    "cpufreq": "/sys/devices/system/cpu/cpu0/cpufreq",
+    "cpu_khz": { "zv902": 800000, "zv300": 0 },
+    "cpu_saved": "cpufreq.saved",
+    "ddr_devfreq": "/sys/class/devfreq/scmi_dev.3",
+    "ddr_hz": { "zv902": 2000000000, "zv300": 0 },
+    "ddr_saved": "ddrfreq.saved"
+  },
   "paths": {
     "$comment": "Where the analog service binary is installed (entry.c g_view). zv902: relative to the mod's files dir in the versioned layout. zv300 (flat enforcing backend): the flat /vendor file, because dji_services cannot execute files under /data.",
     "view_bin": { "zv902": "bin/analog_view", "zv300": "/vendor/tg_analog_analog_view" }

@@ -17,12 +17,15 @@
 #include "../capture.h"
 #include "../files_lock.h"
 #include "../gen/tg_analog_contract.h"
+#include "../power_switch.h"
 #include "gfsk.h"
 #include "load.h"
 #include "logstamp.h"
+#include "power.h"
 #include "radio.h"
 #include "scan.h"
 #include "settings.h"
+#include "standby.h"
 #include "trim.h"
 #include "tg_contract.h"
 
@@ -35,6 +38,18 @@
 #ifndef SERVICE_SETTINGS
 #define SERVICE_SETTINGS TG_PATH_CONFIG "/" SETTINGS_FILE
 #endif
+#ifndef SERVICE_POWER_SWITCH
+#define SERVICE_POWER_SWITCH TG_POWER_TEST_SWITCH
+#endif
+#ifndef SERVICE_CPUFREQ
+#define SERVICE_CPUFREQ TG_POWER_CPUFREQ
+#endif
+#ifndef SERVICE_DDR
+#define SERVICE_DDR TG_POWER_DDR_DEVFREQ
+#endif
+#ifndef SERVICE_BOOT_ID
+#define SERVICE_BOOT_ID "/proc/sys/kernel/random/boot_id"
+#endif
 #define POLL_MS     SERVICE_MS(100)
 #define QUIT_MS     SERVICE_MS(900)     /* for a child to stop by itself; tgd gives us 3 s in all */
 #define PANEL_MS    SERVICE_MS(700)     /* for the child that puts the panel's mode back (panel_back) */
@@ -45,7 +60,7 @@
 typedef enum { W_NOTHING, W_DIGITAL, W_VIEW, W_SCAN, W_AUDIENCE, W_AUDIENCE_STOP } what_t;
 typedef struct { what_t what; int mhz, common, live; uint64_t req_id; char name[8]; } want_t;
 
-static struct { char dir[300], cmd[300], status[300], scan[300], conf[300], radio[300], flying[300], lock[300], list[300]; } F;
+static struct { char dir[300], cmd[300], status[300], scan[300], conf[300], radio[300], flying[300], lock[300], list[300], wake[300], cpu[300], ddr[300]; } F;
 
 static int64_t mono_ms(void) {
     struct timespec t;
@@ -187,13 +202,15 @@ static void log_cap(int fd, off_t max) {
     if (fstat(fd, &s) == 0 && S_ISREG(s.st_mode) && s.st_size > max && ftruncate(fd, 0) == 0) lseek(fd, 0, SEEK_SET);
 }
 
-static pid_t spawn(const char *self, const want_t *w) {
+/* listen: standby's listener instead of the picture (standby.h) */
+static pid_t spawn(const char *self, const want_t *w, int listen) {
     char mhz[16], req[24], exe[300];
     const ssize_t k = readlink(self, exe, sizeof exe - 1);      /* by its real name, for ps */
     if (k > 0) { exe[k] = 0; self = exe; }
     snprintf(mhz, sizeof mhz, "%d", w->mhz);
     snprintf(req, sizeof req, "%llx", (unsigned long long)w->req_id);
     const char *view[] = { self, "-f", mhz, "-s", F.status, "-n", w->name, NULL };
+    const char *standby[] = { self, "standby", mhz, F.status, w->name, NULL };
     const char *root = getenv("TG_RUN_ROOT");
     char run[300];
     snprintf(run, sizeof run, "%s/analog", root && *root ? root : TG_PATH_RUN);
@@ -205,6 +222,9 @@ static pid_t spawn(const char *self, const want_t *w) {
         prctl(PR_SET_PDEATHSIG, SIGTERM);       /* a killed service takes the picture with it */
         if (getppid() != us) _exit(127);        /* it was killed before that */
         logstamp_child();
+        if (listen) {
+            execv(self, (char *const *)standby);
+        }
         execv(self, (char *const *)(w->what == W_VIEW ? view : w->what == W_AUDIENCE ? aud : scan));
         _exit(127);
     }
@@ -237,11 +257,17 @@ static void panel_back(void) {
 }
 
 /* A picture that ends like this has put the panel back itself */
-static int ended_well(int st) { return WIFEXITED(st) && (WEXITSTATUS(st) == 0 || WEXITSTATUS(st) == VIEW_RESTART); }
+static int ended_well(int st) {
+    if (!WIFEXITED(st)) {
+        return 0;
+    }
+    return WEXITSTATUS(st) == 0 || WEXITSTATUS(st) == VIEW_RESTART || WEXITSTATUS(st) == VIEW_STANDBY;
+}
 
-static void finish(pid_t p, int picture) {
+/* sig: SIGTERM, or SIGUSR1 for a picture that ends for standby and leaves the radio tuned */
+static void finish_with(pid_t p, int picture, int sig) {
     if (p <= 0) return;
-    kill(p, SIGTERM);
+    kill(p, sig);
     for (int64_t end = mono_ms() + QUIT_MS; mono_ms() < end; usleep(10000)) {
         int st;
         if (waitpid(p, &st, WNOHANG) != p) continue;
@@ -252,6 +278,86 @@ static void finish(pid_t p, int picture) {
     kill(p, SIGKILL);
     waitpid(p, NULL, 0);
     if (picture) panel_back();
+}
+
+static void finish(pid_t p, int picture) { finish_with(p, picture, SIGTERM); }
+
+/* ---- power (power_switch.h, power.h, standby.h) ---- */
+/* Standby is wanted while the switch says so, until a signal or the UI (a key, the goggles put on) wakes it: then
+ * not again until the switch is written anew. */
+static int standby_wanted(const power_switch_t *sw, const power_switch_t *woke) {
+    if (!(sw->bits & POWER_STANDBY)) {
+        return 0;
+    }
+    return !power_switch_same(sw, woke);
+}
+
+/* What the UI's entry worker asked to wake standby for, "" for nothing */
+static void wake_reason(char *b, size_t n) {
+    if (get(F.wake, b, n) < 0) {
+        return;
+    }
+    unlink(F.wake);
+    b[strcspn(b, "\n")] = 0;
+    if (!*b) {
+        snprintf(b, n, "the UI");
+    }
+}
+
+/* A clock goes down only with the listener running, and only when the switch was written or the listener started */
+static void clock_follow(int clk, int on, int fresh) {
+    if (!on) {
+        power_back(clk);
+        return;
+    }
+    if (fresh) {
+        power_down(clk);
+    }
+}
+
+static void clocks_follow(int listening, int bits, int fresh) {
+    clock_follow(POWER_CLK_CPU, listening && (bits & POWER_CPU), fresh);
+    clock_follow(POWER_CLK_DDR, listening && (bits & POWER_DDR), fresh);
+}
+
+static void clocks_back(void) {
+    power_back(POWER_CLK_CPU);
+    power_back(POWER_CLK_DDR);
+}
+
+static void clocks_init(void) {
+    power_clock_init(POWER_CLK_CPU, SERVICE_CPUFREQ "/scaling_governor", SERVICE_CPUFREQ "/scaling_setspeed",
+                     SERVICE_CPUFREQ "/scaling_cur_freq", F.cpu, SERVICE_BOOT_ID, TG_POWER_CPU_KHZ);
+    power_clock_init(POWER_CLK_DDR, SERVICE_DDR "/governor", SERVICE_DDR "/userspace/set_freq", SERVICE_DDR "/cur_freq", F.ddr,
+                     SERVICE_BOOT_ID, TG_POWER_DDR_HZ);
+    power_recover(POWER_CLK_CPU);
+    power_recover(POWER_CLK_DDR);
+}
+
+static void on_crash(int sig) {
+    power_back_crash();
+    raise(sig);
+}
+
+static void crash_path(void) {
+    static const int SIGS[] = { SIGSEGV, SIGBUS, SIGILL, SIGFPE, SIGABRT };
+    struct sigaction a = { .sa_handler = on_crash, .sa_flags = SA_RESETHAND | SA_NODEFER };
+    for (unsigned i = 0; i < sizeof SIGS / sizeof *SIGS; i++) {
+        sigaction(SIGS[i], &a, NULL);
+    }
+}
+
+static const char *kind_of(what_t what, int listening) {
+    if (listening) {
+        return "standby";
+    }
+    if (what == W_VIEW) {
+        return "picture";
+    }
+    if (what == W_AUDIENCE) {
+        return "audience";
+    }
+    return "search";
 }
 
 static int64_t status_age(int64_t since) {      /* ms since the child wrote it, or since it started */
@@ -298,12 +404,17 @@ int service(const char *dir, const char *self, const char *hook, volatile int *s
     int fails = 0, rc = 0, paused = 0, taken, unfit = 0, deaf = 0;   /* unfit: the last load failed; deaf: an audience got no samples */
     int hushed = 0;                     /* DJI's 2.4 GHz module was asked to be quiet, once */
     int live_had_list = 0, live_lost = 0;
+    int listening = 0;                  /* the child is standby's listener */
+    power_switch_t sw = { 0 };          /* the power test switch now */
+    power_switch_t seen_sw = { 0 };     /* in the round before */
+    power_switch_t woke = { 0 };        /* the writing of it that a wake used up */
     /* spent: since its load the radio streamed 20 MHz, or gave a search nothing. A 10 MHz stream then gets no samples
      * until the radio is loaded again. */
     int spent;
     int64_t since = 0;
     struct { char *p; const char *n; } names[] = { { F.cmd, "analog.cmd" }, { F.status, "analog.status" },
-        { F.scan, "scan-results.txt" }, { F.conf, "analog.conf" }, { F.radio, SERVICE_RADIO }, { F.flying, FILES_FLYING }, { F.lock, SERVICE_LOCK }, { F.list, SERVICE_LIST } };
+        { F.scan, "scan-results.txt" }, { F.conf, "analog.conf" }, { F.radio, SERVICE_RADIO }, { F.flying, FILES_FLYING }, { F.lock, SERVICE_LOCK }, { F.list, SERVICE_LIST },
+        { F.wake, TG_POWER_WAKE_FILE }, { F.cpu, TG_POWER_CPU_SAVED }, { F.ddr, TG_POWER_DDR_SAVED } };
     snprintf(F.dir, sizeof F.dir, "%s", dir);
     g_self = self;
     for (unsigned i = 0; i < sizeof names / sizeof *names; i++) snprintf(names[i].p, sizeof F.cmd, "%s/%s", dir, names[i].n);
@@ -316,6 +427,9 @@ int service(const char *dir, const char *self, const char *hook, volatile int *s
         return 0;
     }
     logstamp_start(lock);               /* only the admitted service may reset the logs */
+    clocks_init();
+    crash_path();
+    unlink(F.wake);
     taken = same_boot();                /* by a service that was killed: its child may still be there */
     if (!taken) unlink(F.radio);
     spent = taken;                      /* how a killed service's child streamed is not known */
@@ -333,9 +447,39 @@ int service(const char *dir, const char *self, const char *hook, volatile int *s
             continue;
         }
         paused = 0;
+        seen_sw = sw;
+        sw = power_switch_read(SERVICE_POWER_SWITCH);
+        if (!power_switch_same(&sw, &seen_sw) && (sw.bits & (POWER_RADIO_OFF | POWER_UNKNOWN))) {
+            say("power: the switch names a lever that is not here (%#x): standby, cpu, ddr, idle, panel and warn are", sw.bits);
+        }
+        if (child && listening) {
+            char why[64] = "";
+            wake_reason(why, sizeof why);
+            if (*why) {
+                say("standby: woken by %s", why);
+                woke = sw;
+            }
+        } else {
+            unlink(F.wake);
+        }
+        const int standby = want.what == W_VIEW && standby_wanted(&sw, &woke);
+        if (child && picture && standby) {
+            say("standby: the picture ends, the radio stays tuned");
+            finish_with(child, 1, SIGUSR1);
+            child = 0;
+            now.what = W_NOTHING;
+        }
+        if (child && listening && !standby) {
+            say("standby: released, the picture starts again");
+            finish(child, 0);
+            child = 0;
+            now.what = W_NOTHING;
+        }
+        clocks_follow(child && listening, sw.bits, !power_switch_same(&sw, &seen_sw));
         if (now.what == W_NOTHING) {
             finish(child, picture);
             child = 0;
+            clocks_back();
             state("starting");
             const int stock = !taken;
             /* the last gate, whoever asked; after a failed load too, which may have left DJI's service running */
@@ -360,8 +504,11 @@ int service(const char *dir, const char *self, const char *hook, volatile int *s
             }
             if (want.what == W_SCAN) state("searching");
             else if (want.what == W_AUDIENCE) state("audience");
-            if ((child = spawn(self, &want)) < 0) { child = 0; rc = 1; break; }
-            picture = want.what == W_VIEW;
+            listening = standby;
+            child = spawn(self, &want, listening);
+            if (child < 0) { child = 0; rc = 1; break; }
+            picture = want.what == W_VIEW && !listening;
+            clocks_follow(listening, sw.bits, 1);
             spent |= wide;
             now = want;
             live_had_list = want.what == W_SCAN && want.live && list_open();
@@ -376,7 +523,15 @@ int service(const char *dir, const char *self, const char *hook, volatile int *s
         if (child && waitpid(child, &st, WNOHANG) == child) {
             child = 0;
             moved = 1;
-            if (now.what == W_VIEW && !ended_well(st)) panel_back();    /* it died */
+            if (listening && WIFEXITED(st) && WEXITSTATUS(st) == STANDBY_HEARD) {
+                say("standby: a signal, the picture starts again");
+                woke = sw;
+                now.what = W_NOTHING;
+                continue;
+            }
+            if (picture && !ended_well(st)) {
+                panel_back();    /* it died */
+            }
             if (now.what == W_SCAN && WIFEXITED(st) && WEXITSTATUS(st) == 0) state("searched");     /* and wait for the choice */
             else if (now.what == W_SCAN && now.live && WIFEXITED(st) && WEXITSTATUS(st) == SCAN_NO_IPC) {
                 /* Spectrum snapshot IPC failure is not a radio fault; keep saved analog mode intact. */
@@ -393,7 +548,10 @@ int service(const char *dir, const char *self, const char *hook, volatile int *s
                 if (mono_ms() - since > STEADY_MS) fails = 0;
                 fails++;
                 if ((now.what == W_SCAN || now.what == W_AUDIENCE) && WIFEXITED(st) && WEXITSTATUS(st) == SCAN_DEAF) { spent = 1; deaf = now.what == W_AUDIENCE; }
-                const char *kind = now.what == W_VIEW ? "picture" : now.what == W_AUDIENCE ? "audience" : "search";
+                if (listening && WIFEXITED(st) && WEXITSTATUS(st) == SCAN_DEAF) {
+                    deaf = 1;
+                }
+                const char *kind = kind_of(now.what, listening);
                 if (WIFSIGNALED(st)) say("the %s died of signal %d (%d)", kind, WTERMSIG(st), fails);
                 else say("the %s ended with %d (%d)", kind, WEXITSTATUS(st), fails);
                 if (fails >= MAX_FAILS) {
@@ -416,12 +574,13 @@ int service(const char *dir, const char *self, const char *hook, volatile int *s
                 live_lost = 0;
             }
         } else if (child && (now.what == W_VIEW || now.what == W_AUDIENCE) && status_age(since) > STALE_MS) {
-            say(now.what == W_VIEW ? "the picture hangs" : "the audience hangs");
+            say("the %s hangs", kind_of(now.what, listening));
             kill(child, SIGKILL);       /* seen as died in the next round */
         }
         if (!moved) usleep((now.what == W_AUDIENCE ? SERVICE_MS(20) : POLL_MS) * 1000);
     }
     if (taken) gfsk_back();             /* first: it takes no time, and tgd may not leave us any */
+    clocks_back();
     if (capture_full(0) == CAPTURE_CHANGED) say("DJI's screen capture is as it was");      /* the UI ended while recording */
     finish(child, picture);
     if (taken) clock_back();            /* digital gets the panel's clock as it was, whatever became of the picture */

@@ -1,0 +1,83 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+/* The power test switch (contract power.test_switch, README.md "Power test switch"): words in a RAM file that force
+ * levers for the bench, without the idle detector. The service (view/service.c) reads standby, cpu and ddr, the UI's
+ * entry worker (power_watch.c) idle, panel and warn. */
+#ifndef ANALOG_POWER_SWITCH_H
+#define ANALOG_POWER_SWITCH_H
+#include <fcntl.h>
+#include <string.h>
+#include <sys/stat.h>
+#include <unistd.h>
+
+enum {
+    POWER_STANDBY = 1,          /* L1: the picture ends, the radio stays loaded and tuned and listens in bursts */
+    POWER_CPU = 2,              /* L6: the CPU clock down while standby is engaged */
+    POWER_IDLE = 4,             /* L4: DJI's own idle states (screensaver, away) may run */
+    POWER_PANEL = 8,            /* L5: panels off through DJI's backlight control (stock_ui.c) */
+    POWER_RADIO_OFF = 16,       /* L9, not implemented: the radio's power off in standby */
+    POWER_DDR = 32,             /* DDR's clock down while standby is engaged */
+    POWER_WARN = 64,            /* the warning before a power-off, played once and then cancelled (warn.h) */
+    POWER_UNKNOWN = 1 << 30     /* a word nobody knows */
+};
+
+static inline int power_word(const char *w, size_t n)
+{
+    static const struct { const char *name; int bit; } WORDS[] = {
+        { "standby", POWER_STANDBY }, { "cpu", POWER_CPU }, { "idle", POWER_IDLE },
+        { "panel", POWER_PANEL }, { "radio-off", POWER_RADIO_OFF }, { "ddr", POWER_DDR }, { "warn", POWER_WARN },
+    };
+    for (size_t i = 0; i < sizeof WORDS / sizeof *WORDS; i++) {
+        if (strlen(WORDS[i].name) == n && !strncmp(WORDS[i].name, w, n)) return WORDS[i].bit;
+    }
+    return POWER_UNKNOWN;
+}
+
+/* Words separated by spaces, tabs, commas or new lines */
+static inline int power_parse(const char *text)
+{
+    static const char GAP[] = " \t\r\n,";
+    int bits = 0;
+    const char *p = text;
+    while (*p) {
+        if (strchr(GAP, *p)) {
+            p++;
+            continue;
+        }
+        size_t n = 0;
+        while (p[n] && !strchr(GAP, p[n])) {
+            n++;
+        }
+        bits |= power_word(p, n);
+        p += n;
+    }
+    return bits;
+}
+
+typedef struct { int bits; dev_t dev; ino_t ino; struct timespec mtime; } power_switch_t;
+
+/* The switch as it is now; no file is no lever. `at` tells one writing of the file from the next. */
+static inline power_switch_t power_switch_read(const char *path)
+{
+    power_switch_t s = { 0 };
+    char b[128];
+    struct stat st;
+    const int fd = open(path, O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return s;
+    if (fstat(fd, &st) == 0) {
+        s.dev = st.st_dev;
+        s.ino = st.st_ino;
+        s.mtime = st.st_mtim;
+    }
+    const ssize_t k = read(fd, b, sizeof b - 1);
+    close(fd);
+    b[k > 0 ? k : 0] = 0;
+    s.bits = power_parse(b);
+    return s;
+}
+
+/* The same writing of the file */
+static inline int power_switch_same(const power_switch_t *a, const power_switch_t *b)
+{
+    return a->dev == b->dev && a->ino == b->ino && a->mtime.tv_sec == b->mtime.tv_sec && a->mtime.tv_nsec == b->mtime.tv_nsec;
+}
+#endif

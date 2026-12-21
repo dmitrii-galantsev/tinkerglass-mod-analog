@@ -9,7 +9,12 @@ static char g_settings[128];
 #define SERVICE_SETTINGS g_settings
 static _Atomic int g_up = 1000000;      /* ms since the goggles' start */
 #define SERVICE_UP_MS() g_up
+static char g_switch[128];              /* the power test switch */
+#define SERVICE_POWER_SWITCH g_switch
+#define SERVICE_CPUFREQ "cpufreq"       /* relative to g_dir, the test's working directory */
+#define SERVICE_DDR "devfreq"
 #include "../view/service.c"
+#include "../view/power.c"
 #include "../view/settings.c"
 #include <pthread.h>
 #include <sys/resource.h>
@@ -87,8 +92,9 @@ static void end(void) { pthread_kill(T, SIGUSR1); pthread_join(T, NULL); }
 static int until(const char *name, const char *text) { for (int i = 0; i < 400; i++, usleep(5000)) if (has(name, text)) return 1; return 0; }
 
 /* The child: as the picture or the scan, behaving as $CHILD says */
-static volatile int c_term;
+static volatile int c_term, c_tuned;
 static void on_term(int s) { (void)s; c_term = 1; }
+static void on_usr1(int s) { (void)s; c_tuned = c_term = 1; }
 static int child(int argc, char **argv) {
     const char *how = getenv("CHILD");
     if (!strcmp(argv[1], "audience")) {
@@ -135,9 +141,29 @@ static int child(int argc, char **argv) {
             return 0;
         }
         FILE *f = fopen(argv[2], "w"); fprintf(f, "%s\n", argv[3]); fclose(f); return 0; }
+    if (!strcmp(argv[1], "standby")) {     /* standby.c: analog_view standby <MHz> <status> <name> */
+        char p[300];
+        const char *sb = getenv("STANDBY");
+        if (argc != 5) return 2;
+        snprintf(p, sizeof p, "%s.spawns", argv[3]);
+        FILE *f = fopen(p, "a");
+        fprintf(f, "%s %s\n", argv[2], argv[4]);
+        fclose(f);
+        f = fopen(argv[3], "w");
+        fprintf(f, "state=standby\nlink=0\nvideo=0\nchannel=%s\nfreq_mhz=%s\n", argv[4], argv[2]);
+        fclose(f);
+        signal(SIGTERM, on_term);
+        for (int i = 0; !c_term; i++) {
+            if (sb && !strcmp(sb, "hear") && i == 5) return STANDBY_HEARD;
+            utimensat(AT_FDCWD, argv[3], NULL, 0);
+            usleep(10000);
+        }
+        return 0;
+    }
     if (argc != 7) return 2;
     if (!strcmp(how, "falls")) signal(SIGTERM, SIG_DFL);        /* dies of it, on its way out */
     else if (strcmp(how, "deaf")) signal(SIGTERM, on_term); else signal(SIGTERM, SIG_IGN);
+    signal(SIGUSR1, on_usr1);
     analog_settings_t was, set;
     settings_read(getenv("SETTINGS"), &was);
     for (int i = 0; !c_term; i++) {
@@ -147,7 +173,13 @@ static int child(int argc, char **argv) {
         if (strcmp(how, "hang") || i == 0) { FILE *f = fopen(argv[4], "w"); fprintf(f, "state=viewing\nfreq=%s name=%s\n", argv[2], argv[6]); fclose(f); }
         usleep(10000);
     }
-    return 0;
+    if (!c_tuned) return 0;
+    char p[300];                            /* the radio left tuned for standby, as view.c's radio_close_tuned */
+    snprintf(p, sizeof p, "%s.tuned", argv[4]);
+    FILE *f = fopen(p, "a");
+    fputs("tuned\n", f);
+    fclose(f);
+    return VIEW_STANDBY;
 }
 
 #define R5 "set-mode analog band R ch 5 freq 5806\n"
@@ -737,6 +769,146 @@ static void audience_that_keeps_alive_is_left_alone(void) {
     end();
 }
 
+/* ---- standby and its clocks (power_switch.h, standby.h, power.c) ---- */
+static void power_switch(const char *words) {
+    if (!words) { unlink(g_switch); return; }
+    FILE *f = fopen(g_switch, "w");
+    fputs(words, f);
+    fclose(f);
+}
+static int lines_in(const char *name) {
+    char p[128], b[512];
+    int n = 0;
+    snprintf(p, sizeof p, "%s/%s", g_dir, name);
+    if (get(p, b, sizeof b) < 0) return 0;
+    for (const char *c = b; *c; c++) n += *c == '\n';
+    return n;
+}
+/* exactly this text: "800000" is in "1200000" too */
+static int is(const char *name, const char *text) { char p[128], b[64]; snprintf(p, sizeof p, "%s/%s", g_dir, name); return get(p, b, sizeof b) >= 0 && !strcmp(b, text); }
+static int until_is(const char *name, const char *text) { for (int i = 0; i < 400; i++, usleep(5000)) if (is(name, text)) return 1; return 0; }
+static void sysfs(void) {
+    if (mkdir("cpufreq", 0755) && errno != EEXIST) fails++;
+    if (mkdir("devfreq", 0755) && errno != EEXIST) fails++;
+    if (mkdir("devfreq/userspace", 0755) && errno != EEXIST) fails++;
+    file("cpufreq/scaling_governor", "userspace\n"); file("cpufreq/scaling_setspeed", "1200000\n"); file("cpufreq/scaling_cur_freq", "1200000\n");
+    file("devfreq/governor", "userspace\n"); file("devfreq/userspace/set_freq", "4000000000\n"); file("devfreq/cur_freq", "4000000000\n");
+}
+
+static void standby_ends_the_picture_and_comes_back(void) {
+    gone("analog.status.spawns"); gone("analog.status.tuned");
+    power_switch(NULL);
+    start(R5, "good");
+    CHECK(until("analog.status", "name=R5"));
+    power_switch("standby\n");
+    CHECK(until("analog.status", "state=standby"));
+    CHECK(has("analog.status.spawns", "5806 R5"));
+    CHECK(has("analog.status.tuned", "tuned"));         /* the picture left the radio tuned */
+    CHECK(g_loads == 1 && g_stocks == 0 && !g_backs);   /* no reload; the panel: the picture put it back itself */
+    power_switch(NULL);
+    CHECK(until("analog.status", "name=R5"));
+    file("analog.cmd", "set-mode digital\n");
+    pthread_join(T, NULL);
+    CHECK(g_rc == 0 && g_stocks == 1 && has("analog.status", "state=digital"));
+}
+
+static void standby_follows_a_new_channel_and_leaves_for_digital(void) {
+    gone("analog.status.spawns");
+    power_switch("standby");
+    start(R5, "good");
+    CHECK(until("analog.status", "state=standby"));
+    file("analog.cmd", R6);
+    CHECK(until("analog.status.spawns", "5843 R6"));
+    CHECK(until("analog.status", "channel=R6"));
+    file("analog.cmd", "set-mode digital\n");
+    pthread_join(T, NULL);
+    CHECK(g_rc == 0 && g_stocks == 1 && has("analog.status", "state=digital"));
+    power_switch(NULL);
+}
+
+static void a_wake_ends_standby_until_the_switch_is_written_again(void) {
+    power_switch("standby");
+    start(R5, "good");
+    CHECK(until("analog.status", "state=standby"));
+    file(TG_POWER_WAKE_FILE, "a key\n");
+    CHECK(until("analog.status", "name=R5"));
+    char p[128];
+    snprintf(p, sizeof p, "%s/%s", g_dir, TG_POWER_WAKE_FILE);
+    CHECK(access(p, F_OK) != 0);                        /* taken */
+    usleep(50000);
+    CHECK(has("analog.status", "name=R5"));             /* the same writing of the switch stays used up */
+    power_switch("standby");
+    CHECK(until("analog.status", "state=standby"));
+    end();
+    CHECK(g_stocks == 1);
+    power_switch(NULL);
+}
+
+static void a_signal_ends_standby(void) {
+    setenv("STANDBY", "hear", 1);
+    gone("analog.status.spawns");
+    power_switch("standby");
+    start(R5, "good");
+    CHECK(until("analog.status", "state=standby"));
+    CHECK(until("analog.status", "name=R5"));
+    usleep(50000);
+    CHECK(has("analog.status", "name=R5") && lines_in("analog.status.spawns") == 1);
+    end();
+    CHECK(g_stocks == 1);
+    unsetenv("STANDBY");
+    power_switch(NULL);
+}
+
+static void standby_lowers_the_clocks_and_puts_them_back(void) {
+    sysfs();
+    power_switch("standby cpu ddr");
+    start(R5, "good");
+    CHECK(until("analog.status", "state=standby"));
+    CHECK(until_is("cpufreq/scaling_setspeed", "800000\n") && until_is("devfreq/userspace/set_freq", "2000000000\n"));
+    CHECK(has(TG_POWER_CPU_SAVED, "1200000") && has(TG_POWER_DDR_SAVED, "4000000000"));
+    power_switch("standby ddr");                        /* the cpu alone goes back */
+    CHECK(until_is("cpufreq/scaling_setspeed", "1200000\n") && is("devfreq/userspace/set_freq", "2000000000\n"));
+    power_switch(NULL);                                 /* released: both back before the picture */
+    CHECK(until("analog.status", "name=R5"));
+    CHECK(is("devfreq/userspace/set_freq", "4000000000\n") && is("cpufreq/scaling_setspeed", "1200000\n"));
+    CHECK(!has(TG_POWER_CPU_SAVED, "") && !has(TG_POWER_DDR_SAVED, ""));
+    power_switch("standby cpu ddr");                    /* and on the way out */
+    CHECK(until_is("cpufreq/scaling_setspeed", "800000\n"));
+    file("analog.cmd", "set-mode digital\n");
+    pthread_join(T, NULL);
+    CHECK(is("cpufreq/scaling_setspeed", "1200000\n") && is("devfreq/userspace/set_freq", "4000000000\n"));
+    CHECK(g_stocks == 1);
+    power_switch(NULL);
+}
+
+static void clocks_are_left_alone_without_userspace(void) {
+    sysfs();
+    file("cpufreq/scaling_governor", "performance\n");
+    power_switch("standby cpu");
+    start(R5, "good");
+    CHECK(until("analog.status", "state=standby"));
+    usleep(50000);
+    CHECK(is("cpufreq/scaling_setspeed", "1200000\n") && !has(TG_POWER_CPU_SAVED, ""));
+    end();
+    power_switch(NULL);
+}
+
+static void a_killed_service_s_clock_goes_back(void) {
+    char boot[64], saved[128];
+    sysfs();
+    file("cpufreq/scaling_setspeed", "800000\n");
+    get("/proc/sys/kernel/random/boot_id", boot, sizeof boot);
+    snprintf(saved, sizeof saved, "%.*s\n1200000\n", (int)strcspn(boot, "\n"), boot);
+    file(TG_POWER_CPU_SAVED, saved);
+    file(TG_POWER_DDR_SAVED, "another-boot\n4000000000\n");    /* not this boot's: only dropped */
+    file("devfreq/userspace/set_freq", "2000000000\n");
+    start(R5, "good");
+    CHECK(until("analog.status", "name=R5"));
+    CHECK(is("cpufreq/scaling_setspeed", "1200000\n") && !has(TG_POWER_CPU_SAVED, ""));
+    CHECK(is("devfreq/userspace/set_freq", "2000000000\n") && !has(TG_POWER_DDR_SAVED, ""));
+    end();
+}
+
 int main(int argc, char **argv) {
     if (argc > 1) return child(argc, argv);
     signal(SIGUSR1, on_quit);
@@ -747,6 +919,8 @@ int main(int argc, char **argv) {
     setenv("SETTINGS", g_settings, 1);
     snprintf(g_panel, sizeof g_panel, "%s/panel", g_dir);
     setenv("PANEL", g_panel, 1);
+    snprintf(g_switch, sizeof g_switch, "%s/power-switch", g_dir);
+    if (chdir(g_dir) != 0) return 1;
     giving_up_keeps_unknown_keys(); service_lines_have_a_stamp();
     log_stays_small(); log_stays_small_while_viewing(); linked_radio_is_loaded_again(); no_command_is_lost(); half_a_command_is_taken_back(); giving_up_spares_a_newer_choice(); an_armed_aircraft_keeps_its_radio(); nor_is_it_taken_by_a_second_try(); commands(); view_retune_leave(); a_clock_that_stays_is_no_reason_to_stop(); search_then_choose(); live_spectrum_then_choose(); live_spectrum_no_ipc_keeps_mode(); live_spectrum_stops_when_requester_gone(); crashes_end_in_digital(); hang_is_restarted();
     stop_always_restores(); radio_that_does_not_load(); after_a_killed_service(); only_one(); list_gets_the_plane();
@@ -757,6 +931,9 @@ int main(int argc, char **argv) {
     audience_picks_a_channel(); a_new_channel_ends_the_audience(); audience_returns_to_the_remembered_channel();
     audience_without_samples_gets_a_fresh_radio(); audience_that_dies_is_a_failure();
     audience_that_hangs_is_restarted(); audience_that_keeps_alive_is_left_alone();
+    standby_ends_the_picture_and_comes_back(); standby_follows_a_new_channel_and_leaves_for_digital();
+    a_wake_ends_standby_until_the_switch_is_written_again(); a_signal_ends_standby();
+    standby_lowers_the_clocks_and_puts_them_back(); clocks_are_left_alone_without_userspace(); a_killed_service_s_clock_goes_back();
     CHECK(log_starts > 0 && log_starts == log_stops);
     char c[100];
     snprintf(c, sizeof c, "rm -rf %s", g_dir);

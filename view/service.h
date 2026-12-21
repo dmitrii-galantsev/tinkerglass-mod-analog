@@ -12,6 +12,7 @@
 
 #define SERVICE_LOCK  "service.lock"    /* held while a service runs */
 #define VIEW_RESTART  3                 /* the picture's exit code for "start me again": a setting changed */
+#define VIEW_STANDBY  6                 /* the picture's exit code after SIGUSR1: ended for standby, radio left tuned */
 #define SERVICE_RADIO "radio"           /* the boot in which the radio was taken */
 #define SERVICE_LIST  "list.lock"       /* held by the channel list while it is open: it needs the plane
                                          * the picture is on, so the picture makes room */
