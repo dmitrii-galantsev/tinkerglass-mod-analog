@@ -430,7 +430,9 @@ static void stay_awake(int on)
         U.become_busy(idle);
     }
     held = on;
-    if (on || state != BUSY) return;
+    if (on || state != BUSY) {
+        return;
+    }
     if (U.has_reason(idle) & 0xff) {
         TG_LOG(H, TG_INFO, "DJI holds a busy reason of its own (a PC on USB, for one): it leaves busy by itself");
         return;

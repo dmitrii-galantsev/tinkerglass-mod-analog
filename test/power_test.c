@@ -105,6 +105,10 @@ static void a_failed_restore_is_said_once(void)
     fflush(stderr);
     const int was = dup(STDERR_FILENO);
     const int fd = open("err.txt", O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    if (was < 0 || fd < 0) {
+        g_fail++;
+        return;
+    }
     dup2(fd, STDERR_FILENO);
     close(fd);
     const int r1 = power_back(POWER_CLK_DDR);

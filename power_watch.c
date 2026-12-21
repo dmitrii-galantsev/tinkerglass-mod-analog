@@ -81,6 +81,19 @@ static int open_key(const char *name)
     return fd;
 }
 
+static void read_keys(int fd)
+{
+    struct input_event ev[16];
+    const long n = syscall(SYS_read, fd, ev, sizeof ev);
+    for (long i = 0; i < n / (long)sizeof ev[0]; i++) {
+        if (ev[i].type != EV_KEY || ev[i].value != 1) {
+            continue;
+        }
+        __atomic_store_n(&g_key_ms, mono_ms(), __ATOMIC_RELAXED);
+        __atomic_add_fetch(&g_keys, 1, __ATOMIC_RELEASE);
+    }
+}
+
 static void *keys(void *arg)
 {
     (void)arg;
@@ -95,17 +108,8 @@ static void *keys(void *arg)
                 p[d].fd = -1;
                 continue;
             }
-            if (!(p[d].revents & POLLIN)) {
-                continue;
-            }
-            struct input_event ev[16];
-            const long n = syscall(SYS_read, p[d].fd, ev, sizeof ev);
-            for (long i = 0; i < n / (long)sizeof ev[0]; i++) {
-                if (ev[i].type != EV_KEY || ev[i].value != 1) {
-                    continue;
-                }
-                __atomic_store_n(&g_key_ms, mono_ms(), __ATOMIC_RELAXED);
-                __atomic_add_fetch(&g_keys, 1, __ATOMIC_RELEASE);
+            if (p[d].revents & POLLIN) {
+                read_keys(p[d].fd);
             }
         }
     }
@@ -191,7 +195,8 @@ static void start(void *(*fn)(void *), int *on)     // NOLINT(readability-non-co
 /* DJI's proximity, read only (ProximityManager in libapp_util.so); its getter says "near" when the sensor is off */
 static int proximity(void)
 {
-    static int ticks, tries;
+    static int ticks;
+    static int tries;
     if (!X.away && tries < SYM_TRIES && ticks-- <= 0) {
         ticks = SYM_RETRY_TICKS;
         tries++;
@@ -264,8 +269,8 @@ static int save_mode(int analog)
     if (strcmp(v, "On") != 0) {
         return SAVE_OFF;
     }
-    static int said;
     if (POWER_WATCH_CLIENT == 0) {          /* no power-off here (Goggles N3): park and warning untried, On is Log */
+        static int said;
         if (!said) {
             TG_LOG(H, TG_INFO, "power: no power-off on these goggles: power_save On logs only, as Log");
         }
