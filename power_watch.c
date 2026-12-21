@@ -36,6 +36,9 @@
 #define POWER_OFF(h) power_off_request(h)
 #define POWER_WATCH_SWITCH TG_POWER_TEST_SWITCH
 #endif
+#ifndef POWER_WATCH_CLIENT
+#define POWER_WATCH_CLIENT TG_POWER_SYSMODE_CLIENT
+#endif
 #ifndef POWER_WATCH_SYM                 /* the host test hands in its own buzzer and proximity getters */
 #define POWER_WATCH_SYM(name) tg_sym(name)
 #endif
@@ -234,10 +237,18 @@ static int save_mode(int analog)
     if (!strcmp(v, "Log")) {
         return SAVE_LOG;
     }
-    if (!strcmp(v, "On")) {
-        return SAVE_ON;
+    if (strcmp(v, "On") != 0) {
+        return SAVE_OFF;
     }
-    return SAVE_OFF;
+    static int said;
+    if (POWER_WATCH_CLIENT == 0) {          /* no power-off here (Goggles N3): park and warning untried, On is Log */
+        if (!said) {
+            TG_LOG(H, TG_INFO, "power: no power-off on these goggles: power_save On logs only, as Log");
+        }
+        said = 1;
+        return SAVE_LOG;
+    }
+    return SAVE_ON;
 }
 
 static const char *prox_name(int prox)
@@ -473,6 +484,7 @@ static void detector_switch(int mode, int64_t now)
     if (mode == T.mode) {
         return;
     }
+
     const int want = mode != SAVE_OFF;
     pthread_mutex_lock(&g_mu);
     const idle_params p = IDLE_PARAMS_DEFAULT;

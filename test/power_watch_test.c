@@ -47,6 +47,8 @@ static void *fake_sym(const char *name)
     return NULL;
 }
 #define POWER_WATCH_SYM(name) fake_sym(name)
+static unsigned g_client = 0x1c00;      /* contract power.sysmode_client: 0 on the Goggles N3 */
+#define POWER_WATCH_CLIENT g_client
 #define TG_ANALOG_TEST 1
 #define POWER_WATCH_NOW() g_now
 #define POWER_OFF(h) fake_off(h)
@@ -180,6 +182,16 @@ int main(void)
     CHECK(!file_has(TG_POWER_REQUEST_FILE, "park") && file_has(TG_POWER_WAKE_FILE, "a key"), "a key: no request, and a wake for the service");
     snprintf(g_status, sizeof g_status, "state=viewing\nlink=0\nvideo=0\n");
     end();
+    /* no sysmode client known (Goggles N3): On is Log, no park, no warning, no power-off */
+    g_client = 0;
+    begin("On");
+    desk(700, 0);
+    CHECK(!file_has(TG_POWER_REQUEST_FILE, "park") && g_offs == 0 && count("power: warning beep") == 0 &&
+          count("power_save On logs only") == 1 && count("power_save On would switch the goggles off now") == 1,
+          "client 0: On acts as Log (offs %d)", g_offs);
+    end();
+    g_client = 0x1c00;
+
     /* a warning nobody can hear switches nothing off: no buzzer, or the Sounds mod Off */
     g_buzzer = 0;
     X.play = NULL;
