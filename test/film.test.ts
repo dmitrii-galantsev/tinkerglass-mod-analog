@@ -24,7 +24,7 @@ before(() => {
 });
 after(() => rmSync(BIN, { recursive: true, force: true }));
 
-test("film Off is main's picture; Soft and Strong: curve, hue, tone range", () => {
+test("picture profiles: stock Off, Skyzone gradients, Soft and Strong roll-off", () => {
   const r = spawnSync(join(BIN, "film_test"), { encoding: "utf8" });
   assert.equal(r.status, 0, `the C test failed:\n${r.stdout ?? ""}${r.stderr ?? ""}`);
 });

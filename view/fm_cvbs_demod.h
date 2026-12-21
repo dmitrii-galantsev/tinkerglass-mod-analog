@@ -55,6 +55,7 @@ typedef enum {
 #define CVBS_FILM_OFF       0
 #define CVBS_FILM_SOFT      1
 #define CVBS_FILM_STRONG    2
+#define CVBS_FILM_SKY       3
 #define CVBS_FILM_BINS      64  /* luma table bins: one four-register TBL per byte plane */
 
 /* One strength of the film look, fitted by fm_cvbs_init() */
@@ -164,6 +165,7 @@ typedef struct {
     uint8_t  pc_idx[2][CVBS_PX_GROUPS][16];
     int      px_simd[2];                /* table offsets fit the vector kernel */
     cvbs_film_t film_fit[2];            /* CVBS_FILM_SOFT and CVBS_FILM_STRONG */
+    uint8_t sky_y[256];                 /* CVBS_FILM_SKY, indexed by video-range Y */
 
     /* ---- Line decoder running state ---- */
     float    sync_h_ema;       /* smoothed sync pulse height (sync tip -> blanking) */

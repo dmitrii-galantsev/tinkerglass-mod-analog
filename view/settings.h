@@ -7,7 +7,7 @@
 #define SETTINGS_FILE "analog.conf"     /* in TG_PATH_CONFIG, as for every mod's config */
 
 enum { PIC_SHAPE_43 = 0, PIC_SHAPE_169 = 1, PIC_SHAPE_2X = 2 };
-enum { FILM_OFF = 0, FILM_SOFT = 1, FILM_STRONG = 2 };    /* fm_cvbs_demod.h's CVBS_FILM_* */
+enum { FILM_OFF = 0, FILM_SOFT = 1, FILM_STRONG = 2, FILM_SKY = 3 };    /* fm_cvbs_demod.h's CVBS_FILM_* */
 
 typedef struct {
     int wide;           /* bandwidth: 20 MHz instead of 10 */

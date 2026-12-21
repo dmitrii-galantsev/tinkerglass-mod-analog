@@ -21,7 +21,7 @@ static int choice(const char *v, const char *const *labels, int dflt) {
     return dflt;
 }
 static const char *const PICTURE_CALM[] = { "Off", "Colour", "Colour + edges", NULL };   /* picture.h's PICTURE_CALM_* */
-static const char *const FILM[] = { "Off", "Soft", "Strong", NULL };                     /* fm_cvbs_demod.h's CVBS_FILM_* */
+static const char *const FILM[] = { "Off", "Soft", "Strong", "Skyzone", NULL };         /* fm_cvbs_demod.h's CVBS_FILM_* */
 static const char *const HUD_SIDE[] = { "Off", "Left", "Right", "Center", NULL };
 static const char *const HUD_VPOS[] = { "Bottom", "Middle", "Top", NULL };
 static const char *const HUD_SIZE[] = { "Small", "Medium", "Large", "Extra large", NULL };

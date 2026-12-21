@@ -772,6 +772,8 @@ typedef struct {
     int16_t         my;
     int             simd;
     const cvbs_film_t *film;        /* the film look, or 0 for the stock pack (YUV output only) */
+    const uint8_t *sky_y;           /* Sky uses the stock pack's Y, Cb and Cr */
+    int sky_phase;
 } px_cfg_t;
 
 #ifdef CVBS_OUT_YUV
@@ -811,12 +813,11 @@ static inline void yuv16(uint8x16_t b, uint8x16_t g, uint8x16_t r, uint8_t *y, u
  * The tone of an analog receiver on a monitor: luma through a line of gain g around c, its ends rolled off into black
  * and white instead of cut, from the decoder's levels before the 8-bit pack (64 bins over -64 to +448 codes), so
  * levels past white and black keep their gradation. Colour is scaled by a gain between the pixel's lowest and highest
- * channel, the same for Cb and Cr (the hue stays), and the pixel's luma is held so that no channel passes black or
- * white; a taper takes a little more colour out of the deep shadows. Q6 luma: 0 black, FILM_ONE white. */
+ * channel, the same for Cb and Cr (the hue stays), with a highlight limit and shadow protection for saturated
+ * colours; a taper takes a little more colour out of deep shadows. Q6 luma: 0 black, FILM_ONE white. */
 #define FILM_ONE       (255 * 64)
 #define FILM_OFS       4096             /* the table starts 64 codes below black */
 #define FILM_BIN_SHIFT 9                /* 64 bins of 512 cover -FILM_OFS .. 32767 - FILM_OFS */
-#define FILM_SPREAD    (FILM_ONE * 4 / 5)   /* channels spread less: the lower bound is black */
 #define FILM_KY        9761289          /* Q31 of 1 / 220, the converter's luma weights' sum */
 
 /* Tone: v = c + g (x - c), rolled off below kl and above 1 - kh by u / sqrt(1 + u^2), so it nears 0 and 1 without
@@ -958,7 +959,8 @@ static inline int32_t film_chord(int32_t y, int32_t m, int32_t l, const cvbs_fil
     return q15mul(chord, (t << 7) + (t >> 1));
 }
 
-/* One pixel's Q6 luma: the curve, held between the bounds that keep its channels from passing black and white */
+/* Relax the lower bound by three codes per code short of full spread. Switching it on at a fixed spread
+ * put a bright contour through saturated oranges where blue was well below black. */
 static inline int32_t film_pixel(int32_t raw, int32_t hi, int32_t lo, int32_t dy, int32_t *chord, const cvbs_film_t *f)
 {
     const int32_t y = film_clamp(raw, 0, FILM_ONE);
@@ -966,7 +968,7 @@ static inline int32_t film_pixel(int32_t raw, int32_t hi, int32_t lo, int32_t dy
     const int32_t k = film_chord(y, m, l, f);
     int32_t upper = film_clamp(f->white - ((k * hi + 16384) >> 15), 0, FILM_ONE);
     int32_t lower = film_clamp(f->black - ((k * lo + 16384) >> 15), 0, FILM_ONE);
-    if (m - l <= FILM_SPREAD) lower = 0;
+    lower = film_clamp(lower - 3 * (FILM_ONE - (m - l)), 0, FILM_ONE);
     if (lower > upper) {
         const int32_t s = lower;
         lower = upper;
@@ -1077,7 +1079,8 @@ static inline int16x8_t film_pixel_v(int16x8_t y, int16x8_t fy, int16x8_t hi, in
     /* k >= 0: SQRDMULH is film_pixel()'s rounded product, and never saturates */
     const int16x8_t upper = vqsubq_s16(v->white, vqrdmulhq_s16(k, hi));
     int16x8_t lower = vqsubq_s16(v->black, vqrdmulhq_s16(k, lo));
-    lower = vbslq_s16(vcgtq_s16(vsubq_s16(m, l), vdupq_n_s16(FILM_SPREAD)), lower, zero);
+    const int16x8_t room = vsubq_s16(one, vsubq_s16(m, l));
+    lower = vqsubq_s16(vminq_s16(lower, one), vqaddq_s16(room, vaddq_s16(room, room)));
     *chord = k;
     /* fy is inside black..white, so clamping the bounds to it first, as film_pixel() does, is the same as clamping
      * the held value */
@@ -1166,17 +1169,108 @@ static void film_line(const int16_t *yb, const px_cfg_t *c, const int16_t *dr, c
 #endif
     film_pixels(yb, c, &col, c->film, row);
 }
+
+/* Matched in video range after the stock pack, not on the wide-range decoder luma. Knots at
+ * Y = 16, 32, ..., 224, 235; Q8 rows multiply (Cb - 128, Cr - 128) for delta Y, Cb and Cr. */
+static const uint8_t SKY_KNOTS[15] = { 30, 44, 59, 74, 88, 102, 117, 131, 145, 158, 171, 184, 197, 210, 219 };
+static const int16_t SKY_MATRIX[3][2] = { { 24, 20 }, { 260, -30 }, { -20, 231 } };
+
+/* Static Bayer thresholds centred in 16 equal intervals. No field-to-field shimmer. */
+static const int16_t SKY_DITHER[4][8] = {
+    {  2, 34, 10, 42,  2, 34, 10, 42 },
+    { 50, 18, 58, 26, 50, 18, 58, 26 },
+    { 14, 46,  6, 38, 14, 46,  6, 38 },
+    { 62, 30, 54, 22, 62, 30, 54, 22 },
+};
+
+static void sky_init(uint8_t *lut)
+{
+    for (int i = 0; i < 256; i++) {
+        const int y = film_clamp(i, 16, 235), k = y / 16 - 1;
+        const int width = k == 13 ? 11 : 16, x = y - 16 * (k + 1);
+        /* Store only the residual from 7/8 Y + 12 so Q4 precision fits in one byte per knot sample. */
+        const int q4 = (16 * ((width - x) * SKY_KNOTS[k] + x * SKY_KNOTS[k + 1]) + width / 2) / width;
+        lut[i] = (uint8_t)(q4 - 14 * y - 192);
+    }
+}
+
+static inline int sky_dot(const int16_t *m, int u, int v)
+{
+    return (m[0] * u + m[1] * v + 128) >> 8;
+}
+
+#if CVBS_NEON
+static inline int16x8_t sky_dot_v(const int16_t *m, int16x8_t u, int16x8_t v)
+{
+    const int32x4_t lo = vmlal_n_s16(vmull_n_s16(vget_low_s16(u), m[0]), vget_low_s16(v), m[1]);
+    const int32x4_t hi = vmlal_high_n_s16(vmull_high_n_s16(u, m[0]), v, m[1]);
+    return vrshrn_high_n_s32(vrshrn_n_s32(lo, 8), hi, 8);
+}
+
+static inline uint8x8_t sky_clip_v(int16x8_t x, int top)
+{
+    return vmin_u8(vmax_u8(vqmovun_s16(x), vdup_n_u8(16)), vdup_n_u8(top));
+}
+
+static inline uint8x8_t sky_luma_v(uint8x8_t x, uint8x8_t residual, int16x8_t dy, int16x8_t threshold)
+{
+    const uint16x8_t q4 = vmlal_u8(vmovl_u8(residual), x, vdup_n_u8(14));
+    const int16x8_t q6 = vaddq_s16(vreinterpretq_s16_u16(vshlq_n_u16(q4, 2)), threshold);
+    return sky_clip_v(vshrq_n_s16(vaddq_s16(q6, dy), 6), 235);
+}
+
+static void sky_neon(const uint8_t *lut, px_out_t row, const int16_t *dither)
+{
+    const uint8x16x4_t t0 = vld1q_u8_x4(lut), t1 = vld1q_u8_x4(lut + 64);
+    const uint8x16x4_t t2 = vld1q_u8_x4(lut + 128), t3 = vld1q_u8_x4(lut + 192);
+    const int16x8_t mid = vdupq_n_s16(128);
+    const int16x8_t threshold = vaddq_s16(vld1q_s16(dither), vdupq_n_s16(192 * 4));
+    for (int i = 0; i < CVBS_OUT_W / 2; i += 8) {
+        const uint8x16_t x = vminq_u8(vmaxq_u8(vld1q_u8(row.y + 2 * i), vdupq_n_u8(16)), vdupq_n_u8(235));
+        uint8x16_t y = vqtbl4q_u8(t0, x);
+        y = vqtbx4q_u8(y, t1, vsubq_u8(x, vdupq_n_u8(64)));
+        y = vqtbx4q_u8(y, t2, vsubq_u8(x, vdupq_n_u8(128)));
+        y = vqtbx4q_u8(y, t3, vsubq_u8(x, vdupq_n_u8(192)));
+        const int16x8_t u = vsubq_s16(vreinterpretq_s16_u16(vmovl_u8(vld1_u8(row.cb + i))), mid);
+        const int16x8_t v = vsubq_s16(vreinterpretq_s16_u16(vmovl_u8(vld1_u8(row.cr + i))), mid);
+        const int16x8_t dy = vmlaq_n_s16(vmulq_n_s16(u, SKY_MATRIX[0][0] / 4), v, SKY_MATRIX[0][1] / 4);
+        const uint8x8_t a = sky_luma_v(vget_low_u8(x), vget_low_u8(y), vzip1q_s16(dy, dy), threshold);
+        const uint8x8_t b = sky_luma_v(vget_high_u8(x), vget_high_u8(y), vzip2q_s16(dy, dy), threshold);
+        vst1q_u8(row.y + 2 * i, vcombine_u8(a, b));
+        vst1_u8(row.cb + i, sky_clip_v(vaddq_s16(mid, sky_dot_v(SKY_MATRIX[1], u, v)), 240));
+        vst1_u8(row.cr + i, sky_clip_v(vaddq_s16(mid, sky_dot_v(SKY_MATRIX[2], u, v)), 240));
+    }
+}
 #endif
 
-static void pixels_line(const int16_t *yb, const px_cfg_t *c, const int16_t *dr, const int16_t *dg,
-                        const int16_t *db, PX_OUT_T row)
+static void sky_line(const uint8_t *lut, px_out_t row, int simd, int phase)
 {
-#ifdef CVBS_OUT_YUV
-    if (c->film) {
-        film_line(yb, c, dr, dg, db, row);
+    const int16_t *dither = SKY_DITHER[phase];
+#if CVBS_NEON
+    if (simd) {
+        sky_neon(lut, row, dither);
         return;
     }
+#else
+    (void)simd;
 #endif
+    for (int i = 0; i < CVBS_OUT_W / 2; i++) {
+        const int u = row.cb[i] - 128, v = row.cr[i] - 128;
+        const int dy = (SKY_MATRIX[0][0] * u + SKY_MATRIX[0][1] * v) / 4;
+        for (int j = 2 * i; j < 2 * i + 2; j++) {
+            const int y = film_clamp(row.y[j], 16, 235);
+            const int q6 = 4 * (lut[y] + 14 * y + 192) + dy;
+            row.y[j] = (uint8_t)film_clamp((q6 + dither[j & 3]) >> 6, 16, 235);
+        }
+        row.cb[i] = (uint8_t)film_clamp(128 + sky_dot(SKY_MATRIX[1], u, v), 16, 240);
+        row.cr[i] = (uint8_t)film_clamp(128 + sky_dot(SKY_MATRIX[2], u, v), 16, 240);
+    }
+}
+#endif
+
+static void stock_line(const int16_t *yb, const px_cfg_t *c, const int16_t *dr, const int16_t *dg,
+                       const int16_t *db, PX_OUT_T row)
+{
 #if CVBS_NEON
     if (c->simd) {
         const int16x8_t blank = vdupq_n_s16(c->blank), my = vdupq_n_s16(c->my), sy = vdupq_n_s16((int16_t)c->sy);
@@ -1251,6 +1345,21 @@ static void pixels_line(const int16_t *yb, const px_cfg_t *c, const int16_t *dr,
 #endif
         }
     }
+}
+
+static void pixels_line(const int16_t *yb, const px_cfg_t *c, const int16_t *dr, const int16_t *dg,
+                        const int16_t *db, PX_OUT_T row)
+{
+#ifdef CVBS_OUT_YUV
+    if (c->film) {
+        film_line(yb, c, dr, dg, db, row);
+        return;
+    }
+#endif
+    stock_line(yb, c, dr, dg, db, row);
+#ifdef CVBS_OUT_YUV
+    if (c->sky_y) sky_line(c->sky_y, row, c->simd, c->sky_phase);
+#endif
 }
 
 /* ====================================================================================
@@ -1538,6 +1647,7 @@ void fm_cvbs_init(fm_cvbs_demod_t *d, uint32_t sample_rate_hz, int enable_color)
     line_tables_init(d);
 #ifdef CVBS_OUT_YUV
     for (int i = 0; i < 2; i++) film_fit(&d->film_fit[i], &FILM_SHAPE[i]);
+    sky_init(d->sky_y);
 #endif
 
     /* Sync path runs at ~3.84 MSPS: decimate by a power of two */
@@ -2030,8 +2140,11 @@ static void decode_scanline(fm_cvbs_demod_t *d, const int16_t *line, int avail, 
     pc.cidx  = d->pc_idx[si];
     pc.simd  = d->px_simd[si];
     pc.film  = 0;
+    pc.sky_y = 0;
+    pc.sky_phase = y & 3;
 #ifdef CVBS_OUT_YUV
     if (d->film == CVBS_FILM_SOFT || d->film == CVBS_FILM_STRONG) pc.film = &d->film_fit[d->film - 1];
+    if (d->film == CVBS_FILM_SKY) pc.sky_y = d->sky_y;
 #endif
     {
         /* Black is the blanking level in NTSC too: FPV cameras send no 7.5 IRE setup, and taking it off cut their shadows */

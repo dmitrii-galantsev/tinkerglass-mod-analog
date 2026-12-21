@@ -31,7 +31,8 @@ test("the settings keep flat keys and gain section metadata and glyphs", () => {
   const portableGlyphs = new Set(["picture", "film", "calm", "display", "settings"]);
   assert.equal(manifest.sections?.picture?.label, "Picture");
   assert.equal(manifest.sections?.picture?.glyph, "picture");
-  assert.equal(manifest.sections?.picture?.summary, "Film look and calm");
+  assert.equal(manifest.sections?.picture?.summary, "Profile and calm");
+  assert.deepEqual(manifest.config?.film?.options, ["Off", "Soft", "Strong", "Skyzone"]);
   assert.equal(manifest.sections?.picture?.hint, undefined, "nothing on the page is hidden");
   assert.deepEqual(Object.keys(manifest.config).filter((k) => manifest.config[k].section === "picture"),
     Object.keys(pictureGlyphs));

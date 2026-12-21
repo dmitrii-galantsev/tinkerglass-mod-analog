@@ -184,6 +184,9 @@ int main(void) {
         s = from("film=Soft\n");
         settings_apply(&s, &d.despike, &d.steady_black, &calm, &lowpass, &d.flywheel, &hold, &picture, &d.chroma_lp, &d.film);
         CHECK(d.film == CVBS_FILM_SOFT);
+        s = from("film=Skyzone\n");
+        settings_apply(&s, &d.despike, &d.steady_black, &calm, &lowpass, &d.flywheel, &hold, &picture, &d.chroma_lp, &d.film);
+        CHECK(d.film == CVBS_FILM_SKY && picture == PICTURE_CALM_OFF);
         s = from("hud_side=Left\n");
         settings_apply(&s, &d.despike, &d.steady_black, &calm, &lowpass, &d.flywheel, &hold, &picture, &d.chroma_lp, &d.film);
         CHECK(d.film == CVBS_FILM_OFF);

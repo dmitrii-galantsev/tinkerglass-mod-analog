@@ -17,7 +17,7 @@
  * picture_tuning=On and neutral sliders (C build). */
 static const uint32_t CALM_SUM[3] = { 0x5e7c91b0u, 0xcf20669cu, 0x9a430e3cu };
 /* film_pixels() over the random lines of kernel() */
-#define LINE_SUM 0xcb9f88e2u
+#define LINE_SUM 0x7ff3ec63u
 /* The fitted Soft and Strong (film_fit[]): the flat look designed as candidate G, gain 0.82 around 0.40, knees 0.06 and
  * 0.15, colour 1.00 - 0.30; gain 0.72 around 0.38, knees 0.06 and 0.20, colour 1.00 - 0.35 */
 #define TABLE_SUM 0x140d6d56u
@@ -80,21 +80,25 @@ static void fields(int first, int then, int at, uint32_t *sums) {
 }
 
 static void decoded(void) {
-    static uint32_t off[FIELDS - WARM], look[2][FIELDS - WARM], live[FIELDS - WARM];
+    static uint32_t off[FIELDS - WARM], look[3][FIELDS - WARM], live[FIELDS - WARM];
     fields(CVBS_FILM_OFF, CVBS_FILM_OFF, -1, off);
     uint32_t all = 2166136261u;
     for (int i = 0; i < FIELDS - WARM; i++) all = fnv(all, (const uint8_t *)&off[i], sizeof off[i]);
     printf("film Off fields %08x\n", all);
     CHECK(all == OFF_SUM, "film Off fields %08x, main's %08x", all, OFF_SUM);
-    for (int f = 0; f < 2; f++) {
+    for (int f = 0; f < 3; f++) {
         fields(CVBS_FILM_SOFT + f, CVBS_FILM_SOFT + f, -1, look[f]);
         for (int i = 0; i < FIELDS - WARM; i++) CHECK(look[f][i] != off[i], "film %d field %d is the Off one", f + 1, i);
+        for (int g = 0; g < f; g++)
+            for (int i = 0; i < FIELDS - WARM; i++)
+                CHECK(look[f][i] != look[g][i], "film %d matches %d at field %d", f + 1, g + 1, i);
     }
-    for (int i = 0; i < FIELDS - WARM; i++) CHECK(look[0][i] != look[1][i], "Soft and Strong field %d are one", i);
-    /* live, as settings_apply() does it between fields: Strong, then Off; the field after is Off's, nothing stays */
-    fields(CVBS_FILM_STRONG, CVBS_FILM_OFF, WARM + 3, live);
-    for (int i = 0; i < 3; i++) CHECK(live[i] == look[1][i], "Strong field %d before the change", i);
-    for (int i = 4; i < FIELDS - WARM; i++) CHECK(live[i] == off[i], "field %d after the change to Off is not Off's", i);
+    /* The field after a live change to Off is Off's, nothing stays. */
+    for (int f = CVBS_FILM_STRONG; f <= CVBS_FILM_SKY; f++) {
+        fields(f, CVBS_FILM_OFF, WARM + 3, live);
+        for (int i = 0; i < 3; i++) CHECK(live[i] == look[f - 1][i], "film %d field %d before the change", f, i);
+        for (int i = 4; i < FIELDS - WARM; i++) CHECK(live[i] == off[i], "field %d after film %d is not Off's", i, f);
+    }
 }
 
 static analog_settings_t conf(const char *text) {
@@ -179,7 +183,9 @@ static px_cfg_t flat_cfg(int film) {
         }
     }
     return (px_cfg_t){ .base = px_base, .idx = px_idx, .w = px_w, .cbase = px_cbase, .cidx = px_cidx, .blank = 0,
-                       .sy = 1, .my = 16384, .simd = CVBS_NEON, .film = film ? &looks.film_fit[film - 1] : NULL };
+                       .sy = 1, .my = 16384, .simd = CVBS_NEON,
+                       .film = film == CVBS_FILM_SOFT || film == CVBS_FILM_STRONG ? &looks.film_fit[film - 1] : NULL,
+                       .sky_y = film == CVBS_FILM_SKY ? looks.sky_y : NULL };
 }
 
 static void line(int film, int colour, line_out_t *o) {
@@ -326,6 +332,91 @@ static void tone_range(void) {
     }
 }
 
+static void sky(void) {
+    const uint8_t *lut = looks.sky_y;
+    int q4[256];
+    CHECK(sky_dot(SKY_MATRIX[0], -32, 80) == 3 && sky_dot(SKY_MATRIX[1], -32, 80) == -42 &&
+          sky_dot(SKY_MATRIX[2], -32, 80) == 75, "Sky orange anchor changed");
+    for (int i = 0; i < 256; i++) {
+        const int y = film_clamp(i, 16, 235), a = y & ~15, b = a == 224 ? 235 : a + 16;
+        const double mix = (y - a) / (double)(b - a);
+        const int want = (int)lround(16 * ((1 - mix) * SKY_KNOTS[a / 16 - 1] + mix * SKY_KNOTS[a / 16]));
+        q4[i] = lut[i] + 14 * y + 192;
+        CHECK(q4[i] == want && (!i || (q4[i] >= q4[i-1] && q4[i] - q4[i-1] <= 16)), "Sky Y[%d] = %d, expected %d", i, q4[i], want);
+    }
+    CHECK(q4[16] == 30 * 16 && q4[128] == 131 * 16 && q4[235] == 219 * 16, "Sky grey anchors changed");
+    line_out_t a, b;
+    for (int y = 16; y <= 235; y++) {
+        int sum = 0;
+        for (int phase = 0; phase < 4; phase++) {
+            memset(&a, 128, sizeof a);
+            memset(a.y, y, sizeof a.y);
+            sky_line(lut, (px_out_t){ a.y, a.cb, a.cr }, 1, phase);
+            for (int x = 0; x < 4; x++) sum += a.y[x];
+        }
+        CHECK(sum == q4[y], "Sky grey %d lost its fractional level: %d vs %d", y, sum, q4[y]);
+    }
+    int errors = 0, different = 0;
+    for (int u = -128; u <= 127; u++) {
+        for (int i = 0; i < CVBS_OUT_W / 2; i++) {
+            a.cb[i] = (uint8_t)(128 + u);
+            a.cr[i] = (uint8_t)i;
+            a.y[2 * i] = (uint8_t)(u + i);
+            a.y[2 * i + 1] = (uint8_t)(255 - a.y[2 * i]);
+        }
+        b = a;
+        const int phase = (u + 128) & 3;
+        sky_line(lut, (px_out_t){ a.y, a.cb, a.cr }, 0, phase);
+        sky_line(lut, (px_out_t){ b.y, b.cb, b.cr }, 1, phase);
+        different += memcmp(&a, &b, sizeof a) != 0;
+        for (int i = 0; i < 256; i++) {
+            int d[3];
+            for (int j = 0; j < 3; j++)
+                d[j] = (int)floor(0.5 + (u * SKY_MATRIX[j][0] + (i - 128) * SKY_MATRIX[j][1]) / 256.0);
+            const int y = (uint8_t)(u + i);
+            const int dy = 6 * u + 5 * (i - 128);
+            const int16_t *threshold = SKY_DITHER[phase] + (2 * i & 3);
+            errors += a.y[2 * i] != film_clamp((4 * q4[y] + dy + threshold[0]) >> 6, 16, 235) ||
+                      a.y[2 * i + 1] != film_clamp((4 * q4[255 - y] + dy + threshold[1]) >> 6, 16, 235) ||
+                      a.cb[i] != film_clamp(128 + d[1], 16, 240) || a.cr[i] != film_clamp(128 + d[2], 16, 240);
+        }
+    }
+    CHECK(!errors && !different, "Sky: %d incorrect pairs, %d lines differ from scalar", errors, different);
+    for (int x = 0; x < CVBS_OUT_W; x++) line_y[x] = (int16_t)((x - 100) * 48);
+    for (int g = 0; g < CVBS_PX_GROUPS; g++) {
+        line_r[g] = (int16_t)(g * 160);
+        line_b[g] = (int16_t)(-g * 200);
+        line_g[g] = (int16_t)(-g * 40);
+    }
+    for (int colour = 0; colour < 2; colour++) {
+        line(CVBS_FILM_OFF, colour, &a);
+        sky_line(lut, (px_out_t){ a.y, a.cb, a.cr }, 0, 0);
+        line(CVBS_FILM_SKY, colour, &b);
+        CHECK(!memcmp(&a, &b, sizeof a), "Sky does not match graded Off, colour=%d", colour);
+    }
+}
+
+/* An orange with blue below black. At red = 204 the old gamut bound switched on in one Q6 step. */
+static void orange(void) {
+    for (int f = CVBS_FILM_SOFT; f <= CVBS_FILM_STRONG; f++) {
+        const cvbs_film_t *fit = &looks.film_fit[f - 1];
+        for (int chroma = 0; chroma <= 1; chroma++) {
+            int worst = 0, prev = 0;
+            for (int i = -32 * 64; i <= 32 * 64; i++) {
+                const int y = 110 * 64 + (chroma ? 0 : i), r = 94 * 64 + (chroma ? i : 0);
+                const int b = -185 * r / 94, g = (int)lround(-0.395 / 2.032 * b - 0.581 / 1.140 * r);
+                const int dy = (47 * r + 157 * g + 16 * b) / 220;
+                int k;
+                const int v = film_pixel(y, r, b, dy, &k, fit);
+                const int code = film_clamp(16 + ((220 * v + 8192) >> 14), 16, 235);
+                if (i > -32 * 64 && abs(code - prev) > worst) worst = abs(code - prev);
+                prev = code;
+            }
+            CHECK(worst <= 2, "film %d orange %s ramp jumps %d codes", f, chroma ? "chroma" : "luma", worst);
+        }
+    }
+}
+
 /* ---- The NEON kernel gives the C kernel's bits: every Q6 luma through the table and the taper, every luma against
  * extreme channel offsets, and random lines of every gain ---- */
 static void kernel(void) {
@@ -444,6 +535,8 @@ static void kernel(void) {
 
 int main(int argc, char **argv) {
     fm_cvbs_init(&looks, 15360000, 1);
+    sky();
+    orange();
     kernel();
     if (argc > 1 && !strcmp(argv[1], "kernel")) return fails ? 1 : 0;    /* under qemu: the NEON part only */
     curve();

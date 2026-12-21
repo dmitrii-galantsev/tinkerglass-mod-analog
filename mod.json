@@ -189,17 +189,18 @@
     },
     "film": {
       "type": "enum",
-      "label": "Film look",
+      "label": "Picture profile",
       "section": "picture",
       "glyph": "film",
       "default": "Off",
       "options": [
         "Off",
         "Soft",
-        "Strong"
+        "Strong",
+        "Skyzone"
       ],
       "live": true,
-      "help": "Lower contrast, like an analog receiver's picture: shadows lifted, bright greys and strong colours rolled off instead of cut. Strong is flatter. Off is the stock picture. Applies at once."
+      "help": "Off keeps the stock picture. Skyzone matches tone and colour to a Skyzone recording. Soft and Strong lower contrast before clipping, Strong more than Soft. Applies live."
     },
     "picture_calm": {
       "type": "enum",
@@ -426,7 +427,7 @@
     "picture": {
       "label": "Picture",
       "glyph": "picture",
-      "summary": "Film look and calm",
+      "summary": "Profile and calm",
       "count": true
     },
     "hud": {
