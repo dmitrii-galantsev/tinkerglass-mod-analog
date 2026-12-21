@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-/* The power-off on dji_glasses' own sysmode client: level 5 on the handle the client lookup gives, a refusal without one. */
+/* The power-off on dji_glasses' own sysmode client: level 6 (the power key's) on the handle the client lookup gives, a
+ * refusal without one. */
 #include <stdarg.h>
 #include <stdio.h>
 #include <string.h>
@@ -60,9 +61,9 @@ int main(void)
 {
     static const tg_host host = { .mod_id = "analog", .log = fake_log };
     CHECK(power_off_request(&host) == 0, "the request goes through");
-    CHECK(g_asked_for == 0x1c00 && g_level_handle == 0x5a5a && g_level == 5 && g_timeout == 0,
-          "dji_glasses' client 0x1c00, level 5, no wait: got 0x%x %ld %u %d", g_asked_for, g_level_handle, g_level, g_timeout);
-    CHECK(strstr(g_log, "system power level 5 gave 0") != NULL, "logged: %s", g_log);
+    CHECK(g_asked_for == 0x1c00 && g_level_handle == 0x5a5a && g_level == 6 && g_timeout == 0,
+          "dji_glasses' client 0x1c00, level 6, no wait: got 0x%x %ld %u %d", g_asked_for, g_level_handle, g_level, g_timeout);
+    CHECK(strstr(g_log, "system power level 6 gave 0") != NULL, "logged: %s", g_log);
 
     g_handle = 0;
     g_levels = 0;
