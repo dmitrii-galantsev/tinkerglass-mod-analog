@@ -5,6 +5,8 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
+#include <sys/prctl.h>
+#include <signal.h>
 #include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
@@ -48,6 +50,7 @@ static int child(const char *what) {
         const int k = snprintf(piece, sizeof piece, "2026-12-19 16:29:22.532 22131 22137 DUSS26 :");
         memset(piece + k, 'x', 2040);
         if (write(STDOUT_FILENO, piece, (size_t)k + 2040) != k + 2040) return 1;
+        usleep(5000);
         if (write(STDERR_FILENO, "child: own line\n", 16) != 16) return 1;
         if (write(4, "r", 1) != 1 || read(3, &go, 1) < 0) return 1;
         if (write(STDOUT_FILENO, "\n", 1) != 1) return 1;
@@ -114,7 +117,7 @@ static void with_kid(int fd, int dfd, const char *mode, void (*between)(void)) {
     if (ftruncate(fd, 0) != 0) fails++;
     const int so = dup(STDOUT_FILENO), se = dup(STDERR_FILENO);
     dup2(fd, STDERR_FILENO);
-    CHECK(logstamp_start() == 0);      /* empties DJI's file */
+    CHECK(logstamp_start(-1) == 0);      /* empties DJI's file */
     int go[2], ready[2];
     CHECK(pipe(go) == 0 && pipe(ready) == 0);
     pid_t kid = -1;
@@ -196,6 +199,48 @@ static void atomic_line(int fd, const char *dji) {
     close(p[0]);
 }
 
+/* Reap the orphaned writers and reader here. The picture prints only after its service has exited. */
+static void after_service_exit(int fd, int dfd) {
+    int go[2], st;
+    CHECK(prctl(PR_SET_CHILD_SUBREAPER, 1) == 0);
+    CHECK(pipe(go) == 0);
+    const pid_t service = fork();
+    if (!service) {
+        close(go[1]);
+        signal(SIGPIPE, SIG_IGN);
+        dup2(fd, STDERR_FILENO);
+        if (logstamp_start(-1) < 0) _exit(1);
+        const pid_t kid = fork();
+        if (!kid) {
+            char c;
+            logstamp_child();
+            if (read(go[0], &c, 1) != 0) _exit(2);
+            if (dprintf(STDERR_FILENO, "picture: cleanup\n") < 0) _exit(3);
+            _exit(0);
+        }
+        dprintf(STDOUT_FILENO, "DUSS26 :last\n");
+        _exit(kid < 0);
+    }
+    close(go[0]);
+    CHECK(service > 0 && waitpid(service, &st, 0) == service && st == 0);
+    close(go[1]);
+    while (wait(&st) > 0) CHECK(st == 0);
+    CHECK(read_log(fd, svc_text, sizeof svc_text) && strstr(svc_text, "] picture: cleanup\n"));
+    CHECK(read_log(dfd, dji_text, sizeof dji_text) && strstr(dji_text, "] DUSS26 :last\n"));
+}
+
+static void failed_dji_write(int fd) {
+    CHECK(ftruncate(fd, 0) == 0);
+    O[0].fd = fd;
+    O[1].fd = open("/dev/full", O_WRONLY);
+    CHECK(O[1].fd >= 0);
+    put_line("DUSS26 :first\n", 14, 1, -1);
+    flush_all();
+    put_line("DUSS26 :again\n", 14, 2, -1);
+    flush_all();
+    CHECK(read_log(fd, svc_text, sizeof svc_text) && strstr(svc_text, "] DUSS26 :first\n") && strstr(svc_text, "] DUSS26 :again\n"));
+}
+
 int main(int argc, char **argv) {
     if (argc == 2) return child(argv[1]);
     char dir[] = "/tmp/tg-logstamp-XXXXXX", path[64], dji[64], text[1 << 20];
@@ -206,7 +251,7 @@ int main(int argc, char **argv) {
     if (fd < 0 || so < 0 || se < 0 || fcntl(fd, F_SETFL, O_APPEND) < 0) return 2;     /* as entry.c opens it */
     dup2(fd, STDERR_FILENO);
     const int64_t t0 = now_ms();
-    CHECK(logstamp_start() == 0);
+    CHECK(logstamp_start(-1) == 0);
     fprintf(stderr, "radio: one\n");
     printf("stats | two\n");
     if (system("echo child three >&2") != 0) fails++;
@@ -234,7 +279,7 @@ int main(int argc, char **argv) {
     /* the file stays small */
     if (ftruncate(fd, 0) != 0) fails++;
     dup2(fd, STDERR_FILENO);
-    CHECK(logstamp_start() == 0);
+    CHECK(logstamp_start(-1) == 0);
     for (int i = 0; i < 6000; i++) fprintf(stderr, "a line of some length to fill the log, number %d, and some more padding text\n", i);
     logstamp_stop();
     dup2(se, STDERR_FILENO); dup2(so, STDOUT_FILENO);
@@ -244,7 +289,7 @@ int main(int argc, char **argv) {
     /* a process that prints with stdio: each line is stamped when it was made, not when its buffer was flushed */
     if (ftruncate(fd, 0) != 0) fails++;
     dup2(fd, STDERR_FILENO);
-    CHECK(logstamp_start() == 0);
+    CHECK(logstamp_start(-1) == 0);
     run_child("foreign");
     logstamp_stop();
     dup2(se, STDERR_FILENO); dup2(so, STDOUT_FILENO);
@@ -261,7 +306,7 @@ int main(int argc, char **argv) {
     /* a line cut by a writer's block must not swallow the whole line another writer prints before the rest comes */
     if (ftruncate(fd, 0) != 0) fails++;
     dup2(fd, STDERR_FILENO);
-    CHECK(logstamp_start() == 0);
+    CHECK(logstamp_start(-1) == 0);
     int go[2];
     CHECK(pipe(go) == 0);
     const pid_t cutter = fork();
@@ -289,7 +334,7 @@ int main(int argc, char **argv) {
     /* several writers at once: no line is torn and none is lost */
     if (ftruncate(fd, 0) != 0) fails++;
     dup2(fd, STDERR_FILENO);
-    CHECK(logstamp_start() == 0);
+    CHECK(logstamp_start(-1) == 0);
     pid_t kids[3];
     for (int i = 0; i < 3; i++) if ((kids[i] = fork()) == 0) { execl("/proc/self/exe", "x", "own", (char *)NULL); _exit(127); }
     for (int i = 0; i < 3; i++) waitpid(kids[i], NULL, 0);
@@ -307,7 +352,7 @@ int main(int argc, char **argv) {
     /* DJI's lines go to their own file, whole and stamped when made; ours stay in service.log */
     if (ftruncate(fd, 0) != 0) fails++;
     dup2(fd, STDERR_FILENO);
-    CHECK(logstamp_start() == 0);
+    CHECK(logstamp_start(-1) == 0);
     run_child("dji");
     logstamp_stop();
     dup2(se, STDERR_FILENO); dup2(so, STDOUT_FILENO);
@@ -328,7 +373,7 @@ int main(int argc, char **argv) {
     /* DJI's file has its own, smaller cap and does not push ours out */
     if (ftruncate(fd, 0) != 0) fails++;
     dup2(fd, STDERR_FILENO);
-    CHECK(logstamp_start() == 0);
+    CHECK(logstamp_start(-1) == 0);
     fprintf(stderr, "kept: first\n");
     for (int i = 0; i < 3000; i++) printf("2026-12-19 16:29:22.532 22131 22137 DUSS26 :DISPSRVW: number %d and some padding to fill\n", i);
     fprintf(stderr, "kept: last\n");
@@ -343,7 +388,7 @@ int main(int argc, char **argv) {
     xs[3000] = 0;
     if (ftruncate(fd, 0) != 0) fails++;
     dup2(fd, STDERR_FILENO);
-    CHECK(logstamp_start() == 0);
+    CHECK(logstamp_start(-1) == 0);
     fprintf(stderr, "ours: before\n");
     printf("2026-12-19 16:29:22.532 22131 22137 DUSS26 :DISPSRVW: %s\n", xs);
     fprintf(stderr, "ours: after\n");
@@ -359,8 +404,7 @@ int main(int argc, char **argv) {
     CHECK(x == 3000);
 
     /* An unfinished DJI piece takes nothing from another stream: a child's piece, not the service's next line nor the
-     * child's own stderr; the service's piece, not its own stderr. Each runs again (at most 5 times) when the line came
-     * IDLE_MS or more after the piece: the piece was closed by then, which tests nothing. */
+     * child's own stderr; the service's piece, not its own stderr. Only a later stamp within IDLE_MS proves overlap. */
     static const struct { const char *mode; void (*between)(void); const char *line; } apart[] = {
         { "piece", svc_line, "service: asked for digital" },
         { "piece", svc_out_line, "service: on stdout" },
@@ -371,11 +415,12 @@ int main(int argc, char **argv) {
         for (int t = 0; t < 5; t++) {
             with_kid(fd, dfd, apart[k].mode, apart[k].between);
             const int64_t a = stamp_of(dji_text, "DUSS26"), b = stamp_of(svc_text, apart[k].line);
-            if (a < 0 || b < 0 || b - a < IDLE_MS) break;
+            if (a < 0 || b < 0 || (a < b && b - a < IDLE_MS)) break;
         }
         CHECK(stamp_of(svc_text, apart[k].line) >= 0);
         CHECK(strstr(dji_text, "DUSS26") != NULL && strstr(dji_text, apart[k].line) == NULL);
-        CHECK(stamp_of(dji_text, "DUSS26") >= 0 && stamp_of(svc_text, apart[k].line) - stamp_of(dji_text, "DUSS26") < IDLE_MS);
+        const int64_t a = stamp_of(dji_text, "DUSS26"), b = stamp_of(svc_text, apart[k].line);
+        CHECK(a >= 0 && a < b && b - a < IDLE_MS);
     }
 
     /* a piece left idle is closed at its time, also while another stream keeps the collector busy: what the child
@@ -392,6 +437,10 @@ int main(int argc, char **argv) {
     CHECK(strstr(dji_text, ":frag\n") != NULL && strstr(dji_text, "tail") == NULL);
     CHECK(strstr(svc_text, "] tail\n") != NULL);
     atomic_line(fd, dji);
+    after_service_exit(fd, dfd);
+    failed_dji_write(fd);
+    for (int i = 0; i < IN_N; i++) I[i] = (in_t){ .to = -1 };
+    CHECK(wait_ms() == -1);
     close(dfd);
     unlink(path);
     unlink(dji);

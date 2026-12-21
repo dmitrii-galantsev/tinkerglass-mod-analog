@@ -18,7 +18,8 @@ before(() => {
   for (const [src, out] of [["service_test.c", "service_test"], ["pick_test.c", "pick_test"]]) {
     execFileSync("cc", [
       "-O1", "-Wall", "-Wextra", "-std=gnu11", "-D_GNU_SOURCE", "-I", join(DIR, "../../../device/sdk"),
-      "-o", join(BIN, out), join(DIR, src), "-lpthread",
+      "-o", join(BIN, out), join(DIR, src),
+      ...(src === "pick_test.c" ? [join(DIR, "../view/logstamp.c")] : []), "-lpthread",
     ], { stdio: "inherit" });
   }
 });

@@ -315,6 +315,7 @@ int service(const char *dir, const char *self, const char *hook, volatile int *s
         if (lock >= 0) close(lock);
         return 0;
     }
+    logstamp_start(lock);               /* only the admitted service may reset the logs */
     taken = same_boot();                /* by a service that was killed: its child may still be there */
     if (!taken) unlink(F.radio);
     spent = taken;                      /* how a killed service's child streamed is not known */
@@ -433,6 +434,7 @@ int service(const char *dir, const char *self, const char *hook, volatile int *s
     capture_full(0);                    /* again: until here the UI could start another, and the first may have failed */
     if (rc) forget_mode();
     state(rc ? "failed" : "digital");
+    logstamp_stop();
     close(lock);
     return rc;
 }

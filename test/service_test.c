@@ -43,6 +43,24 @@ int trim_back(void) { g_backs++; return g_back_fails ? -2 : 0; }
 static int fails;
 #define CHECK(c) do { if (!(c)) { printf("FAIL %s:%d %s (loads %d stocks %d)\n", __func__, __LINE__, #c, g_loads, g_stocks); fails++; } } while (0)
 
+static int log_starts, log_stops;
+static int service_locked(void) {
+    const int fd = open(F.lock, O_RDWR);
+    if (fd < 0) return 0;
+    const int held = flock(fd, LOCK_SH | LOCK_NB) < 0 && errno == EWOULDBLOCK;
+    close(fd);
+    return held;
+}
+int logstamp_start(int lock) {
+    CHECK(lock >= 0 && service_locked());
+    log_starts++;
+    return 0;
+}
+void logstamp_stop(void) {
+    CHECK(service_locked());
+    log_stops++;
+}
+
 static void file(const char *name, const char *text) { char p[128]; snprintf(p, sizeof p, "%s/%s", g_dir, name); FILE *f = fopen(p, "w"); fputs(text, f); fclose(f); }
 static int has(const char *name, const char *text) { char p[128], b[512]; snprintf(p, sizeof p, "%s/%s", g_dir, name); return get(p, b, sizeof b) >= 0 && strstr(b, text) != NULL; }
 static void gone(const char *name) { char p[128]; snprintf(p, sizeof p, "%s/%s", g_dir, name); unlink(p); }
@@ -450,8 +468,9 @@ static void only_one(void) {
     if (pid == 0) {
         const int before = dup(STDERR_FILENO);
         close(before);
+        const int starts = log_starts;
         const int rc = service(g_dir, "/proc/self/exe", "hook", &q);
-        _exit(rc == 0 && g_stocks == 0 && dup(STDERR_FILENO) == before ? 0 : 1);
+        _exit(rc == 0 && log_starts == starts && g_stocks == 0 && dup(STDERR_FILENO) == before ? 0 : 1);
     }
     int st = 1;
     while (waitpid(-1, &st, 0) < 0 && errno == EINTR) { }
@@ -738,6 +757,7 @@ int main(int argc, char **argv) {
     audience_picks_a_channel(); a_new_channel_ends_the_audience(); audience_returns_to_the_remembered_channel();
     audience_without_samples_gets_a_fresh_radio(); audience_that_dies_is_a_failure();
     audience_that_hangs_is_restarted(); audience_that_keeps_alive_is_left_alone();
+    CHECK(log_starts > 0 && log_starts == log_stops);
     char c[100];
     snprintf(c, sizeof c, "rm -rf %s", g_dir);
     if (system(c) != 0) fails++;
