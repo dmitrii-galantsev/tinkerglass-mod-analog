@@ -2254,11 +2254,16 @@ static int sync_event_classic(fm_cvbs_demod_t *d, int32_t vs, int32_t prev_vs, i
 #define CVBS_H_WIN_MAX_US 2.5f  /* ... widened per missed line up to this */
 #endif
 #ifndef CVBS_H_ALPHA
-#define CVBS_H_ALPHA    0.15f   /* share of a line sync's timing error taken into the line start */
+#define CVBS_H_ALPHA    0.0625f /* share of a line sync's timing error taken into the line start */
 #endif
 #ifndef CVBS_H_BETA
-#define CVBS_H_BETA     0.01f  /* ... and into the line period */
+#define CVBS_H_BETA     0.004f  /* ... and into the line period */
 #endif
+#ifndef CVBS_H_FAST
+#define CVBS_H_FAST     64      /* line syncs after a lock that are followed faster: the period is still rough */
+#endif
+#define CVBS_H_FAST_ALPHA 0.15f
+#define CVBS_H_FAST_BETA  0.01f
 #ifndef CVBS_H_CAND
 #define CVBS_H_CAND     6       /* line syncs that agree on another phase before it is taken */
 #endif
@@ -2287,6 +2292,41 @@ static int sync_event_classic(fm_cvbs_demod_t *d, int32_t vs, int32_t prev_vs, i
 #ifndef CVBS_V_CAND
 #define CVBS_V_CAND     3       /* field syncs one field apart, outside the window, before their phase is taken */
 #endif
+
+/* The vertical interval: from the equalizing pulses before the field sync to past those after it (line 0 is where the
+ * field sync was found, the picture starts at line 20 or 23). Cameras time these pulses loosely: half a microsecond
+ * late there bent the top of the picture by 0.7 samples (test/sync_test.c), so the line flywheel runs through freely. */
+static int in_vertical(const fm_cvbs_demod_t *d)
+{
+    return d->v_locked && (d->cur_line < 10 || (float)d->cur_line > d->vs_frac + d->v_len - 5.0f);
+}
+
+/* A line sync's falling edge from the line's own levels: the area between the front porch and the sync tip over the
+ * samples around it, as the slicer would report it (CVBS_SYNC_DELAY_US late). The slicer's own crossing moves with two
+ * things that are no timing: the picture's right edge, which its 450 kHz low-pass smears over the 1.5 us of front porch,
+ * and the level, which sags and comes back within every field (AC coupling) while the threshold follows some lines late.
+ * The sums are over frequency, so they are differences of phase: the noise between their ends falls out. */
+#define EDGE_NEAR  6            /* samples at 15.36 MSPS, from the slicer's edge: the area's half width, */
+#define EDGE_PORCH 18           /* how far back the front porch is averaged, */
+#define EDGE_TIP   32           /* and how far on the tip: all there when the slicer has seen 2 us of it (min_hsync_d) */
+#define EDGE_MOST 5.0f          /* further from the slicer's it is a click or no line sync */
+static float own_edge(const fm_cvbs_demod_t *d)
+{
+    const float late = (float)(CVBS_SYNC_DELAY_US * 1e-6) * (float)d->sample_rate_hz, u = (float)d->sample_rate_hz / 15.36e6f;
+    const int near = (int)(EDGE_NEAR * u + 0.5f), before = (int)(EDGE_PORCH * u + 0.5f), after = (int)(EDGE_TIP * u + 0.5f);
+    const int c = (int)(d->edge_t - late + 0.5f);
+    if (near < 3 || c < before || c + after > d->vb_len) return d->edge_t;
+    const int16_t *v = d->vbuf + c;
+    int32_t porch = 0, tip = 0, area = 0;
+    for (int i = -before; i < -near; i++) porch += v[i];
+    for (int i = near; i < after; i++) tip += v[i];
+    for (int i = -near; i < near; i++) area += v[i];
+    const float lo = (float)tip / (float)(after - near), h = (float)porch / (float)(before - near) - lo;
+    if (h <= 0.0f || h < 0.5f * d->sync_h_ema * Q13_F || h > 1.5f * d->sync_h_ema * Q13_F) return d->edge_t;
+    /* sample i covers i - 1/2 .. i + 1/2 */
+    const float at = (float)(c - near) - 0.5f + ((float)area - 2.0f * (float)near * lo) / h + late;
+    return at - d->edge_t > EDGE_MOST || d->edge_t - at > EDGE_MOST ? d->edge_t : at;
+}
 
 static float h_window(const fm_cvbs_demod_t *d)
 {
@@ -2517,22 +2557,26 @@ static int sync_event(fm_cvbs_demod_t *d, int32_t vs, int32_t prev_vs, int32_t t
             d->in_sync = 1;
             const float lp = d->edge_t - d->line_start;
             if (d->hsync_locked) {
-                const float err = lp - d->p_est, win = h_window(d);
+                float err = lp - d->p_est;
+                const float win = h_window(d);
                 if (err >= -win && err <= win) {
+                    err = own_edge(d) - d->line_start - d->p_est;
                     /* In noise a pulse lands in the window now and then: the loop follows only as far as the
                      * pulses keep coming (h_q, the share of recent lines that had one), so the phase stays. */
                     d->h_q += (1.0f - d->h_q) * (1.0f / 16.0f);
                     /* pure noise lands in the window on some 30 % of lines, unevenly: below half, nothing moves */
-                    const float g = d->h_q > 0.5f ? 2.0f * d->h_q - 1.0f : 0.0f, q2 = g * g;
-                    finish_line(d, d->line_start + d->p_est + CVBS_H_ALPHA * q2 * err, 1);
+                    const float g = d->h_q > 0.5f && !in_vertical(d) ? 2.0f * d->h_q - 1.0f : 0.0f, q2 = g * g;
+                    const int fast = d->h_lines < CVBS_H_FAST;
+                    const float alpha = fast ? CVBS_H_FAST_ALPHA : CVBS_H_ALPHA, beta = fast ? CVBS_H_FAST_BETA : CVBS_H_BETA;
+                    finish_line(d, d->line_start + d->p_est + alpha * q2 * err, 1);
                     /* the period is the camera's crystal: learnt fast after a lock, then over some hundred lines,
                      * so that it carries the flywheel through a long fade */
                     if (d->h_lines < 1024) d->h_lines++;
                     else if (d->p_est - d->nom_line_samples < 0.001f * d->nom_line_samples &&
                              d->nom_line_samples - d->p_est < 0.001f * d->nom_line_samples)
                         d->std_hold = CVBS_STD_HOLD;
-                    const float b = CVBS_H_BETA * 32.0f / (float)(32 + d->h_lines);
-                    d->p_est = p_clamp(d, d->p_est + (b > CVBS_H_BETA / 16.0f ? b : CVBS_H_BETA / 16.0f) * q2 * q2 * err);
+                    const float b = beta * 32.0f / (float)(32 + d->h_lines);
+                    d->p_est = p_clamp(d, d->p_est + (b > beta / 16.0f ? b : beta / 16.0f) * q2 * q2 * err);
                     d->h_low = d->h_q < 0.4f ? d->h_low + 1 : 0;
                     d->cur_line++;
                     sync_taken(d, lp);

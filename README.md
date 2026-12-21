@@ -20,10 +20,14 @@ On anything else the mod changes nothing. For upstream validation without these 
 ## Using it
 
 1. Middle button > **Status** > **Switch** > **ANALOG**. If a channel is remembered it tunes straight to it; on the first
-   entry it opens the channel matrix right away (no forced scan) so you can pick any channel or press **Search**.
+   entry the matrix opens on **R1 (5658 MHz)**. Press **OK** to tune or move to another channel.
+   From R1 with no saved channel, **Up → OK** opens search options without scanning.
+   To tune the saved channel from the matrix, press **Up** until you reach the top bar.
+   If the band pager (**Main 5** or **More 5**) is selected, press **Left**. Press **OK** on
+   **last** (saved channel in digital mode) or **live** (current channel in analog mode) to tune.
 2. Another channel, or a new search: **More > tinkerglass > Mods > Analog FPV > Band and channel** (the page's first row).
    The left rail switches between **Matrix** (default: 5x8 Band × Channel grid starting on your last channel, with a top
-   **last** quick-tune bar and a **Main 5 / More 5** band pager), **Detected** (hits from the last scan, strongest first),
+   **last** or **live** quick-tune bar and a **Main 5 / More 5** band pager), **Detected** (hits from the last scan, strongest first),
    and **Search** (optional one-shot band scan, or **Live Spectrum** for a continuous frequency-sorted sweep highlighting
    the cleanest channel). OK on any channel tunes it, remembers it and closes the page. The console's Home
    shows whether analog is on, the channel and the picture's state.

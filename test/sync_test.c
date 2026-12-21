@@ -21,26 +21,37 @@ static int fails;
 
 static double urand(void) { rs ^= rs << 13; rs ^= rs >> 7; rs ^= rs << 17; return (double)(rs >> 11) / 9007199254740992.0; }
 
+static double vi_late;                          /* us the vertical interval's pulses come late */
+static double sag;                              /* the level's swing over a field, in sync heights (AC coupling) */
+static int bright;                              /* the right edge of the picture is white from line 100 to 170 */
+
 /* frequency in radians a sample: blanking -0.65, sync 0.45 below, picture up to 1.1 above (as measured on our recordings) */
-static double video(double n) {
+static double picture(double n) {
     const double t = (n - n0) / PL;
     const long hl = (long)floor(2 * t);
     const long j = ((hl % 1050) + 1050) % 1050, fj = j % 525;
-    const double x = (2 * t - (double)hl) * PL / 2 / US;           /* us into the half line */
+    double x = (2 * t - (double)hl) * PL / 2 / US;                 /* us into the half line */
+    if (fj < 18 && (x -= vi_late) < 0) return -0.65;
     const int eq = fj < 6 || (fj >= 12 && fj < 18), broad = fj >= 6 && fj < 12, start = j % 2 == 0, normal = fj >= 18;
     if ((eq && x < 2.3) || (broad && x < 27.1) || (normal && start && x < 4.7)) return -0.65 - 0.45;
     const double lx = start ? x : x + PL / 2 / US;
+    if (bright && normal && fj >= 200 && fj < 340 && lx > 45 && lx < 62.0) return 0.45;
     if (normal && fj >= 42 && lx > 10.9 && lx < 62.0) return -0.65 + 1.1 * (((int)((lx - 10.9) / 6.4) & 1) ? 0.3 : 0.8);
     return -0.65;
 }
 
+static double video(double n) {
+    return picture(n) + (sag > 0 ? 0.45 * sag / 2 * sin(2 * M_PI * (n - n0) / (262.5 * PL)) : 0);
+}
+
 static double fake[2];                          /* where a broad pulse comes that is none of the camera's; 0: none */
 
+static int piece = 2048;                        /* samples per call of the decoder */
 static int run(long n, int noise) {
     static uint8_t ph[2048];
     int fields = 0;
     while (n > 0) {
-        const int k = n < 2048 ? (int)n : 2048;
+        const int k = n < piece ? (int)n : piece;
         for (int i = 0; i < k; i++) {
             const double at = (double)(fed + i);
             const int f = (at >= fake[0] && at < fake[0] + 20 * US) || (at >= fake[1] && at < fake[1] + 20 * US);
@@ -135,6 +146,75 @@ static void scenario(int flywheel) {
     d.flywheel = flywheel;
     run((long)(0.25 * FS), 0);
     steady(100, "after the setting was switched");
+}
+
+/* A camera whose vertical interval's pulses come 0.5 us late: the top of the picture lies straight above the rest */
+static void loose_vertical_interval(void) {
+    memset(&d, 0, sizeof d);
+    fm_cvbs_init(&d, (uint32_t)FS, 1);
+    fed = 0; phase = 0; n0 = 400.3; rs = 88172645463325252ull;
+    vi_late = 0.5;
+    run((long)(0.3 * FS), 0);
+    double top = 0, rest = 0;
+    int nt = 0, nr = 0;
+    for (int i = 0; i < 3000; i++) {
+        run(2048, 0);
+        double h; int row;
+        where(&h, &row);
+        if (d.cur_line >= 20 && d.cur_line < 30) { top += h; nt++; }
+        else if (d.cur_line >= 150 && d.cur_line < 250) { rest += h; nr++; }
+    }
+    vi_late = 0;
+    CHECK(nt > 20 && nr > 20, "%d lines at the top, %d below", nt, nr);
+    const double bend = top / nt - rest / nr;
+    CHECK(fabs(bend) < 0.2, "late vertical interval: the top of the picture %.2f samples off", bend);
+}
+
+/* As recorded from a camera (2026-12-20): the level swings by 0.85 of a sync's height in every field, and the picture is
+ * white up to its right edge in some lines. Neither is timing: every line starts where the camera sent it */
+static void level_is_no_timing(void) {
+    memset(&d, 0, sizeof d);
+    fm_cvbs_init(&d, (uint32_t)FS, 1);
+    fed = 0; phase = 0; n0 = 400.3; rs = 88172645463325252ull;
+    sag = 0.85; bright = 1;
+    run((long)(0.3 * FS), 0);
+    double sum[26] = { 0 }, lo = 1e9, hi = -1e9;
+    int n[26] = { 0 };
+    for (int i = 0; i < 6000; i++) {
+        run(2048, 0);
+        double h; int row;
+        where(&h, &row);
+        if (d.cur_line >= 20 && d.cur_line < 260) { sum[d.cur_line / 10] += h; n[d.cur_line / 10]++; }
+    }
+    sag = 0; bright = 0;
+    for (int b = 2; b < 26; b++) {
+        CHECK(n[b] > 20, "%d lines from line %d on", n[b], 10 * b);
+        const double at = sum[b] / n[b];
+        lo = at < lo ? at : lo; hi = at > hi ? at : hi;
+    }
+    CHECK(hi - lo < 0.5, "a swinging level and a white right edge: the picture bends by %.2f samples", hi - lo);
+}
+
+/* A line starts where it does however the samples are cut into calls: an edge is measured when all it takes is there */
+static void cut_anyhow(void) {
+    enum { N = 1500 };
+    static double at[2][N];
+    sag = 0.85;
+    for (int c = 0; c < 2; c++) {
+        piece = c ? 16 : 2048;
+        memset(&d, 0, sizeof d);
+        fm_cvbs_init(&d, (uint32_t)FS, 1);
+        fed = 0; phase = 0; n0 = 400.3; rs = 88172645463325252ull;
+        run((long)(0.1 * FS / 2048) * 2048, 0);
+        for (int i = 0; i < N; i++) {
+            run(2048, 0);
+            at[c][i] = (double)(fed - d.ph_pend_n - d.vb_len) + d.line_start;
+        }
+    }
+    piece = 2048; sag = 0;
+    double worst = 0;
+    for (int i = 0; i < N; i++) worst = fmax(worst, fabs(at[1][i] - at[0][i]));
+    CHECK(worst < 0.01, "in pieces of 16 samples a line starts %.3f samples elsewhere", worst);
 }
 
 /* Half a second of noise before the transmitter is on: whatever the flywheel locked onto in it is given up */
@@ -300,6 +380,9 @@ int main(void) {
     false_field_syncs();
     fields_move();
     fields_known();
+    loose_vertical_interval();
+    level_is_no_timing();
+    cut_anyhow();
     starts_in_noise();
     period_after_noise();
     field_edge_gaps();

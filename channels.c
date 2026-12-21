@@ -378,8 +378,8 @@ static void draw_matrix_content(tg_ui *ui, const conf_t *c, const scan_t *sc, co
         int okw = tg_ui_text_width(ui, TG_FONT_SMALL, ok_lbl);
         tg_ui_text(ui, TG_FONT_SMALL, PX + w1 - okw - 18, ay + 13, ok_lbl, top0_sel ? C_ACCENT : C_MUTED);
     } else {
-        tg_ui_text(ui, TG_FONT_BODY, PX + 20, ay + 10, "No channel yet", C_MUTED);
-        const char *pick_lbl = "Pick below";
+        tg_ui_text(ui, TG_FONT_BODY, PX + 20, ay + 10, "Search for video", top0_sel ? C_ACCENT : C_TEXT);
+        const char *pick_lbl = "OK for options";
         int pw0 = tg_ui_text_width(ui, TG_FONT_SMALL, pick_lbl);
         tg_ui_text(ui, TG_FONT_SMALL, PX + w1 - pw0 - 18, ay + 13, pick_lbl, C_DIM);
     }
@@ -771,7 +771,13 @@ static void draw(tg_ui *ui, const conf_t *c, const scan_t *sc, const list_t *l, 
     const char *hint = "BACK  close";
     if (v->tab == TAB_MATRIX) {
         items[n++] = (tg_ui_item){ .label = "", .kind = TG_ITEM_NOTE };
-        hint = v->focus == 1 ? "UP DOWN LEFT RIGHT  pick   ·   OK  tune   ·   BACK  close" : "BACK  close";
+        if (v->focus && v->mat_row == -1)
+            hint = v->mat_top ? "OK  switch bands   ·   DOWN  channels   ·   BACK  close"
+                 : c->mode || c->locked ? "OK  tune   ·   DOWN  channels   ·   BACK  close"
+                 : "OK  search options   ·   DOWN  channels   ·   BACK  close";
+        else if (v->focus && !c->mode && !c->locked && v->mat_row == 0 && v->mat_col == 0)
+            hint = "OK  tune   ·   UP  search options   ·   BACK  close";
+        else if (v->focus) hint = "UP DOWN LEFT RIGHT  pick   ·   OK  tune   ·   BACK  close";
     } else if (v->tab == TAB_DETECTED) {
         items[n++] = (tg_ui_item){ .label = l->n ? "DETECTED CHANNELS" : sc->n ? "No video found in last scan" : "No scan results yet",
                                    .kind = l->n ? TG_ITEM_HEADER : TG_ITEM_NOTE };
@@ -1198,7 +1204,8 @@ int main(int argc, char **argv)
                         v.page ^= 1;
                     } else {
                         if (!(c.mode || c.locked)) {
-                            v.note = "No channel yet";
+                            v.tab = TAB_SEARCH;
+                            v.srch_sel = SRCH_ONE_SHOT;
                             continue;
                         }
                         const int tb = c.band, tc = c.channel;

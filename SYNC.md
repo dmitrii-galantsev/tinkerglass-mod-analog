@@ -13,7 +13,8 @@ field went to the wrong rows; noise pulses accepted as line syncs moved lines si
 ## The flywheel
 
 - Line: once locked, a sync is taken only within 1 us of where the line period puts it, and moves the line start
-  only 15 % of its error (the period learns at 1 % after a lock, then over some hundred lines). In noise, where pulses
+  only 1/16 of its error (15 % for the first 64 after a lock, and always until 2026-12-20, see below; the period learns
+  at 1 % after a lock, then over some hundred lines). Pulses of the vertical interval move nothing once the field is locked. In noise, where pulses
   land in that window now and then and unevenly, nothing moves (below half of the recent lines with a pulse). Another
   phase is taken after 6 pulses as wide as a line sync agree on it, 3 lines apart at most (18 for half a line off:
   the vertical interval's pulses).
@@ -51,6 +52,44 @@ in broken fields); estimated well under 1 % of one core, not measured on the gog
 Independent of the setting, two fixes in `view.c`: the field parity's votes start again when the flywheel locks onto
 a new field phase (they took up to 24 fields to turn), and fields that passed in a radio pause are counted (after a
 20 ms pause the parity was wrong for 11 fields).
+
+## Left to right (2026-12-20)
+
+The tables here were measured with 15 % and 1 %. On a synthetic NTSC signal (15.36 MSPS, offline, not on the goggles),
+in samples (about 0.8 pixels each):
+
+| | 15 %, 1 % | 1/16, 0.4 %, vertical interval left out |
+|---|---|---|
+| Jitter from line to line, 25 dB | 0.048 | 0.019 |
+| Top of the picture against the rest, vertical interval's pulses 0.5 us late | 0.69 | 0.00 |
+| Lines until a jump of 5 samples is followed | 12 | 22 |
+
+The first 64 line syncs after a lock keep 15 % and 1 %, so that locking on is as before.
+
+A real camera bent the picture all the same. Recorded on the goggles (NTSC, strong signal, 0.8 s), its line syncs are
+straight, but its level swings by about 0.85 of a sync's height in every field (AC coupling). The slicer's threshold
+follows some lines late, and its low-pass smears the picture's right edge over the front porch: both move the crossing,
+and the line start followed. The line loop now takes each edge from its own line's levels (`own_edge`: the area between
+the front porch and the sync tip). Whether a pulse is a line sync at all is still the slicer's to say. The same recording
+through each version, and the synthetic signal, in samples:
+
+| | v0.7.0 | calmer loop | and the line's own levels |
+|---|---|---|---|
+| Recording: error in lines 22-60 (rms) | 1.30 | 0.68 | 0.36 |
+| Recording: sway over lines 28-255, mean of the fields | 3.1 | 2.4 | 0.8 |
+| Synthetic: jitter from line to line, 25 dB | 0.049 | 0.020 | 0.022 |
+| Synthetic: jitter from line to line, 8 dB | 0.259 | 0.106 | 0.125 |
+| Synthetic: jitter from line to line, 5 dB | 0.358 | 0.145 | 0.158 |
+
+In noise the line's own levels cost a little of what the calmer loop gained. With the same camera at a weak signal
+(-83 dB, 61 to 76 % of the fields in sync, two recordings of 0.8 s) they gain more than that:
+
+| | v0.7.0 | calmer loop | and the line's own levels |
+|---|---|---|---|
+| Jitter from line to line | 0.073, 0.109 | 0.035, 0.051 | 0.038, 0.054 |
+| The same line from field to field (rms) | 0.58, 0.61 | 0.40, 0.44 | 0.20, 0.28 |
+| Sway down the field, against a straight line | 2.3, 2.9 | 1.9, 2.3 | 0.6, 0.9 |
+| Lines of the picture more than 1 pixel off sideways | 3.4 %, 4.4 % | 2.0 %, 2.4 % | 0.5 %, 1.0 % |
 
 ## Lost lines
 
