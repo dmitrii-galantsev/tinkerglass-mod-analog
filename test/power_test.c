@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 /* The power test switch's words, the warning's beeps, DJI's suspend timeout, and DDR put back on every way out. */
 #include <errno.h>
+#include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -89,6 +90,39 @@ static void sysfs(void)
     power_clock_init(POWER_CLK_DDR, "cpu/gov", "cpu/set", "cpu/cur", "cpu.saved", "boot", 800000);
 }
 
+/* A write back that keeps failing is said once, not every round */
+static void a_failed_restore_is_said_once(void)
+{
+    if (geteuid() == 0) {
+        return;                         /* root writes a read-only file: no failure to make */
+    }
+    sysfs();
+    if (power_down(POWER_CLK_DDR) != 0) {
+        g_fail++;
+        return;
+    }
+    chmod("cpu/set", 0444);
+    fflush(stderr);
+    const int was = dup(STDERR_FILENO);
+    const int fd = open("err.txt", O_WRONLY | O_CREAT | O_TRUNC, 0644);
+    dup2(fd, STDERR_FILENO);
+    close(fd);
+    const int r1 = power_back(POWER_CLK_DDR);
+    const int r2 = power_back(POWER_CLK_DDR);
+    const int r3 = power_back(POWER_CLK_DDR);
+    dup2(was, STDERR_FILENO);
+    close(was);
+    char b[1024];
+    clk_get("err.txt", b, sizeof b);
+    int lines = 0;
+    for (const char *c = b; *c; c++) {
+        lines += *c == '\n';
+    }
+    CHECK(r1 == -1 && r2 == -1 && r3 == -1 && lines == 1 && power_is_down(POWER_CLK_DDR), "three failures, one line: got %d", lines);
+    chmod("cpu/set", 0644);
+    CHECK(power_back(POWER_CLK_DDR) == 0 && reads("cpu/set", "1200000\n"), "then back");
+}
+
 static void clocks(void)
 {
     sysfs();
@@ -144,6 +178,7 @@ int main(void)
     beeps();
     suspend_timeout();
     panels();
+    a_failed_restore_is_said_once();
     clocks();
     char c[64];
     snprintf(c, sizeof c, "rm -rf %s", dir);

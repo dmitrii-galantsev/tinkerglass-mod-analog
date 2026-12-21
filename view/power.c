@@ -15,6 +15,7 @@ static struct {
     char governor[200], set[200], cur[200], saved[300], boot[200];
     long long low;
     int down;
+    int back_failed;            /* the last write back failed and was said: the next tries are quiet */
     char back[32];              /* the old value as written back, prepared for the crash handler */
     size_t back_n;
 } P[POWER_CLKS];
@@ -135,9 +136,13 @@ int power_back(int clk)
         return 0;
     }
     if (clk_put(P[clk].set, P[clk].back, P[clk].back_n) != 0) {
-        note(clk, "writing %.*s back: %s", line_len(P[clk].back), P[clk].back, strerror(errno));
+        if (!P[clk].back_failed) {
+            note(clk, "writing %.*s back: %s", line_len(P[clk].back), P[clk].back, strerror(errno));
+        }
+        P[clk].back_failed = 1;
         return -1;
     }
+    P[clk].back_failed = 0;
     P[clk].down = 0;
     unlink(P[clk].saved);
     clk_get(P[clk].cur, b, sizeof b);
