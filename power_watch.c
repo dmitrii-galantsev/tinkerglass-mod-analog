@@ -320,11 +320,13 @@ static void click(int k, int second, int64_t now)
     struct timespec wall;
     clock_gettime(CLOCK_REALTIME, &wall);
     W.silent = unheard();
-    TG_LOG(H, TG_INFO, "power: warning beep %d/%d click %d at t=%lld wall=%lld.%03ld%s%s", k + 1, warn_beeps(W.ms), second + 1,
-           (long long)now, (long long)wall.tv_sec, wall.tv_nsec / 1000000, W.silent ? " silent: " : "", W.silent ? W.silent : "");
     if (W.silent) {
+        TG_LOG(H, TG_INFO, "power: warning beep %d/%d click %d at t=%lld wall=%lld.%03ld silent: %s", k + 1, warn_beeps(W.ms),
+               second + 1, (long long)now, (long long)wall.tv_sec, wall.tv_nsec / 1000000, W.silent);
         return;
     }
+    TG_LOG(H, TG_INFO, "power: warning beep %d/%d click %d at t=%lld wall=%lld.%03ld", k + 1, warn_beeps(W.ms), second + 1,
+           (long long)now, (long long)wall.tv_sec, wall.tv_nsec / 1000000);
     X.play(0, WARN_CLICK, 0, 0);
     W.played++;
 }
@@ -584,12 +586,20 @@ static unsigned detector_tick(const idle_inputs *in, unsigned new_keys)
     return moves;
 }
 
+static const char *on_off(int on)
+{
+    if (on) {
+        return "on";
+    }
+    return "off";
+}
+
 static void ui_levers(const power_switch_t *sw, int analog)
 {
     static int last;
     const int ui = analog ? sw->bits & (POWER_IDLE | POWER_PANEL) : 0;
     if (ui != last) {
-        TG_LOG(H, TG_INFO, "power: test switch: idle %s, panel %s", (ui & POWER_IDLE) ? "on" : "off", (ui & POWER_PANEL) ? "on" : "off");
+        TG_LOG(H, TG_INFO, "power: test switch: idle %s, panel %s", on_off(ui & POWER_IDLE), on_off(ui & POWER_PANEL));
         last = ui;
     }
     stock_ui_power(ui);
