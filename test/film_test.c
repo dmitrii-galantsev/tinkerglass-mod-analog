@@ -11,11 +11,11 @@
 #include <string.h>
 #include <unistd.h>
 
-/* The fields of the synthetic signal below with film Off, C build: upstream's, and 8dcda59's with picture_tuning=Off */
-#define OFF_SUM  0xba5da3c0u
-/* Those fields through field_calm() with picture_calm Off, Colour, Colour + edges, C build: 8dcda59's with
- * picture_tuning=On and neutral sliders */
-static const uint32_t CALM_SUM[3] = { 0x8f1c280fu, 0xc530bc53u, 0x229ff8a3u };
+/* Film Off: the synthetic signal below decoded by upstream 76e1005 (C build). */
+#define OFF_SUM  0x5769043eu
+/* Off, Colour, Colour + edges: 8dcda59 with only c48da07's line sync change in fm_cvbs_demod.c,
+ * picture_tuning=On and neutral sliders (C build). */
+static const uint32_t CALM_SUM[3] = { 0x5e7c91b0u, 0xcf20669cu, 0x9a430e3cu };
 /* film_pixels() over the random lines of kernel() */
 #define LINE_SUM 0xcb9f88e2u
 /* The fitted Soft and Strong (film_fit[]): the flat look designed as candidate G, gain 0.82 around 0.40, knees 0.06 and
