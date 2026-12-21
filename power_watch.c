@@ -36,6 +36,9 @@
 #define POWER_OFF(h) power_off_request(h)
 #define POWER_WATCH_SWITCH TG_POWER_TEST_SWITCH
 #endif
+#ifndef POWER_WATCH_SYM                 /* the host test hands in its own buzzer and proximity getters */
+#define POWER_WATCH_SYM(name) tg_sym(name)
+#endif
 #define HUB_RETRY_MS 5000
 #define SYM_RETRY_TICKS 16              /* 4 s: libapp_util.so may come after us */
 
@@ -165,8 +168,8 @@ static int proximity(void)
     static int ticks;
     if (!X.away && ticks-- <= 0) {
         ticks = SYM_RETRY_TICKS;
-        *(void **)&X.enabled = tg_sym("gls_sysmode_get_proximity_enabled");
-        *(void **)&X.away = X.enabled ? tg_sym("gls_sysmode_get_proximity") : NULL;
+        *(void **)&X.enabled = POWER_WATCH_SYM("gls_sysmode_get_proximity_enabled");
+        *(void **)&X.away = X.enabled ? POWER_WATCH_SYM("gls_sysmode_get_proximity") : NULL;
     }
     if (!X.away || !(X.enabled() & 0xff)) {
         return IDLE_PROX_UNKNOWN;
@@ -257,23 +260,38 @@ static struct {
     int second;                         /* its second click is due this round */
     const char *what;                   /* "test switch" or "detector" */
     int detector;                       /* the detector's: it ends with WARN, the test switch leaves it alone */
+    int played;                         /* clicks handed to the buzzer */
+    const char *silent;                 /* why the last click was not, NULL when it was */
 } W;
+
+/* Why a click cannot be heard, NULL when it can */
+static const char *unheard(void)
+{
+    char v[16];
+    if (H->cfg_get("sounds", "sound", v, sizeof v) > 0 && !strcmp(v, "Off")) {
+        return "the Sounds mod is Off";
+    }
+    if (!X.play) {
+        *(void **)&X.play = POWER_WATCH_SYM("buzzer_play");
+    }
+    if (!X.play) {
+        return "no buzzer_play";
+    }
+    return NULL;
+}
 
 static void click(int k, int second, int64_t now)
 {
-    char v[16];
     struct timespec wall;
     clock_gettime(CLOCK_REALTIME, &wall);
-    const int silent = H->cfg_get("sounds", "sound", v, sizeof v) > 0 && !strcmp(v, "Off");
-    if (!X.play) {
-        *(void **)&X.play = tg_sym("buzzer_play");
-    }
-    TG_LOG(H, TG_INFO, "power: warning beep %d/%d click %d at t=%lld wall=%lld.%03ld%s", k + 1, warn_beeps(W.ms), second + 1,
-           (long long)now, (long long)wall.tv_sec, wall.tv_nsec / 1000000, silent ? " silent: the Sounds mod is Off" : X.play ? "" : " silent: no buzzer_play");
-    if (silent || !X.play) {
+    W.silent = unheard();
+    TG_LOG(H, TG_INFO, "power: warning beep %d/%d click %d at t=%lld wall=%lld.%03ld%s%s", k + 1, warn_beeps(W.ms), second + 1,
+           (long long)now, (long long)wall.tv_sec, wall.tv_nsec / 1000000, W.silent ? " silent: " : "", W.silent ? W.silent : "");
+    if (W.silent) {
         return;
     }
     X.play(0, WARN_CLICK, 0, 0);
+    W.played++;
 }
 
 static void warn_start(const char *what, int detector, int64_t now)
@@ -329,6 +347,10 @@ static void power_off(int mode)
     g_off_due = 0;
     if (mode != SAVE_ON) {
         TG_LOG(H, TG_INFO, "power: the warning ran out: power_save On would switch the goggles off now");
+        return;
+    }
+    if (!W.detector || !W.played) {
+        TG_LOG(H, TG_WARN, "power: no power-off: nobody could hear the warning (%s)", W.silent ? W.silent : "no click");
         return;
     }
     TG_LOG(H, TG_INFO, "power: the warning ran out: switching the goggles off");

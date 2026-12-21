@@ -19,6 +19,34 @@ static int fake_off(const tg_host *h)
     return 0;
 }
 static char g_switch[64] = "/nonexistent";
+
+/* DJI's buzzer and proximity getters, as the test sets them */
+static int g_buzzer = 1, g_plays, g_prox_on, g_prox_away;
+static int fake_play(unsigned int id, const char *wav, _Bool sync, unsigned int n)
+{
+    (void)id;
+    (void)wav;
+    (void)sync;
+    (void)n;
+    g_plays++;
+    return 0;
+}
+static int fake_prox_enabled(void) { return g_prox_on; }
+static int fake_prox_away(void) { return g_prox_away; }
+static void *fake_sym(const char *name)
+{
+    if (!strcmp(name, "buzzer_play") && g_buzzer) {
+        return (void *)fake_play;
+    }
+    if (!strcmp(name, "gls_sysmode_get_proximity_enabled")) {
+        return (void *)fake_prox_enabled;
+    }
+    if (!strcmp(name, "gls_sysmode_get_proximity")) {
+        return (void *)fake_prox_away;
+    }
+    return NULL;
+}
+#define POWER_WATCH_SYM(name) fake_sym(name)
 #define TG_ANALOG_TEST 1
 #define POWER_WATCH_NOW() g_now
 #define POWER_OFF(h) fake_off(h)
@@ -55,8 +83,12 @@ static void fake_log(char level, const char *component, const char *fmt, ...)
     }
 }
 
+static const char *g_sound = "Wood";
 static int fake_cfg(const char *mod, const char *key, char *out, int outlen)
 {
+    if (mod && !strcmp(mod, "sounds") && !strcmp(key, "sound")) {
+        return snprintf(out, (size_t)outlen, "%s", g_sound);
+    }
     if (mod || strcmp(key, "power_save") != 0) {
         return -1;
     }
@@ -148,6 +180,22 @@ int main(void)
     CHECK(!file_has(TG_POWER_REQUEST_FILE, "park") && file_has(TG_POWER_WAKE_FILE, "a key"), "a key: no request, and a wake for the service");
     snprintf(g_status, sizeof g_status, "state=viewing\nlink=0\nvideo=0\n");
     end();
+    /* a warning nobody can hear switches nothing off: no buzzer, or the Sounds mod Off */
+    g_buzzer = 0;
+    X.play = NULL;
+    begin("On");
+    desk(700, 0);
+    CHECK(g_offs == 0 && count("no power-off: nobody could hear the warning (no buzzer_play)") == 1, "no buzzer: refused (offs %d)", g_offs);
+    end();
+    g_buzzer = 1;
+    g_sound = "Off";
+    begin("On");
+    desk(700, 0);
+    CHECK(g_offs == 0 && count("nobody could hear the warning (the Sounds mod is Off)") == 1, "Sounds Off: refused (offs %d)", g_offs);
+    end();
+    g_sound = "Wood";
+    g_plays = 0;
+
     /* a lock lost at 300 s: IDLE at 420 s, the park only 600 s after the lock, when a signal can no longer be missed */
     begin("On");
     snprintf(g_status, sizeof g_status, "state=viewing\nlink=1\nvideo=1\n");
@@ -173,10 +221,12 @@ int main(void)
     CHECK(!file_has(TG_POWER_REQUEST_FILE, "park"), "Log asks nothing of the service");
     end();
 
+    g_plays = 0;
     begin("On");
     desk(659, 0);
     CHECK(g_offs == 0 && count("warning started (detector)") == 1, "On: a warning, no power-off before it is whole (offs %d)", g_offs);
-    CHECK(count("power: warning beep ") == 20, "ten beeps of two clicks, got %d", count("power: warning beep "));
+    CHECK(count("power: warning beep ") == 20 && g_plays == 20, "ten beeps of two clicks, played, got %d %d", count("power: warning beep "),
+          g_plays);
     desk(2, 0);
     CHECK(g_offs == 1 && count("switching the goggles off") == 1, "On: the warning ran out, one power-off, got %d", g_offs);
     desk(300, 0);
