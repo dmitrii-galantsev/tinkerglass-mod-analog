@@ -1,7 +1,8 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 /* The power test switch (contract power.test_switch, README.md "Power test switch"): words in a RAM file that force
- * levers for the bench, without the idle detector. The service (view/service.c) reads standby, cpu and ddr, the UI's
- * entry worker (power_watch.c) idle, panel and warn. */
+ * levers for the bench, without the idle detector. The same words in the request file (contract power.request_file)
+ * are what the idle detector asks of the service. The service (view/service.c) reads park and ddr, the UI's entry
+ * worker (power_watch.c) idle, panel and warn. */
 #ifndef ANALOG_POWER_SWITCH_H
 #define ANALOG_POWER_SWITCH_H
 #include <fcntl.h>
@@ -10,21 +11,18 @@
 #include <unistd.h>
 
 enum {
-    POWER_STANDBY = 1,          /* L1: the picture ends, the radio stays loaded and tuned and listens in bursts */
-    POWER_CPU = 2,              /* L6: the CPU clock down while standby is engaged */
+    POWER_PARK = 1,             /* the picture ends and the radio is held in reset (load.c radio_hold) */
+    POWER_DDR = 2,              /* DDR's clock down while parked */
     POWER_IDLE = 4,             /* L4: DJI's own idle states (screensaver, away) may run */
     POWER_PANEL = 8,            /* L5: panels off through DJI's backlight control (stock_ui.c) */
-    POWER_RADIO_OFF = 16,       /* L9, not implemented: the radio's power off in standby */
-    POWER_DDR = 32,             /* DDR's clock down while standby is engaged */
-    POWER_WARN = 64,            /* the warning before a power-off, played once and then cancelled (warn.h) */
+    POWER_WARN = 16,            /* the warning before a power-off, played once and then cancelled (warn.h) */
     POWER_UNKNOWN = 1 << 30     /* a word nobody knows */
 };
 
 static inline int power_word(const char *w, size_t n)
 {
     static const struct { const char *name; int bit; } WORDS[] = {
-        { "standby", POWER_STANDBY }, { "cpu", POWER_CPU }, { "idle", POWER_IDLE },
-        { "panel", POWER_PANEL }, { "radio-off", POWER_RADIO_OFF }, { "ddr", POWER_DDR }, { "warn", POWER_WARN },
+        { "park", POWER_PARK }, { "ddr", POWER_DDR }, { "idle", POWER_IDLE }, { "panel", POWER_PANEL }, { "warn", POWER_WARN },
     };
     for (size_t i = 0; i < sizeof WORDS / sizeof *WORDS; i++) {
         if (strlen(WORDS[i].name) == n && !strncmp(WORDS[i].name, w, n)) return WORDS[i].bit;

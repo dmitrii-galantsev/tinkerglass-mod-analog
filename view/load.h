@@ -14,4 +14,7 @@
 int radio_load(const char *hook, const volatile int *stop);
 /* Restarts the radio as the goggles do it themselves; wait: until it is back. */
 int radio_stock(int wait);
+/* Holds the radio in reset, out of its firmware and off USB, with DJI's service still stopped. radio_load() and
+ * radio_stock() both start a held radio: their reset powers it on and releases it. 0, or -1. */
+int radio_hold(void);
 #endif

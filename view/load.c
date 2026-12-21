@@ -467,6 +467,23 @@ int radio_stock(int wait) {
     return 0;
 }
 
+int radio_hold(void) {
+    const int fd = open(RESET, O_WRONLY | O_CLOEXEC);
+    if (fd < 0) {
+        return fail("%s: %s", RESET, strerror(errno));
+    }
+    const int ok = write(fd, "0", 1) == 1;
+    close(fd);
+    if (!ok) {
+        return fail("%s: %s", RESET, strerror(errno));
+    }
+    char path[64];
+    for (int i = 0; i < 50 && usb_find(0x2ca3, 0x1020, path); i++) {
+        usleep(20000);                  /* the kernel notices a little later */
+    }
+    return 0;
+}
+
 int radio_load(const char *path, const volatile int *stop) {
     size_t n, cp_n = 0;
     uint8_t *hook = slurp(path, HOOK_MAX, &n);

@@ -250,14 +250,8 @@
 #define TG_SERVICE_LOG_DJI_BYTES 65536
 
 #define TG_POWER_TEST_SWITCH "/dev/analog-power"
-#define TG_POWER_BURST_MS 1000
-#define TG_POWER_LISTEN_MS 60
-#define TG_POWER_SETTLE_MS 16
-#define TG_POWER_HEARD_LINES 470
+#define TG_POWER_REQUEST_FILE "power-want"
 #define TG_POWER_WAKE_FILE "power-wake"
-#define TG_POWER_CPUFREQ "/sys/devices/system/cpu/cpu0/cpufreq"
-#define TG_POWER_CPU_KHZ 800000
-#define TG_POWER_CPU_SAVED "cpufreq.saved"
 #define TG_POWER_DDR_DEVFREQ "/sys/class/devfreq/scmi_dev.3"
 #define TG_POWER_DDR_HZ 2000000000
 #define TG_POWER_DDR_SAVED "ddrfreq.saved"

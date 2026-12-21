@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-/* The power test switch's words, the warning's beeps, standby's verdict, and the clocks put back on every way out. */
+/* The power test switch's words, the warning's beeps, DJI's suspend timeout, and DDR put back on every way out. */
 #include <errno.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -8,7 +8,6 @@
 #include <unistd.h>
 #include "../power_switch.h"
 #include "../warn.h"
-#include "../view/standby.h"
 #include "../view/power.c"
 
 static int g_fail, g_checks;
@@ -34,18 +33,18 @@ static int reads(const char *p, const char *t)
 static void words(void)
 {
     CHECK(power_parse("") == 0 && power_parse(" \n") == 0, "nothing is no lever");
-    CHECK(power_parse("standby\n") == POWER_STANDBY, "echo standby");
-    CHECK(power_parse("standby cpu,ddr\tidle\npanel warn") == (POWER_STANDBY | POWER_CPU | POWER_DDR | POWER_IDLE | POWER_PANEL | POWER_WARN),
+    CHECK(power_parse("park\n") == POWER_PARK, "echo park");
+    CHECK(power_parse("park,ddr\tidle\npanel warn") == (POWER_PARK | POWER_DDR | POWER_IDLE | POWER_PANEL | POWER_WARN),
           "every word, any separator");
-    CHECK(power_parse("standbyx") == POWER_UNKNOWN && power_parse("stand") == POWER_UNKNOWN, "only whole words");
-    CHECK(power_parse("radio-off") == POWER_RADIO_OFF, "the reserved one is known, to be refused");
+    CHECK(power_parse("parks") == POWER_UNKNOWN && power_parse("par") == POWER_UNKNOWN, "only whole words");
+    CHECK(power_parse("standby cpu") == POWER_UNKNOWN, "round 1's levers are gone");
 
-    put_file("switch", "standby\n");
+    put_file("switch", "park\n");
     const power_switch_t a = power_switch_read("switch");
     const power_switch_t b = power_switch_read("switch");
-    CHECK(a.bits == POWER_STANDBY && power_switch_same(&a, &b), "read twice: the same writing");
+    CHECK(a.bits == POWER_PARK && power_switch_same(&a, &b), "read twice: the same writing");
     usleep(20000);
-    put_file("switch", "standby\n");
+    put_file("switch", "park\n");
     const power_switch_t c = power_switch_read("switch");
     CHECK(!power_switch_same(&a, &c), "written again: another writing, the same words");
     unlink("switch");
@@ -73,12 +72,6 @@ static void suspend_timeout(void)
     CHECK(power_idle_hold_ms(30000) == 0 && power_idle_hold_ms(1000) == 0, "a short timeout keeps the lever off");
 }
 
-static void verdict(void)
-{
-    CHECK(standby_hits(0, 469, 470) == 0 && standby_hits(1, 100, 470) == 0, "under the lines: none, and the count starts over");
-    CHECK(standby_hits(0, 470, 470) == 1 && standby_hits(1, 900, 470) == STANDBY_HITS, "two in a row make a signal");
-}
-
 static void sysfs(void)
 {
     mkdir("cpu", 0755);
@@ -87,43 +80,51 @@ static void sysfs(void)
     put_file("cpu/cur", "1200000\n");
     put_file("boot", "b-1\n");
     unlink("cpu.saved");
-    power_clock_init(POWER_CLK_CPU, "cpu/gov", "cpu/set", "cpu/cur", "cpu.saved", "boot", 800000);
+    power_clock_init(POWER_CLK_DDR, "cpu/gov", "cpu/set", "cpu/cur", "cpu.saved", "boot", 800000);
 }
 
 static void clocks(void)
 {
     sysfs();
-    CHECK(power_down(POWER_CLK_CPU) == 0 && reads("cpu/set", "800000\n") && reads("cpu.saved", "b-1\n1200000\n"), "down, the old value kept");
-    CHECK(power_down(POWER_CLK_CPU) == 0 && power_is_down(POWER_CLK_CPU), "down twice: once");
-    CHECK(power_back(POWER_CLK_CPU) == 0 && reads("cpu/set", "1200000\n") && access("cpu.saved", F_OK) != 0, "back, nothing kept");
-    CHECK(power_back(POWER_CLK_CPU) == 0, "back when not down: nothing");
+    CHECK(power_down(POWER_CLK_DDR) == 0 && reads("cpu/set", "800000\n") && reads("cpu.saved", "b-1\n1200000\n"), "down, the old value kept");
+    CHECK(power_down(POWER_CLK_DDR) == 0 && power_is_down(POWER_CLK_DDR), "down twice: once");
+    CHECK(power_back(POWER_CLK_DDR) == 0 && reads("cpu/set", "1200000\n") && access("cpu.saved", F_OK) != 0, "back, nothing kept");
+    CHECK(power_back(POWER_CLK_DDR) == 0, "back when not down: nothing");
 
-    power_down(POWER_CLK_CPU);
+    power_down(POWER_CLK_DDR);
     put_file("cpu/set", "800000\n");
     power_back_crash();
     CHECK(reads("cpu/set", "1200000\n"), "the crash handler's write");
 
     sysfs();
     put_file("cpu/gov", "performance\n");
-    CHECK(power_down(POWER_CLK_CPU) == 1 && reads("cpu/set", "1200000\n") && access("cpu.saved", F_OK) != 0, "not userspace: alone");
+    CHECK(power_down(POWER_CLK_DDR) == 1 && reads("cpu/set", "1200000\n") && access("cpu.saved", F_OK) != 0, "not userspace: alone");
+    sysfs();
+    put_file("cpu/set", "undefined\n");               /* devfreq's set_freq after a boot: cur_freq says what runs */
+    CHECK(power_down(POWER_CLK_DDR) == 0 && reads("cpu/set", "800000\n") && reads("cpu.saved", "b-1\n1200000\n"), "undefined: cur's value kept");
+    CHECK(power_back(POWER_CLK_DDR) == 0 && reads("cpu/set", "1200000\n"), "and put back");
+    sysfs();
+    put_file("cpu/set", "undefined\n");
+    put_file("cpu/cur", "\n");
+    CHECK(power_down(POWER_CLK_DDR) == 1 && reads("cpu/set", "undefined\n"), "nothing known: alone");
     sysfs();
     put_file("cpu/set", "600000\n");
-    CHECK(power_down(POWER_CLK_CPU) == 1 && reads("cpu/set", "600000\n"), "already lower: alone");
+    CHECK(power_down(POWER_CLK_DDR) == 1 && reads("cpu/set", "600000\n"), "already lower: alone");
     sysfs();
-    power_clock_init(POWER_CLK_CPU, "cpu/gov", "cpu/set", "cpu/cur", "cpu.saved", "boot", 0);
-    CHECK(power_down(POWER_CLK_CPU) == 1 && reads("cpu/set", "1200000\n"), "no value for these goggles: alone");
+    power_clock_init(POWER_CLK_DDR, "cpu/gov", "cpu/set", "cpu/cur", "cpu.saved", "boot", 0);
+    CHECK(power_down(POWER_CLK_DDR) == 1 && reads("cpu/set", "1200000\n"), "no value for these goggles: alone");
     sysfs();
-    power_clock_init(POWER_CLK_CPU, "cpu/gov", "cpu/set", "cpu/cur", "nodir/cpu.saved", "boot", 800000);
-    CHECK(power_down(POWER_CLK_CPU) == -1 && reads("cpu/set", "1200000\n"), "no way back: not lowered");
+    power_clock_init(POWER_CLK_DDR, "cpu/gov", "cpu/set", "cpu/cur", "nodir/cpu.saved", "boot", 800000);
+    CHECK(power_down(POWER_CLK_DDR) == -1 && reads("cpu/set", "1200000\n"), "no way back: not lowered");
 
     sysfs();
     put_file("cpu/set", "800000\n");
     put_file("cpu.saved", "b-1\n1200000\n");
-    power_recover(POWER_CLK_CPU);
+    power_recover(POWER_CLK_DDR);
     CHECK(reads("cpu/set", "1200000\n") && access("cpu.saved", F_OK) != 0, "a killed service's clock, this boot: back");
     put_file("cpu/set", "800000\n");
     put_file("cpu.saved", "b-0\n1200000\n");
-    power_recover(POWER_CLK_CPU);
+    power_recover(POWER_CLK_DDR);
     CHECK(reads("cpu/set", "800000\n") && access("cpu.saved", F_OK) != 0, "another boot's: only dropped");
 }
 
@@ -135,7 +136,6 @@ int main(void)
     }
     words();
     beeps();
-    verdict();
     suspend_timeout();
     clocks();
     char c[64];

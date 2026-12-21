@@ -179,8 +179,8 @@ static int home_text(char *out, size_t n, const char *self, const char *conf, co
     int tone = GREY;
     const char *value = "Off", *shortv = "Off";
     snprintf(detail, sizeof detail, "%s", flying ? "O4 armed" : chan);
-    if (running && !strncmp(status, "state=standby\n", 14)) {
-        tone = BLUE; value = "Standby"; shortv = "Standby";
+    if (running && !strncmp(status, "state=parked\n", 13)) {
+        tone = BLUE; value = "Radio parked"; shortv = "Parked";
         snprintf(detail, sizeof detail, "%s", tuned);
         return home_line(out, n, self, tones[tone], value, detail, shortv);
     }
@@ -389,7 +389,7 @@ static void refuse_start(const char *last, int ours)
 static int works(const char *status)
 {
     return !strncmp(status, "state=viewing\n", 14) || !strncmp(status, "state=searched\n", 15)
-        || !strncmp(status, "state=live\n", 11) || !strncmp(status, "state=standby\n", 14);
+        || !strncmp(status, "state=live\n", 11) || !strncmp(status, "state=parked\n", 13);
 }
 
 static int status_changed(const char *path, const struct stat *before)

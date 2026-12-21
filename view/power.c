@@ -9,7 +9,7 @@
 #include <unistd.h>
 #include "../files_lock.h"
 
-static const char *const NAMES[POWER_CLKS] = { "cpu", "ddr" };
+static const char *const NAMES[POWER_CLKS] = { "ddr" };
 
 static struct {
     char governor[200], set[200], cur[200], saved[300], boot[200];
@@ -83,7 +83,7 @@ int power_down(int clk)
         return 0;
     }
     if (P[clk].low <= 0) {
-        note(clk, "no standby value known on these goggles");
+        note(clk, "no parked value known on these goggles");
         return 1;
     }
     clk_get(P[clk].governor, b, sizeof b);
@@ -92,7 +92,15 @@ int power_down(int clk)
         return 1;
     }
     clk_get(P[clk].set, b, sizeof b);
-    const long long old = strtoll(b, NULL, 10);
+    long long old = strtoll(b, NULL, 10);
+    if (old <= 0) {
+        clk_get(P[clk].cur, b, sizeof b);
+        old = strtoll(b, NULL, 10);
+    }
+    if (old <= 0) {
+        note(clk, "its value is not known: left alone");
+        return 1;
+    }
     if (old <= P[clk].low) {
         note(clk, "at %lld already, not above %lld", old, P[clk].low);
         return 1;

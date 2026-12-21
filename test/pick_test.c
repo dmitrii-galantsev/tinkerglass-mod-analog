@@ -38,6 +38,7 @@ int gfsk_quiet(void) { return 0; }
 void gfsk_back(void) {}
 int capture_full(int on) { (void)on; return CAPTURE_OK; }
 int radio_stock(int wait) { (void)wait; return 0; }
+int radio_hold(void) { return 0; }
 int trim_back(void) { return 0; }
 
 static void stamp(const char *name) {
