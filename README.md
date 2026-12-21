@@ -280,8 +280,8 @@ In the mod's run folder (`run/analog/`):
 | File | Who writes | What |
 |---|---|---|
 | `status` | the preload's entry worker | Home's row, card, LIVE line and pill ([docs/mods.md](https://github.com/tinkerglass-org/tinkerglass/blob/main/docs/mods.md), Home): off (grey, the remembered channel), starting or searching (amber), a search done or the list open (blue), a picture (green: channel, standard, signal), no video (amber), the service gave up (red) |
-| `service.log` | service and its children | what they print, every line whole and starting `[seconds.millis]` of the monotonic clock, when it was printed; emptied at 256 KiB; the console's Logs shows it as Analog |
-| `service-dji.log` | the same pipes | the lines DJI's libraries print into them (`DUSS<nn> :<module>:`, about one a second while a picture runs), stamped and whole the same way; emptied at 64 KiB; not in the console's Logs (it has five sources), read it with `tg dev shell` (contract `service_log`) |
+| `service.log` | a separate collector until the service and its children close their pipes, even if the service dies first | what they print, stamped `[seconds.millis]` of the monotonic clock when the collector reads it; emptied at 256 KiB; the console's Logs shows it as Analog |
+| `service-dji.log` | the same collector | DJI library lines (`DUSS<nn> :<module>:`), stamped the same way; emptied at 64 KiB; read with `tg dev shell` (contract `service_log`). If opening or writing this file fails, those lines go to `service.log` instead. |
 
 Live Spectrum snapshots travel over a RAM-only abstract-namespace `AF_UNIX` `SOCK_DGRAM` socket bound by `channels` (no files written in `run/analog/` during continuous sweeps).
 

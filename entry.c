@@ -341,7 +341,7 @@ static void service_start(void)
     if (pid == 0) {
         if (fork() != 0) _exit(0);
         setsid();
-        int nul = open("/dev/null", O_RDWR), out = open(g_out, O_WRONLY | O_CREAT | O_TRUNC | O_APPEND, 0644);
+        int nul = open("/dev/null", O_RDWR), out = open(g_out, O_WRONLY | O_CREAT | O_APPEND, 0644);
         if (nul >= 0) dup2(nul, 0);
         if (out < 0) out = nul;
         if (out >= 0) { dup2(out, 1); dup2(out, 2); }

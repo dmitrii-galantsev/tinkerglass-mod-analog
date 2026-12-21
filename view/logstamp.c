@@ -8,20 +8,18 @@
 #include <fcntl.h>
 #include <limits.h>
 #include <poll.h>
-#include <pthread.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <string.h>
-#include <sys/ioctl.h>
+#include <sys/wait.h>
 #include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
 #include "tg_contract.h"
 #include "../gen/tg_analog_contract.h"
 
-/* A child that outlives the service only loses its messages (SIGPIPE is ignored). kids: the write ends children get
- * for stdout and stderr (logstamp_child); the service's own stdout and stderr are two more pipes. */
-static struct { int kids[2]; pthread_t th; volatile int run, up; } L = { .kids = { -1, -1 } };
+/* The collector must outlive a killed service: its picture can still report failures during cleanup. */
+static struct { int kids[2], out; pid_t pid; } L = { .kids = { -1, -1 } };
 /* One input per stream: a line one of them left unfinished routes only that stream's rest, so a DJI piece cut short
  * on a stdout cannot take the next stderr line, the service's or a child's, into DJI's file. */
 typedef struct { int fd, to; size_t n; int64_t at, last; char line[2048]; } in_t;
@@ -37,16 +35,27 @@ static int64_t mono_ms(void) {
     return (int64_t)t.tv_sec * 1000 + t.tv_nsec / 1000000;
 }
 
-/* A file is emptied when it grows; this thread is the only one writing it, so whole lines go in at its end. */
+static size_t send_out(int i, const char *b, size_t n) {
+    if (O[i].size > O[i].cap && ftruncate(O[i].fd, 0) == 0) { lseek(O[i].fd, 0, SEEK_SET); O[i].size = 0; }
+    size_t done = 0;
+    while (done < n) {
+        const ssize_t r = write(O[i].fd, b + done, n - done);
+        if (r < 0 && errno == EINTR) continue;
+        if (r <= 0) break;
+        done += (size_t)r;
+    }
+    O[i].size += (off_t)done;
+    return done;
+}
+
 static void flush_out(int i) {
     if (O[i].n == 0) return;
-    if (O[i].size > O[i].cap && ftruncate(O[i].fd, 0) == 0) { lseek(O[i].fd, 0, SEEK_SET); O[i].size = 0; }
-    for (size_t done = 0; done < O[i].n;) {
-        const ssize_t r = write(O[i].fd, O[i].b + done, O[i].n - done);
-        if (r < 0 && errno != EINTR) break;
-        if (r > 0) done += (size_t)r;
+    const size_t done = send_out(i, O[i].b, O[i].n);
+    if (i && done < O[i].n) {
+        close(O[i].fd);
+        O[i].fd = -1;
+        send_out(0, O[i].b + done, O[i].n - done);
     }
-    O[i].size += (off_t)O[i].n;
     O[i].n = 0;
 }
 
@@ -63,6 +72,7 @@ static int put_line(const char *s, size_t n, int64_t ms, int to) {
     int i = to;
     if (i < 0) i = O[1].fd >= 0 && from_dji(s, n);
     if (O[i].n + n + 40 > sizeof O[i].b) flush_out(i);
+    if (i && O[1].fd < 0) return put_line(s, n, ms, 0);
     O[i].n += (size_t)snprintf(O[i].b + O[i].n, 40, "[%lld.%03lld] ", (long long)(ms / 1000), (long long)(ms % 1000));
     memcpy(O[i].b + O[i].n, s, n);
     O[i].n += n;
@@ -103,15 +113,17 @@ static int take(in_t *s) {
 /* until the first unfinished line goes idle: input on another stream must not put that off */
 static int wait_ms(void) {
     const int64_t now = mono_ms();
-    int64_t w = IDLE_MS;
-    for (int i = 0; i < IN_N; i++)
-        if (I[i].n && I[i].last + IDLE_MS - now < w) w = I[i].last + IDLE_MS - now;
-    if (w < 0) w = 0;
-    return (int)w;
+    int w = -1;
+    for (int i = 0; i < IN_N; i++) {
+        if (!I[i].n && I[i].to < 0) continue;
+        const int64_t left = I[i].last + IDLE_MS - now;
+        if (left <= 0) return 0;
+        if (w < 0 || left < w) w = (int)left;
+    }
+    return w;
 }
 
-static void *pump(void *arg) {
-    (void)arg;
+static void pump(void) {
     for (;;) {
         struct pollfd p[IN_N];
         int live = 0;
@@ -126,14 +138,16 @@ static void *pump(void *arg) {
         const int64_t now = mono_ms();
         for (int i = 0; i < IN_N; i++)
             if (now - I[i].last >= IDLE_MS) close_line(&I[i]);
-        for (int i = 0; i < IN_N && r > 0; i++)
-            if (p[i].revents && take(&I[i]) < 0) I[i].fd = -1;
+        for (int i = 0; i < IN_N && r > 0; i++) {
+            if (!p[i].revents || take(&I[i]) >= 0) continue;
+            close_line(&I[i]);
+            close(I[i].fd);
+            I[i].fd = -1;
+        }
         flush_all();
-        if (r == 0 && !L.run) break;
     }
     for (int i = 0; i < IN_N; i++) close_line(&I[i]);
     flush_all();
-    return NULL;
 }
 
 void logstamp_lines(void) {
@@ -144,7 +158,7 @@ static void close_pipes(int (*p)[2], int n) {
     for (int i = 0; i < n; i++) { close(p[i][0]); close(p[i][1]); }
 }
 
-int logstamp_start(void) {
+int logstamp_start(int lock) {
     int p[IN_N][2];
     char path[300], dji[320];
     const int out = fcntl(STDERR_FILENO, F_DUPFD_CLOEXEC, 10);
@@ -169,18 +183,27 @@ int logstamp_start(void) {
     O[1].size = 0;
     const ssize_t k = readlink("/proc/self/fd/2", path, sizeof path - 1);
     char *slash = k > 0 ? (path[k] = 0, strrchr(path, '/')) : NULL;
+    if (slash && file && !strcmp(slash + 1, TG_SERVICE_LOG_FILE) && ftruncate(out, 0) == 0) O[0].size = 0;
     if (slash && file && (size_t)snprintf(dji, sizeof dji, "%.*s/" TG_SERVICE_LOG_DJI_FILE, (int)(slash - path), path) < sizeof dji)
         O[1].fd = open(dji, O_WRONLY | O_CREAT | O_TRUNC | O_APPEND | O_CLOEXEC, 0644);
-    L.run = 1;
-    if (pthread_create(&L.th, NULL, pump, NULL) != 0) {
+    fflush(stdout);
+    L.pid = fork();
+    if (!L.pid) {
+        if (lock >= 0) close(lock);   /* a dead service must not leave the radio locked */
+        for (int i = 0; i < IN_N; i++) close(p[i][1]);
+        pump();
+        _exit(0);
+    }
+    if (O[1].fd >= 0) close(O[1].fd);
+    O[1].fd = -1;
+    if (L.pid < 0) {
         close_pipes(p, IN_N);
         close(out);
-        if (O[1].fd >= 0) close(O[1].fd);
         L.kids[0] = L.kids[1] = -1;
         return -1;
     }
-    L.up = 1;
-    fflush(stdout);
+    L.out = out;
+    for (int i = 0; i < IN_N; i++) close(p[i][0]);
     dup2(p[IN_OUT][1], STDOUT_FILENO);
     dup2(p[IN_ERR][1], STDERR_FILENO);
     close(p[IN_OUT][1]);
@@ -195,26 +218,17 @@ void logstamp_child(void) {
     dup2(L.kids[1], STDERR_FILENO);
 }
 
-static int pending(void) {
-    int sum = 0;
-    for (int i = 0; i < IN_N; i++) {
-        int k = 0;
-        if (I[i].fd >= 0 && ioctl(I[i].fd, FIONREAD, &k) == 0) sum += k;
-    }
-    return sum;
-}
-
 void logstamp_stop(void) {
-    if (!L.up) return;
+    if (L.pid <= 0) return;
     fflush(stdout);
-    for (int i = 0; i < 40 && pending() > 0; i++) usleep(5000);
-    L.run = 0;
-    pthread_join(L.th, NULL);
-    L.up = 0;
-    if (O[1].fd >= 0) close(O[1].fd);
-    O[1].fd = -1;
+    fflush(stderr);
+    if (dup2(L.out, STDOUT_FILENO) < 0) close(STDOUT_FILENO);
+    if (dup2(L.out, STDERR_FILENO) < 0) close(STDERR_FILENO);
+    close(L.out);
     for (int i = 0; i < 2; i++) {
         if (L.kids[i] >= 0) close(L.kids[i]);
         L.kids[i] = -1;
     }
+    while (waitpid(L.pid, NULL, 0) < 0 && errno == EINTR) {}
+    L.pid = 0;
 }
