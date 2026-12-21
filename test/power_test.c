@@ -64,6 +64,15 @@ static void beeps(void)
     CHECK(warn_beeps(10000) == 5 && warn_beep_ms(0, 10000) == 0, "a short warning is all fast beeps");
 }
 
+static void suspend_timeout(void)
+{
+    CHECK(power_suspend_ms(180000) == 180000 && power_suspend_ms(180) == 180000, "DJI's default, in ms or in s");
+    CHECK(power_suspend_ms(0) < 0 && power_suspend_ms(-5) < 0 && power_suspend_ms(700) < 0 && power_suspend_ms(600001) < 0,
+          "anything else is not a timeout");
+    CHECK(power_idle_hold_ms(180000) == 150000 && power_idle_hold_ms(60000) == 30000, "150 s at most, 30 s under the timeout");
+    CHECK(power_idle_hold_ms(30000) == 0 && power_idle_hold_ms(1000) == 0, "a short timeout keeps the lever off");
+}
+
 static void verdict(void)
 {
     CHECK(standby_hits(0, 469, 470) == 0 && standby_hits(1, 100, 470) == 0, "under the lines: none, and the count starts over");
@@ -127,6 +136,7 @@ int main(void)
     words();
     beeps();
     verdict();
+    suspend_timeout();
     clocks();
     char c[64];
     snprintf(c, sizeof c, "rm -rf %s", dir);

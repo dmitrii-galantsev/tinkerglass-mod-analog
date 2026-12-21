@@ -321,7 +321,8 @@ static struct {
     void *idle, *idle_class;
     void (*become_busy)(void *), (*leave_busy)(void *);
     int (*idle_state)(void *), (*has_reason)(void *);
-    int (*suspend_ms)(void *);                          /* the IdleManager's suspend timeout */
+    void *suspend, *suspend_class;                      /* DJI's suspend timeout setting */
+    int (*suspend_get)(void *);
     void *light, *light_class;                          /* DJI's panel backlight control */
     void (*light_mode)(void *, int);
 } U;
@@ -437,12 +438,10 @@ static void stay_awake(int on)
  * L4: DJI's idle states run (SCREENSAVER after 30 s, AWAY with proximity away, panels suspended). AWAY goes on to
  * SUSPEND after the suspend timeout (UserSettings suspend_timeout, 180 s by default, 1 to 600 s), SCREENSAVER to the
  * 5 min sleep alarm: either would suspend the system under the analog service. So no idle state is held longer than
- * IDLE_HOLD_MAX_MS, or 30 s less than the IdleManager's suspend timeout: then BUSY for one round and let go again,
- * which starts DJI's timers over. Without that timeout the lever stays off. A state past AWAY gets BUSY at once.
+ * POWER_IDLE_HOLD_MAX_MS, or 30 s less than DJI's suspend timeout: then BUSY for one round and let go again, which
+ * starts DJI's timers over. Without that timeout the lever stays off. A state past AWAY gets BUSY at once.
  * L5: DJI's own backlight control, as its IdleManager switches it for proximity away (2: panels off, 3: back). */
 static int64_t mono_ms(void);
-#define IDLE_HOLD_MAX_MS 150000
-#define IDLE_MARGIN_MS   30000
 enum { LIGHT_OFF = 2, LIGHT_ON = 3 };                   /* DeviceDisplayBackLightControl's modes */
 static int g_power;                                     /* atomic: POWER_IDLE, POWER_PANEL */
 
@@ -458,18 +457,21 @@ static const char *idle_name(int state)
     return NAMES[state];
 }
 
-/* How long an idle state may last, 0: the lever cannot be used */
-static int64_t idle_hold_ms(void *idle)
+/* How long an idle state may last, 0: the lever cannot be used. The raw value is logged when it changes. */
+static int64_t idle_hold_ms(void)
 {
-    if (!U.suspend_ms) {
+    static long said = -2;
+    void *setting = U.suspend_get && g_auto_object ? g_auto_object(U.suspend, U.suspend_class) : NULL;
+    if (!setting) {
         return 0;
     }
-    const int64_t suspend = U.suspend_ms(idle);
-    if (suspend <= IDLE_MARGIN_MS || suspend > 600000) {
-        return 0;
+    const long raw = U.suspend_get(setting);
+    const long ms = power_suspend_ms(raw);
+    if (raw != said) {
+        TG_LOG(H, TG_INFO, "power: DJI's suspend timeout reads %ld, taken as %ld ms", raw, ms);
+        said = raw;
     }
-    const int64_t hold = suspend - IDLE_MARGIN_MS;
-    return hold < IDLE_HOLD_MAX_MS ? hold : IDLE_HOLD_MAX_MS;
+    return ms < 0 ? 0 : power_idle_hold_ms(ms);
 }
 
 /* UI thread, every round while analog is on. 1: the lever runs, 0: stay_awake's turn */
@@ -489,7 +491,7 @@ static int let_idle(int want)
         refused = 0;
         return 0;
     }
-    const int64_t hold = idle_hold_ms(idle);
+    const int64_t hold = idle_hold_ms();
     if (!hold) {
         if (!refused) {
             TG_LOG(H, TG_WARN, "power: DJI's idle states stay held off: their suspend timeout is not known or too short");
@@ -763,7 +765,11 @@ void stock_ui_start(const tg_host *host)
     *(void **)&U.leave_busy = tg_sym("MxPowerManagementIdleManager_onLeaveBusy");
     if (U.idle && U.idle_class && U.idle_state && U.has_reason && U.leave_busy)
         *(void **)&U.become_busy = tg_sym("MxPowerManagementIdleManager_onBecomeBusy");
-    *(void **)&U.suspend_ms = tg_sym("MxPowerManagementIdleManager_OnGetSuspendTimeout");
+    U.suspend = tg_sym("DeviceDebuggSuspendTimeout");
+    U.suspend_class = tg_sym("__vmt_DeviceDebugSuspendTimeout");
+    if (U.suspend && U.suspend_class) {
+        *(void **)&U.suspend_get = tg_sym("DeviceDebugSuspendTimeout_OnGetValue");
+    }
     U.light = tg_sym("DeviceDisplaygBackLightControl");
     U.light_class = tg_sym("__vmt_DeviceDisplayBackLightControl");
     if (U.light && U.light_class) {

@@ -80,4 +80,30 @@ static inline int power_switch_same(const power_switch_t *a, const power_switch_
 {
     return a->dev == b->dev && a->ino == b->ino && a->mtime.tv_sec == b->mtime.tv_sec && a->mtime.tv_nsec == b->mtime.tv_nsec;
 }
+/* L4 (stock_ui.c): DJI's suspend timeout as DeviceDebugSuspendTimeout_OnGetValue gives it, in ms. DJI sets the
+ * IdleManager's timer from it in ms (its default 180000, UserSettings suspend_timeout); the menu's choices are 1 to
+ * 600 s, so a value up to 600 is taken as seconds. -1: neither. */
+static inline long power_suspend_ms(long raw)
+{
+    if (raw >= 1000 && raw <= 600000) {
+        return raw;
+    }
+    if (raw >= 1 && raw <= 600) {
+        return raw * 1000;
+    }
+    return -1;
+}
+
+#define POWER_IDLE_HOLD_MAX_MS 150000
+#define POWER_IDLE_MARGIN_MS   30000
+
+/* How long one of DJI's idle states may last under analog, 0: the lever must stay off */
+static inline long power_idle_hold_ms(long suspend_ms)
+{
+    if (suspend_ms <= POWER_IDLE_MARGIN_MS) {
+        return 0;
+    }
+    const long hold = suspend_ms - POWER_IDLE_MARGIN_MS;
+    return hold < POWER_IDLE_HOLD_MAX_MS ? hold : POWER_IDLE_HOLD_MAX_MS;
+}
 #endif
