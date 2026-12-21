@@ -31,7 +31,7 @@ void gfsk_back(void) {}
 #define FIND_MS   1000      /* it reports at least every 300 ms */
 #define ACK_MS    300       /* it answers within ~25 ms */
 #define DRAIN     10        /* transfers in a row without a power answer before ours: ~50 ms, twice its answer time */
-#define FRAMES    8
+#define FRAMES    8         /* frames start() looks at in one transfer */
 
 #ifndef gfsk_spi_open
 #define gfsk_spi_open() open(TG_GFSK_SPI, O_RDWR | O_CLOEXEC)
@@ -156,7 +156,14 @@ static int asleep(void) {
         }
     }
     close(fd);
-    return ok ? 0 : heard ? -1 : SILENT;
+    if (ok) return 0;
+    return heard ? -1 : SILENT;
+}
+
+static const char *not_asleep(int r) {
+    if (r == 0) return "sleeps, but its pins cannot be set";
+    if (r == SILENT) return "is not heard";
+    return "does not confirm the sleep";
 }
 
 /* The agent first: stopped, it leaves the module as it is, and alive it resets one that does not answer. Then the
@@ -169,8 +176,7 @@ int gfsk_quiet(void) {
         /* left asleep by a service that was killed: by now it may give no transfers */
         if (r == SILENT && pin_is(TG_GFSK_RESET, '1') && pin_is(TG_GFSK_AMPLIFIER, '1') && pin_is(TG_GFSK_SYNC, '0'))
             return 0;
-        fprintf(stderr, "gfsk: the module %s; held in reset\n", r == 0 ? "sleeps, but its pins cannot be set"
-                : r == SILENT ? "is not heard" : "does not confirm the sleep");
+        fprintf(stderr, "gfsk: the module %s; held in reset\n", not_asleep(r));
         if (pin(TG_GFSK_RESET, "0") == 0 && pin(TG_GFSK_AMPLIFIER, "1") == 0 && pin(TG_GFSK_SYNC, "0") == 0) return 0;
     }
     gfsk_back();
