@@ -21,6 +21,7 @@
 #include "files_lock.h"
 #include "gen/tg_analog_contract.h"
 #include "idle.h"
+#include "power_off.h"
 #include "power_switch.h"
 #include "record.h"
 #include "stock_ui.h"
@@ -29,6 +30,12 @@
 #include "tg_sym.h"
 #include "warn.h"
 
+#ifndef POWER_WATCH_NOW                 /* the host test runs on a clock of its own, without threads, and switches nothing off */
+#define POWER_WATCH_NOW() mono_ms()
+#define POWER_WATCH_THREADS 1
+#define POWER_OFF(h) power_off_request(h)
+#define POWER_WATCH_SWITCH TG_POWER_TEST_SWITCH
+#endif
 #define HUB_RETRY_MS 5000
 #define SYM_RETRY_TICKS 16              /* 4 s: libapp_util.so may come after us */
 
@@ -210,13 +217,21 @@ static int locked(const char *status)
     return status_int(status, "video") || status_int(status, "link");
 }
 
-static int detect_wanted(int analog)
+enum { SAVE_OFF, SAVE_LOG, SAVE_ON };   /* power_save */
+
+static int save_mode(int analog)
 {
     char v[16];
     if (!analog || H->cfg_get(NULL, "power_save", v, sizeof v) <= 0) {
-        return 0;
+        return SAVE_OFF;
     }
-    return !strcmp(v, "Log");
+    if (!strcmp(v, "Log")) {
+        return SAVE_LOG;
+    }
+    if (!strcmp(v, "On")) {
+        return SAVE_ON;
+    }
+    return SAVE_OFF;
 }
 
 static const char *prox_name(int prox)
@@ -238,6 +253,7 @@ static struct {
     int next;                           /* the beep to come */
     int second;                         /* its second click is due this round */
     const char *what;                   /* "test switch" or "detector" */
+    int detector;                       /* the detector's: it ends with WARN, the test switch leaves it alone */
 } W;
 
 static void click(int k, int second, int64_t now)
@@ -257,7 +273,7 @@ static void click(int k, int second, int64_t now)
     X.play(0, WARN_CLICK, 0, 0);
 }
 
-static void warn_start(const char *what, int64_t now)
+static void warn_start(const char *what, int detector, int64_t now)
 {
     const idle_params p = IDLE_PARAMS_DEFAULT;
     memset(&W, 0, sizeof W);
@@ -265,6 +281,7 @@ static void warn_start(const char *what, int64_t now)
     W.ms = p.warn_ms;
     W.start = now;
     W.what = what;
+    W.detector = detector;
     TG_LOG(H, TG_INFO, "power: warning started (%s), %d s", what, W.ms / 1000);
 }
 
@@ -293,11 +310,26 @@ static int warn_step(int64_t now)
     return now - W.start < W.ms || W.second;
 }
 
-/* The detector's WARN ran out (idle.h expired) */
+/* The detector's WARN ran out (idle.h expired, under g_mu): the power-off follows after the lock */
+static int g_off_due;
 static void expired(void *ctx)
 {
     (void)ctx;
-    TG_LOG(H, TG_INFO, "power: the warning ran out: the goggles would switch off now (not implemented, hook)");
+    g_off_due = 1;
+}
+
+static void power_off(int mode)
+{
+    if (!g_off_due) {
+        return;
+    }
+    g_off_due = 0;
+    if (mode != SAVE_ON) {
+        TG_LOG(H, TG_INFO, "power: the warning ran out: power_save On would switch the goggles off now");
+        return;
+    }
+    TG_LOG(H, TG_INFO, "power: the warning ran out: switching the goggles off");
+    POWER_OFF(H);
 }
 
 /* ---- every round ---- */
@@ -335,6 +367,9 @@ static const char *wake_reason(unsigned new_keys, unsigned new_moves, int prox, 
 static void warn_switch(const power_switch_t *sw, int analog, const char *why, int64_t now)
 {
     static power_switch_t used;
+    if (W.on && W.detector) {
+        return;
+    }
     if (W.on && why) {
         char how[64];
         snprintf(how, sizeof how, "cancelled by %s", why);
@@ -356,7 +391,7 @@ static void warn_switch(const power_switch_t *sw, int analog, const char *why, i
     if (!analog || !(sw->bits & POWER_WARN) || power_switch_same(sw, &used)) {
         return;
     }
-    warn_start("test switch", now);
+    warn_start("test switch", 0, now);
     warn_step(now);
 }
 
@@ -367,22 +402,37 @@ static void detector_log(const idle_t *d, int prox, int64_t now)
            d->lock_edges);
 }
 
-/* The detector's state while power_save is Log: on and off with the setting, and one log line a change */
-static struct { int on, last; unsigned moves_seen; } T = { .last = -1 };
+/* The detector's state while power_save is Log or On: started with the setting, one log line a change */
+static struct { int mode, last; unsigned moves_seen; } T = { .last = -1 };
 
-static void detector_switch(int want, int64_t now)
+static const char *mode_name(int mode)
 {
-    if (want == T.on) {
+    if (mode == SAVE_ON) {
+        return "on";
+    }
+    if (mode == SAVE_LOG) {
+        return "on (log only)";
+    }
+    return "off";
+}
+
+static void detector_switch(int mode, int64_t now)
+{
+    if (mode == T.mode) {
         return;
     }
+    const int want = mode != SAVE_OFF;
     pthread_mutex_lock(&g_mu);
     const idle_params p = IDLE_PARAMS_DEFAULT;
     idle_init(&g_idle, &p, now);
     g_idle.expired = expired;
     pthread_mutex_unlock(&g_mu);
     __atomic_store_n(&g_detecting, want, __ATOMIC_RELAXED);
-    TG_LOG(H, TG_INFO, "power: idle detector %s (log only)", want ? "on" : "off");
-    T.on = want;
+    TG_LOG(H, TG_INFO, "power: idle detector %s", mode_name(mode));
+    if (W.detector) {
+        warn_stop("ended: the setting changed");
+    }
+    T.mode = mode;
     T.last = -1;
     T.moves_seen = 0;
 }
@@ -394,10 +444,21 @@ static void detector_said(int state, int prox, int64_t now)
         return;
     }
     detector_log(&g_idle, prox, now);
-    if (state == IDLE_WARN) {
+    if (state == IDLE_WARN && T.mode == SAVE_ON) {
+        warn_start("detector", 1, now);
+    }
+    if (state == IDLE_WARN && T.mode != SAVE_ON) {
         TG_LOG(H, TG_INFO, "power: warning started (detector, log only: no beep)");
     }
+    if (T.last == IDLE_WARN && state == IDLE_DEEP && W.detector) {
+        warn_stop("ran out");
+    }
     if (T.last == IDLE_WARN && state != IDLE_DEEP) {
+        char how[64];
+        snprintf(how, sizeof how, "cancelled: %s", g_idle.why);
+        if (W.detector) {
+            warn_stop(how);
+        }
         TG_LOG(H, TG_INFO, "power: warning cancelled (detector: %s)", g_idle.why);
     }
     T.last = state;
@@ -432,15 +493,16 @@ static void ui_levers(const power_switch_t *sw, int analog)
 void power_watch_step(int analog, const char *status)
 {
     static unsigned keys_seen;
-    const int64_t now = mono_ms();
-    const power_switch_t sw = power_switch_read(TG_POWER_TEST_SWITCH);
+    const int64_t now = POWER_WATCH_NOW();
+    const power_switch_t sw = power_switch_read(POWER_WATCH_SWITCH);
     ui_levers(&sw, analog);
-    if (analog) {
+    const int mode = save_mode(analog);
+    const int want = mode != SAVE_OFF;
+    detector_switch(mode, now);
+    if (POWER_WATCH_THREADS && analog) {
         start(keys, &g_keys_on);
     }
-    const int want = detect_wanted(analog);
-    detector_switch(want, now);
-    if (want) {
+    if (POWER_WATCH_THREADS && want) {
         start(imu, &g_imu_on);
     }
     const unsigned keys_now = __atomic_load_n(&g_keys, __ATOMIC_ACQUIRE);
@@ -453,6 +515,10 @@ void power_watch_step(int analog, const char *status)
         const idle_inputs in = { .now_ms = now, .locked = locked(status), .prox = prox, .flying = flying,
                                  .recording = record_runs(), .hold = hold() };
         new_moves = detector_tick(&in, new_keys);
+        power_off(mode);
+    }
+    if (W.on && W.detector) {
+        warn_step(now);
     }
     const char *why = wake_reason(new_keys, new_moves, prox, flying);
     if (!why && locked(status)) {
@@ -469,3 +535,18 @@ void power_watch_start(const tg_host *host, const char *analog_dir)
     H = host;
     snprintf(g_wake, sizeof g_wake, "%s/%s", analog_dir, TG_POWER_WAKE_FILE);
 }
+
+#ifdef TG_ANALOG_TEST
+void power_watch_test_imu(const idle_sample *s)
+{
+    pthread_mutex_lock(&g_mu);
+    idle_imu(&g_idle, s);
+    pthread_mutex_unlock(&g_mu);
+}
+
+void power_watch_test_key(int64_t t_ms)
+{
+    __atomic_store_n(&g_key_ms, t_ms, __ATOMIC_RELAXED);
+    __atomic_add_fetch(&g_keys, 1, __ATOMIC_RELEASE);
+}
+#endif

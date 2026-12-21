@@ -1,0 +1,29 @@
+// The UI side of power saving (power_watch.c) on a clock of its own: only a whole warning with power_save On
+// reaches the power-off; Log, a key in the warning, Off and the test switch's warning never do.
+// Run: pnpm test (or tsx --test mods/analog/test/power_watch.test.ts)
+import assert from "node:assert/strict";
+import { execFileSync, spawnSync } from "node:child_process";
+import { rmSync } from "node:fs";
+import { dirname, join, resolve } from "node:path";
+import { linuxC } from "../../../host/testing.ts";
+import { fileURLToPath } from "node:url";
+import { tmpDir } from "../../../host/leftovers.ts";
+
+const { after, before, test } = linuxC;
+
+const DIR = resolve(dirname(fileURLToPath(import.meta.url)));
+const BIN = tmpDir("tg-analog-power-watch-");
+
+before(() => {
+  execFileSync("cc", [
+    "-O1", "-Wall", "-Wextra", "-Werror", "-std=gnu11", "-D_GNU_SOURCE",
+    "-I", join(DIR, "../../../device/sdk"), "-I", join(DIR, "../gen"), "-I", join(DIR, ".."),
+    "-o", join(BIN, "power_watch_test"), join(DIR, "power_watch_test.c"), "-lm", "-lpthread", "-ldl",
+  ], { stdio: "inherit" });
+});
+after(() => rmSync(BIN, { recursive: true, force: true }));
+
+test("the power-off comes only after a whole warning with power_save On", () => {
+  const r = spawnSync(join(BIN, "power_watch_test"), { encoding: "utf8", timeout: 60_000 });
+  assert.equal(r.status, 0, `the C test failed:\n${r.stdout ?? ""}${r.stderr ?? ""}`);
+});

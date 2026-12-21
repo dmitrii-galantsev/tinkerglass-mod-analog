@@ -1,0 +1,159 @@
+// SPDX-License-Identifier: AGPL-3.0-or-later
+/* The UI side of power saving on a clock of its own: the goggles on a desk, power_save Off, Log or On, the test
+ * switch's warn. Only a whole WARN with power_save On may reach the power-off. */
+#include <stdarg.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <unistd.h>
+
+#include "tg.h"
+
+static int64_t g_now;
+static int g_offs;
+static int fake_off(const tg_host *h)
+{
+    (void)h;
+    g_offs++;
+    return 0;
+}
+static char g_switch[64] = "/nonexistent";
+#define TG_ANALOG_TEST 1
+#define POWER_WATCH_NOW() g_now
+#define POWER_OFF(h) fake_off(h)
+#define POWER_WATCH_SWITCH g_switch
+#define POWER_WATCH_THREADS 0
+#include "../power_watch.c"
+#include "../idle.c"
+
+int stock_ui_flying(void) { return 0; }
+void stock_ui_power(int bits) { (void)bits; }
+int record_runs(void) { return 0; }
+
+static int g_fail, g_checks;
+#define CHECK(c, ...) do { g_checks++; if (!(c)) { g_fail++; printf("FAIL %s:%d: ", __FILE__, __LINE__); printf(__VA_ARGS__); printf("\n"); } } while (0)
+
+static char g_log[1 << 20];
+static size_t g_log_n;
+static const char *g_mode = "Off";
+
+static void fake_log(char level, const char *component, const char *fmt, ...)
+{
+    (void)level;
+    (void)component;
+    va_list a;
+    va_start(a, fmt);
+    const int k = vsnprintf(g_log + g_log_n, sizeof g_log - g_log_n, fmt, a);
+    va_end(a);
+    if (k > 0 && g_log_n + (size_t)k + 1 < sizeof g_log) {
+        g_log_n += (size_t)k;
+        g_log[g_log_n++] = '\n';
+        g_log[g_log_n] = 0;
+    }
+}
+
+static int fake_cfg(const char *mod, const char *key, char *out, int outlen)
+{
+    if (mod || strcmp(key, "power_save") != 0) {
+        return -1;
+    }
+    return snprintf(out, (size_t)outlen, "%s", g_mode);
+}
+
+static int count(const char *what)
+{
+    int n = 0;
+    for (const char *p = strstr(g_log, what); p; p = strstr(p + 1, what)) {
+        n++;
+    }
+    return n;
+}
+
+static int64_t g_t0;
+
+/* `seconds` more on a desk, 100 Hz attitude and a 250 ms round; a key at key_s (0: none) */
+static void desk(double seconds, double key_s)
+{
+    const int64_t end = g_now + (int64_t)(seconds * 1000);
+    while (g_now < end) {
+        g_now += 10;
+        const idle_sample s = { .t_ms = g_now, .q = { .w = 1.0F } };
+        power_watch_test_imu(&s);
+        if (key_s > 0 && g_now - g_t0 == (int64_t)(key_s * 1000)) {
+            power_watch_test_key(g_now);
+        }
+        if (g_now % 250 == 0) {
+            power_watch_step(1, "state=viewing\nlink=0\nvideo=0\n");
+        }
+    }
+}
+
+static void begin(const char *mode)
+{
+    g_mode = mode;
+    g_offs = 0;
+    g_log_n = 0;
+    g_log[0] = 0;
+    power_watch_step(1, "");            /* the detector starts with the setting */
+    g_t0 = g_now;
+}
+
+static void end(void)
+{
+    g_mode = "Off";
+    power_watch_step(0, "");
+    g_now += 1000;
+}
+
+int main(void)
+{
+    static const tg_host host = { .mod_id = "analog", .log = fake_log, .cfg_get = fake_cfg };
+    g_now = 1000000;
+    power_watch_start(&host, "/nonexistent");
+
+    begin("On");
+    desk(659, 0);
+    CHECK(g_offs == 0 && count("warning started (detector)") == 1, "On: a warning, no power-off before it is whole (offs %d)", g_offs);
+    CHECK(count("power: warning beep ") == 20, "ten beeps of two clicks, got %d", count("power: warning beep "));
+    desk(2, 0);
+    CHECK(g_offs == 1 && count("switching the goggles off") == 1, "On: the warning ran out, one power-off, got %d", g_offs);
+    desk(300, 0);
+    CHECK(g_offs == 1, "and only one");
+    if (getenv("POWER_WATCH_LOG")) {
+        fputs(g_log, stdout);
+    }
+    end();
+
+    begin("Log");
+    desk(700, 0);
+    CHECK(g_offs == 0 && count("power_save On would switch the goggles off now") == 1 && count("power: warning beep ") == 0,
+          "Log: no beep, no power-off, only the line (offs %d)", g_offs);
+    end();
+
+    begin("On");
+    desk(700, 630);
+    CHECK(g_offs == 0 && count("warning cancelled") >= 1, "On: a key in the warning cancels it, no power-off (offs %d)", g_offs);
+    end();
+
+    begin("Off");
+    desk(700, 0);
+    CHECK(g_offs == 0 && count("warning") == 0, "Off: nothing");
+    end();
+
+    snprintf(g_switch, sizeof g_switch, "/tmp/tg-power-watch-%d", (int)getpid());
+    FILE *f = fopen(g_switch, "w");
+    if (f) {
+        fputs("warn\n", f);
+        fclose(f);
+    }
+    begin("On");
+    desk(100, 0);
+    CHECK(g_offs == 0 && count("warning started (test switch)") == 1 && count("cancels itself") == 1,
+          "the test switch's warning plays, ends by itself, and switches nothing off (offs %d)", g_offs);
+    unlink(g_switch);
+    end();
+
+    printf("%s: %d checks, %d failed\n", g_fail ? "FAIL" : "ok", g_checks, g_fail);
+    return g_fail != 0;
+}
