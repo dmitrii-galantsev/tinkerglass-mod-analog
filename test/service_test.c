@@ -856,6 +856,22 @@ static void an_armed_aircraft_is_never_parked_under(void) {
     power_switch(NULL);
 }
 
+static void a_park_released_with_the_list_open_says_paused(void) {
+    char p[128];
+    start(R5, "good");
+    CHECK(until("analog.status", "name=R5"));
+    snprintf(p, sizeof p, "%s/%s", g_dir, SERVICE_LIST);
+    const int fd = open(p, O_RDWR | O_CREAT | O_CLOEXEC, 0644);
+    CHECK(flock(fd, LOCK_EX) == 0 && until("analog.status", "state=paused"));
+    power_switch("park");
+    CHECK(until("analog.status", "state=parked"));
+    power_switch(NULL);
+    CHECK(until("analog.status", "state=paused"));
+    close(fd);
+    CHECK(until("analog.status", "name=R5"));
+    end();
+}
+
 static void the_detector_s_request_parks_and_its_end_unparks(void) {
     g_holds = 0;
     start(R5, "good");
@@ -954,6 +970,7 @@ int main(int argc, char **argv) {
     park_and_back(); parked_goggles_leave_for_digital(); a_search_unparks(); a_stop_while_parked_hands_the_radio_back();
     a_wake_ends_the_park_until_the_switch_is_written_again(); the_detector_s_request_parks_and_its_end_unparks();
     a_wake_from_before_the_park_does_not_end_it(); an_armed_aircraft_is_never_parked_under();
+    a_park_released_with_the_list_open_says_paused();
     a_radio_that_cannot_be_held_keeps_its_picture(); a_park_lowers_ddr_and_puts_it_back(); ddr_waits_for_the_park();
     a_killed_service_s_ddr_goes_back();
     CHECK(log_starts > 0 && log_starts == log_stops);

@@ -420,6 +420,7 @@ int service(const char *dir, const char *self, const char *hook, volatile int *s
         const int park = taken && !unfit && access(F.flying, F_OK) != 0 && want.what == W_VIEW && (bits & POWER_PARK) && !refused;
         if (park && !parked) {
             say("park: the picture ends, the radio is held in reset");
+            paused = 0;                 /* a list still open on release pauses anew */
             finish(child, picture);
             child = 0;
             now.what = W_NOTHING;
