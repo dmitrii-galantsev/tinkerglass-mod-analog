@@ -32,6 +32,11 @@ test("the service's own process is the one that stamps (analog_view serve)", () 
   assert.match(view, /logstamp_stop\(\);/);
 });
 
+test("both picture/scan and N3 panel recovery use the child pipes", () => {
+  const service = readFileSync(join(DIR, "../view/service.c"), "utf8");
+  assert.deepEqual([...service.matchAll(/logstamp_child\(\);\s*(exec[vl])\(/g)].map(m => m[1]), ["execv", "execl"]);
+});
+
 test("every mode's stdout is line-buffered, so the libraries' lines are not flushed in 4 KiB blocks", () => {
   const view = readFileSync(join(DIR, "../view/view.c"), "utf8");
   assert.match(view, /int main\(int argc, char \*\*argv\) \{\s*logstamp_lines\(\);/);

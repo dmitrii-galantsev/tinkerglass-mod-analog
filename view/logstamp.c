@@ -6,6 +6,7 @@
 #include <ctype.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <limits.h>
 #include <poll.h>
 #include <pthread.h>
 #include <stdint.h>
@@ -81,7 +82,7 @@ static void close_line(in_t *s) {
 
 /* -1 when every writer of this input is gone */
 static int take(in_t *s) {
-    char in[1024];
+    char in[PIPE_BUF];   /* an isolated atomic write must fit before the next idle check */
     const ssize_t got = read(s->fd, in, sizeof in);
     if (got < 0 && errno == EINTR) return 0;
     if (got <= 0) return -1;

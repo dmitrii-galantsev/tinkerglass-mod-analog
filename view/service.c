@@ -223,7 +223,11 @@ static const char *g_self;
 static void panel_back(void) {
     if (TG_PANEL_FIXED) {
         const pid_t p = fork();
-        if (p == 0) { execl(g_self, g_self, "panel", (char *)NULL); _exit(127); }
+        if (p == 0) {
+            logstamp_child();
+            execl(g_self, g_self, "panel", (char *)NULL);
+            _exit(127);
+        }
         int st = -1;
         for (int64_t end = mono_ms() + PANEL_MS; p > 0 && waitpid(p, &st, WNOHANG) != p; usleep(10000))
             if (mono_ms() > end) { kill(p, SIGKILL); waitpid(p, &st, 0); break; }

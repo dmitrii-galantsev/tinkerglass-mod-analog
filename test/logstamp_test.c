@@ -164,11 +164,36 @@ static void svc_piece(void) {
     fflush(stdout);
 }
 
-/* the service's line 40 ms into the piece, the child's next bytes 35 ms after it: past the piece's idle close */
+/* Straddle the fragment deadline with headroom on both sides, but less than one idle period between writes. */
 static void svc_then_late_tail(void) {
-    usleep(40000);
+    usleep(33000);
     fprintf(stderr, "service: asked for digital\n");
-    usleep(35000);
+    usleep(33000);
+}
+
+/* Force an idle pass after the first read of a single atomic write, without depending on a scheduler stall. */
+static void atomic_line(int fd, const char *dji) {
+    int p[2];
+    CHECK(pipe(p) == 0);
+    char line[1502] = "DUSS26 :";
+    const size_t prefix = strlen(line);
+    memset(line + prefix, 'x', sizeof line - prefix - 2);
+    line[sizeof line - 2] = '\n';
+    CHECK(write(p[1], line, sizeof line - 1) == (ssize_t)sizeof line - 1);
+    close(p[1]);
+    CHECK(ftruncate(fd, 0) == 0);
+    O[0].fd = fd;
+    O[1].fd = open(dji, O_RDWR | O_TRUNC);
+    CHECK(O[1].fd >= 0);
+    in_t input = { .fd = p[0], .to = -1 };
+    CHECK(take(&input) == 0);
+    close_line(&input);
+    while (take(&input) == 0) {}
+    flush_all();
+    CHECK(!read_log(fd, svc_text, sizeof svc_text));
+    CHECK(read_log(O[1].fd, dji_text, sizeof dji_text) && strstr(dji_text, line));
+    close(O[1].fd);
+    close(p[0]);
 }
 
 int main(int argc, char **argv) {
@@ -189,7 +214,6 @@ int main(int argc, char **argv) {
     fprintf(stderr, "four, never ended");
     logstamp_stop();
     const int64_t t1 = now_ms();
-    dup2(so, STDOUT_FILENO);
     dup2(se, STDERR_FILENO); dup2(so, STDOUT_FILENO);
 
     const ssize_t n = pread(fd, text, sizeof text - 1, 0);
@@ -357,13 +381,17 @@ int main(int argc, char **argv) {
     /* a piece left idle is closed at its time, also while another stream keeps the collector busy: what the child
      * writes later is a line of its own. Again when the window was missed (the service's line came after the piece
      * closed, or the tail before). */
-    for (int t = 0; t < 5; t++) {
+    int window = 0;
+    for (int t = 0; t < 5 && !window; t++) {
         with_kid(fd, dfd, "frag", svc_then_late_tail);
         const int64_t a = stamp_of(dji_text, ":frag"), b = stamp_of(svc_text, "service: asked"), c = stamp_of(svc_text, "] tail");
-        if (a < 0 || b < 0 || c < 0 || (b - a < IDLE_MS && c - a > IDLE_MS)) break;
+        if (a < 0 || b < 0 || c < 0) break;
+        window = a < b && b < c && b - a < IDLE_MS && c - a > IDLE_MS && c - b < IDLE_MS;
     }
+    CHECK(window);
     CHECK(strstr(dji_text, ":frag\n") != NULL && strstr(dji_text, "tail") == NULL);
     CHECK(strstr(svc_text, "] tail\n") != NULL);
+    atomic_line(fd, dji);
     close(dfd);
     unlink(path);
     unlink(dji);
