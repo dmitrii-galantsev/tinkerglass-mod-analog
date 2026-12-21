@@ -416,7 +416,8 @@ int service(const char *dir, const char *self, const char *hook, volatile int *s
         if (!(bits & POWER_PARK)) {
             refused = 0;
         }
-        const int park = taken && want.what == W_VIEW && (bits & POWER_PARK) && !refused;     /* only a radio that is ours */
+        /* only a radio that is ours, never with an O4 aircraft armed or after a load that failed (DJI's service may run) */
+        const int park = taken && !unfit && access(F.flying, F_OK) != 0 && want.what == W_VIEW && (bits & POWER_PARK) && !refused;
         if (park && !parked) {
             say("park: the picture ends, the radio is held in reset");
             finish(child, picture);
