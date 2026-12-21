@@ -33,7 +33,8 @@ test("the radio always ends up stock", () => {
 test("a pick reaches the picture child in a fifth of the poll period", () => {
   const r = spawnSync(join(BIN, "pick_test"), { encoding: "utf8", timeout: 30_000 });
   assert.equal(r.status, 0, `the C test failed:\n${r.stdout ?? ""}${r.stderr ?? ""}`);
-  assert.match(r.stdout ?? "", /set-mode line written to picture child spawned: \d+ ms/);
+  assert.match(r.stderr ?? "", /^\[\d+\.\d{3}\] service pick: set-mode line written to picture child spawned: \d+ ms$/m);
+  assert.match(r.stderr ?? "", /^\[\d+\.\d{3}\] service: t=\d+ back to digital$/m);
 });
 
 test("the Audience is declared: bin, menu entry after the ones C code counts, settings, contract values", () => {
