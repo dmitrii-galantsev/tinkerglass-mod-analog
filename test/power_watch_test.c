@@ -15,12 +15,12 @@
 #include "tg.h"
 
 static int64_t g_now;
-static int g_offs;
+static int g_offs, g_off_rc;
 static int fake_off(const tg_host *h)
 {
     (void)h;
     g_offs++;
-    return 0;
+    return g_off_rc;
 }
 static char g_switch[64] = "/nonexistent";
 
@@ -296,6 +296,18 @@ int main(void)
     CHECK(!file_has(TG_POWER_REQUEST_FILE, "park") && file_has(TG_POWER_WAKE_FILE, "a key"), "a key: no request, and a wake for the service");
     snprintf(g_status, sizeof g_status, "state=viewing\nlink=0\nvideo=0\n");
     end();
+    /* a power-off that was refused is not warned for and asked again in the next idle period */
+    g_off_rc = -1;
+    g_plays = 0;
+    begin("On");
+    desk(700, 0);
+    CHECK(g_offs == 1 && g_plays == 20, "the first power-off asked, after a played warning (offs %d)", g_offs);
+    desk(800, 701);
+    CHECK(g_offs == 1 && g_plays == 20 && count("no warning: the last power-off was refused") == 1,
+          "refused: no second warning, no second ask (offs %d, plays %d)", g_offs, g_plays);
+    end();
+    g_off_rc = 0;
+
     /* no sysmode client known (Goggles N3): On is Log, no park, no warning, no power-off */
     g_client = 0;
     begin("On");

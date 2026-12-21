@@ -345,8 +345,9 @@ static int warn_step(int64_t now)
     return now - W.start < W.ms || W.second;
 }
 
-/* The detector's WARN ran out (idle.h expired, under g_mu): the power-off follows after the lock */
-static int g_off_due;
+/* The detector's WARN ran out (idle.h expired, under g_mu): the power-off follows after the lock. A refused one is
+ * not asked again, nor warned for, until the detector starts anew (the setting changes, or analog ends) */
+static int g_off_due, g_off_refused;
 static void expired(void *ctx)
 {
     (void)ctx;
@@ -363,12 +364,16 @@ static void power_off(int mode)
         TG_LOG(H, TG_INFO, "power: the warning ran out: power_save On would switch the goggles off now");
         return;
     }
+    if (g_off_refused) {
+        return;
+    }
     if (!W.detector || !W.played) {
         TG_LOG(H, TG_WARN, "power: no power-off: nobody could hear the warning (%s)", W.silent ? W.silent : "no click");
+        g_off_refused = 1;
         return;
     }
     TG_LOG(H, TG_INFO, "power: the warning ran out: switching the goggles off");
-    POWER_OFF(H);
+    g_off_refused = POWER_OFF(H) != 0;
 }
 
 /* ---- every round ---- */
@@ -500,6 +505,7 @@ static void detector_switch(int mode, int64_t now)
         warn_stop("ended: the setting changed");
     }
     T.mode = mode;
+    g_off_refused = 0;
     T.last = -1;
     T.moves_seen = 0;
 }
@@ -511,7 +517,10 @@ static void detector_said(int state, int prox, int64_t now)
         return;
     }
     detector_log(&g_idle, prox, now);
-    if (state == IDLE_WARN && T.mode == SAVE_ON) {
+    if (state == IDLE_WARN && T.mode == SAVE_ON && g_off_refused) {
+        TG_LOG(H, TG_INFO, "power: no warning: the last power-off was refused");
+    }
+    if (state == IDLE_WARN && T.mode == SAVE_ON && !g_off_refused) {
         warn_start("detector", 1, now);
     }
     if (state == IDLE_WARN && T.mode != SAVE_ON) {
