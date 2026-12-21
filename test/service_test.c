@@ -933,6 +933,29 @@ static void ddr_waits_for_the_park(void) {
     power_switch(NULL);
 }
 
+/* A crash: DDR back, then the handler that was there before runs */
+static void on_old_crash(int sig) { (void)sig; _exit(42); }
+static void a_crash_puts_ddr_back_and_chains(void) {
+    sysfs("4000000000\n");
+    const pid_t p = fork();
+    if (p == 0) {
+        struct sigaction old = { .sa_handler = on_old_crash };
+        sigaction(SIGSEGV, &old, NULL);
+        snprintf(F.ddr, sizeof F.ddr, "%s/%s", g_dir, TG_POWER_DDR_SAVED);
+        power_clock_init(POWER_CLK_DDR, "devfreq/governor", "devfreq/userspace/set_freq", "devfreq/cur_freq", F.ddr,
+                         "/proc/sys/kernel/random/boot_id", TG_POWER_DDR_HZ);
+        if (power_down(POWER_CLK_DDR) != 0) _exit(1);
+        crash_path();
+        raise(SIGSEGV);
+        _exit(2);
+    }
+    int st = 0;
+    waitpid(p, &st, 0);
+    CHECK(WIFEXITED(st) && WEXITSTATUS(st) == 42);
+    CHECK(is("devfreq/userspace/set_freq", "4000000000\n"));
+    gone(TG_POWER_DDR_SAVED);
+}
+
 static void a_killed_service_s_ddr_goes_back(void) {
     char boot[64], saved[128];
     sysfs("2000000000\n");
@@ -972,7 +995,7 @@ int main(int argc, char **argv) {
     a_wake_from_before_the_park_does_not_end_it(); an_armed_aircraft_is_never_parked_under();
     a_park_released_with_the_list_open_says_paused();
     a_radio_that_cannot_be_held_keeps_its_picture(); a_park_lowers_ddr_and_puts_it_back(); ddr_waits_for_the_park();
-    a_killed_service_s_ddr_goes_back();
+    a_killed_service_s_ddr_goes_back(); a_crash_puts_ddr_back_and_chains();
     CHECK(log_starts > 0 && log_starts == log_stops);
     char c[100];
     snprintf(c, sizeof c, "rm -rf %s", g_dir);

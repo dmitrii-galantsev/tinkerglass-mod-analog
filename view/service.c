@@ -305,16 +305,24 @@ static void ddr_follow(int parked, int bits, int fresh) {
     }
 }
 
+/* DDR back, then whatever handled the crash before (the platform's crash dump, or the default) */
+static const int CRASH_SIGS[] = { SIGSEGV, SIGBUS, SIGILL, SIGFPE, SIGABRT };
+static struct sigaction g_crash_old[sizeof CRASH_SIGS / sizeof *CRASH_SIGS];
+
 static void on_crash(int sig) {
     power_back_crash();
+    for (unsigned i = 0; i < sizeof CRASH_SIGS / sizeof *CRASH_SIGS; i++) {
+        if (CRASH_SIGS[i] == sig) {
+            sigaction(sig, &g_crash_old[i], NULL);
+        }
+    }
     raise(sig);
 }
 
 static void crash_path(void) {
-    static const int SIGS[] = { SIGSEGV, SIGBUS, SIGILL, SIGFPE, SIGABRT };
-    struct sigaction a = { .sa_handler = on_crash, .sa_flags = SA_RESETHAND | SA_NODEFER };
-    for (unsigned i = 0; i < sizeof SIGS / sizeof *SIGS; i++) {
-        sigaction(SIGS[i], &a, NULL);
+    struct sigaction a = { .sa_handler = on_crash, .sa_flags = SA_NODEFER };
+    for (unsigned i = 0; i < sizeof CRASH_SIGS / sizeof *CRASH_SIGS; i++) {
+        sigaction(CRASH_SIGS[i], &a, &g_crash_old[i]);
     }
 }
 
