@@ -1,5 +1,5 @@
 /*
- * capture — DJI's screen capture at the panel's full rate, for a recording (Goggles 3, fw 01.00.1600).
+ * capture — DJI's screen capture at the panel's full rate, for a recording (Goggles 3, fw 01.00.1600, and Goggles N3, fw 01.00.0900).
  *
  * The media service takes every second refresh of the panel unless the O4 stream runs at exactly 60 or 120 frames a
  * second (LiveviewWorkMode::updateRecordParam, with the G3's max_display_fps of 100). Analog has no such stream, so
@@ -26,19 +26,16 @@
 #include "capture.h"
 #include "tg_analog_contract.h"
 
-/* libOmxLcdcWBSource.so, the loop after its first wait; file offsets are addresses in its code segment */
-#define LOOP_AT 0x5908
-#define LOOP_END 0x598c
-#define WAIT_AT 0x5984
-#define WAIT_DJI 0x97fff62bu            /* bl duss_hal_display_wait_sync_signal */
+/* libOmxLcdcWBSource.so, the loop after its first wait, by file offset: the type (3: drop all, 1: wait once more, else go
+ * on), then the second wait; nothing after it reads the call's result */
+static const uint32_t LOOP[] = TG_CAPTURE_LOOP_AT, WORD[] = TG_CAPTURE_LOOP_WORDS;
+#define LOOPS TG_CAPTURE_LOOP_AT_COUNT
+#define LOOP_AT (LOOP[0])
+#define LOOP_END (LOOP[LOOPS - 1] + 4)
+#define LOOP_MOST 512                   /* bytes */
+#define WAIT_AT TG_CAPTURE_WAIT_AT
+#define WAIT_DJI TG_CAPTURE_WAIT_WORD   /* bl duss_hal_display_wait_sync_signal */
 #define WAIT_NOT 0xd503201fu            /* nop */
-static const struct { uint32_t at, word; } LOOP[] = {
-    { 0x5908, 0xb9427268u },            /* ldr w8, [x19, #0x270]: the type */
-    { 0x590c, 0x71000d1fu }, { 0x5910, 0x540001c0u },   /* 3, drop all: logs that it cannot, goes on at 0x5988 */
-    { 0x5914, 0x7100051fu }, { 0x5918, 0x54000381u },   /* not 1: goes on at 0x5988 */
-    { 0x591c, 0x394a0268u }, { 0x5920, 0x34000308u },   /* 1: the loop's end, else 0x5980 */
-    { 0x5980, 0xf9411e60u }, { WAIT_AT, WAIT_DJI }, { 0x5988, 0xaa1603f8u },    /* nothing after it reads the call's result */
-};
 
 static const char *g_server = TG_CAPTURE_SERVER, *g_lib = TG_CAPTURE_LIB;
 
@@ -99,11 +96,12 @@ int capture_full(int on)
     snprintf(path, sizeof path, "/proc/%d/mem", (int)pid);
     const int fd = open(path, O_RDWR | O_CLOEXEC);
     if (fd < 0) return CAPTURE_LATER;
-    uint32_t w[(LOOP_END - LOOP_AT) / 4] = { 0 };
-    int r = pread(fd, w, sizeof w, (off_t)at) == (ssize_t)sizeof w ? CAPTURE_OK : CAPTURE_LATER;
+    uint32_t w[LOOP_MOST / 4] = { 0 };
+    const size_t size = LOOP_END - LOOP_AT;
+    int r = size <= sizeof w && pread(fd, w, size, (off_t)at) == (ssize_t)size ? CAPTURE_OK : CAPTURE_LATER;
     const uint32_t was = w[(WAIT_AT - LOOP_AT) / 4], want = on ? WAIT_NOT : WAIT_DJI;
-    for (unsigned i = 0; i < sizeof LOOP / sizeof *LOOP && !r; i++)
-        if (w[(LOOP[i].at - LOOP_AT) / 4] != LOOP[i].word && !(LOOP[i].at == WAIT_AT && was == WAIT_NOT)) r = CAPTURE_UNKNOWN;
+    for (unsigned i = 0; i < LOOPS && !r; i++)
+        if (w[(LOOP[i] - LOOP_AT) / 4] != WORD[i] && !(LOOP[i] == WAIT_AT && was == WAIT_NOT)) r = CAPTURE_UNKNOWN;
     if (!r && was != want) {            /* BL and NOP: the pair may be exchanged while another core runs them */
         const off_t wait = (off_t)(at + (WAIT_AT - LOOP_AT));
         uint32_t now = 0;

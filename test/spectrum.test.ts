@@ -71,11 +71,13 @@ int radio_tune(int mhz) {
   }
   return 0;
 }
-int radio_start(int ants, uint32_t flags) { (void)ants; (void)flags; return 0; }
+static int g_first, g_late_ms, g_late_tunes;     /* the first frame of the first streams comes so late */
+int radio_start(int ants, uint32_t flags) { (void)ants; (void)flags; g_first = 1; return 0; }
 void radio_stop(void) {}
 
 radio_frame_t *radio_next(int ms) {
-  (void)ms;
+  if (g_first && g_tunes <= g_late_tunes && ms < g_late_ms) return NULL;
+  g_first = 0;
   if (g_fail_after_tunes > 0 && g_tunes > g_fail_after_tunes) return NULL;
   if (g_fail_mhz > 0 && g_cur_mhz == g_fail_mhz && g_tunes > g_fail_mhz_after_tunes) return NULL;
   if (g_stale_frames_left > 0) {
@@ -241,6 +243,24 @@ int main(void) {
     return 1;
   }
 
+#if TG_TUNE_LAYOUT == 2
+  /* 6. The first two streams begin late (a change of bandwidth, another try): not a deaf radio, and both channels are measured */
+  if (analog_spec_rx_open(&rx, root, 0xffffull) < 0) { printf("FAIL rx6 open\\n"); return 1; }
+  g_drain_rx = &rx; g_have_latest = 0; memset(&g_latest, 0, sizeof g_latest);
+  stop = 0; g_tunes = 0; g_fail_mhz = 0; g_late_tunes = 2; g_late_ms = 7500;
+  g_stop_ptr = &stop;
+  g_stop_after_tunes = 34;
+  r = scan_live(status, 1, 0xffffull, &stop);
+  drain_now();
+  g_drain_rx = NULL;
+  g_stop_ptr = NULL;
+  analog_spec_rx_close(&rx);
+  if (r != 0 || !g_have_latest || !g_latest.valid[0] || !g_latest.valid[1]) {
+    printf("FAIL late start: r=%d have=%d valid=%d %d\\n", r, g_have_latest, g_latest.valid[0], g_latest.valid[1]);
+    return 1;
+  }
+#endif
+
   char cmd[300];
   snprintf(cmd, sizeof cmd, "rm -rf %s", root);
   (void)system(cmd);
@@ -259,7 +279,7 @@ before(() => {
   execFileSync("cc", [
     "-O1", "-Wall", "-Wextra", "-Wno-unused-function", "-std=gnu11", "-D_GNU_SOURCE",
     "-I", join(DIR, "../../../device/sdk"), "-I", MOD, "-I", join(MOD, "view"),
-    "-o", join(BIN, "scan_live_test"), slC, "-lm",
+    "-o", join(BIN, "scan_live_test"), slC, join(MOD, "view/iqlp.c"), "-lm",
   ], { stdio: "inherit" });
 });
 after(() => rmSync(BIN, { recursive: true, force: true }));

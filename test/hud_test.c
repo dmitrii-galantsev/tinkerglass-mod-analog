@@ -26,8 +26,12 @@ static ino_t inode(const char *p) {
     return stat(p, &st) == 0 ? st.st_ino : 0;
 }
 
+/* the antennas as the radio numbers them: by the Goggles 3's order, with left and right swapped where the goggles have them so */
+#define ANTS(m) (TG_ANTS_HUD_SWAP ? ((m) & 5u) << 1 | ((m) & 10u) >> 1 : (unsigned)(m))
+#define POWER(r0, r1, a2, a3) { [0 ^ TG_ANTS_HUD_SWAP] = r0, [1 ^ TG_ANTS_HUD_SWAP] = r1, [2 ^ TG_ANTS_HUD_SWAP] = a2, [3 ^ TG_ANTS_HUD_SWAP] = a3 }
+
 static g3h_cache_t cache;
-static void still(hud_in_t *in) { *in = (hud_in_t){ .ants = 4, .channel = "R6" }; }
+static void still(hud_in_t *in) { *in = (hud_in_t){ .ants = ANTS(4), .channel = "R6" }; }
 
 static char g_log[] = "/tmp/tg-batt-XXXXXX";
 static void log_is(const char *text, char nul) {
@@ -92,17 +96,17 @@ int main(void) {
     const unsigned A2 = 1u << G3H_A2, A3 = 1u << G3H_A3, R0 = 1u << G3H_R0, R1 = 1u << G3H_R1;
     hud_shown_t shown = { 0 };
     g3h_params_t p;
-    hud_in_t in = { .ants = 4, .bars_beside = 1, .video = 1, .sync = 95, .signal_db = -40, .channel = "B3" };
+    hud_in_t in = { .ants = ANTS(4), .bars_beside = 1, .video = 1, .sync = 95, .signal_db = -40, .channel = "B3" };
     hud_params(&in, &d, &shown, &p);
     CHECK(p.used == A2 && p.shown == (A2 | A3) && p.bars[G3H_A2] == 4 && p.bars[G3H_A3] == 0);
     CHECK(!strcmp(p.channel, "B3") && p.cvbs_ok == 1 && p.quality == 3 && p.is_4_3 == 1 && p.sig_db == -40);
-    in.ants = 1; hud_params(&in, &d, &shown, &p);
+    in.ants = ANTS(1); hud_params(&in, &d, &shown, &p);
     CHECK(p.used == R0 && p.shown == (R0 | R1));
     /* two combined: the pair that is, mixed too */
-    in.ants = 1 | 8; hud_params(&in, &d, &shown, &p);
+    in.ants = ANTS(1 | 8); hud_params(&in, &d, &shown, &p);
     CHECK(p.used == (R0 | A3) && p.shown == p.used);
     /* four: each one's own level, the strongest at the signal's */
-    in = (hud_in_t){ .ants = 15, .four = 1, .power = { 0, 1, 100, 10 }, .bars_beside = 1, .video = 1, .sync = 95, .signal_db = -50, .channel = "R6" };
+    in = (hud_in_t){ .ants = 15, .four = 1, .power = POWER(0, 1, 100, 10), .bars_beside = 1, .video = 1, .sync = 95, .signal_db = -50, .channel = "R6" };
     hud_params(&in, &d, &shown, &p);
     CHECK(p.used == (A2 | A3 | R0 | R1) && p.shown == p.used);
     CHECK(p.bars[G3H_A2] == 4 && p.bars[G3H_A3] == 3 && p.bars[G3H_R1] == 2 && p.bars[G3H_R0] == 0);
@@ -172,7 +176,7 @@ int main(void) {
     for (int beside = 0; beside < 2; beside++) for (int four = 0; four < 2; four++)
         for (int size = 0; size < G3H_SIZE_COUNT; size++) for (int side = G3H_SIDE_LEFT; side <= G3H_SIDE_CENTER; side++)
             for (int vpos = G3H_VPOS_BOTTOM; vpos <= G3H_VPOS_TOP; vpos++) {
-                in = (hud_in_t){ .ants = four ? 15 : 4, .four = four, .power = { 1, 1, 1, 1 }, .bars_beside = beside,
+                in = (hud_in_t){ .ants = four ? 15 : ANTS(4), .four = four, .power = { 1, 1, 1, 1 }, .bars_beside = beside,
                                  .video = 1, .sync = 95, .signal_db = -40, .channel = "R8", .batt_pct = 87, .batt_charging = vpos == G3H_VPOS_TOP };
                 d.hud_side = side; d.hud_vpos = vpos; d.hud_size = size;
                 hud_params(&in, &d, &shown, &p);

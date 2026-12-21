@@ -6,6 +6,7 @@ import { execFileSync, spawnSync } from "node:child_process";
 import { rmSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { linuxC } from "../../../host/testing.ts";
+import { g3Contract } from "./host-contract.ts";
 import { fileURLToPath } from "node:url";
 import { tmpDir } from "../../../host/leftovers.ts";
 
@@ -16,6 +17,7 @@ const BIN = tmpDir("tg-entry-");
 
 before(() => {
   execFileSync("cc", [
+    "-include", g3Contract(BIN),
     "-O1", "-Wall", "-Wextra", "-Wno-unused-parameter", "-std=gnu11",
     "-I", join(DIR, "../../../device/sdk"), "-I", join(DIR, "../gen"),
     "-o", join(BIN, "entry_test"), join(DIR, "entry_test.c"), "-lm",

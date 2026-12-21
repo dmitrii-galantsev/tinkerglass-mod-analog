@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 /* DJI's HAL as PC Display uses it (mods/pcdisplay/bridge/dispout.c and hwdec.c, which say where
  * each offset comes from), reduced to one NV12 plane fed from the CPU. */
+#include "../gen/tg_analog_contract.h"
 #include "screen.h"
 #include <dlfcn.h>
 #include <fcntl.h>
@@ -22,6 +23,14 @@
 #define PLANE_MS    200
 #define PLANE_TRIES 125                 /* 25 s */
 #define BUFS    5
+
+#ifdef __aarch64__
+#define LINE_OUT(p)  __asm__ volatile("dc cvac, %0" :: "r"(p))
+#define LINES_DONE() __asm__ volatile("dsb sy")
+#else                                   /* the host's tests */
+#define LINE_OUT(p)  (void)(p)
+#define LINES_DONE() (void)0
+#endif
 
 #define FRM_SIZE 0x330
 #define U32(p, o) (*(uint32_t *)((uint8_t *)(p) + (o)))
@@ -193,14 +202,14 @@ static int make_buffers(int w, int h) {
 
 /* kHz; pixels: shown, sync from, to, all; skew; rows: the same; flags */
 enum { T_WORDS = 13, T_H = 4, T_VSYNC = 7, T_VSYNC_END = 8, T_V = 9 };
-static const uint32_t NTSC[T_WORDS] = { 237600, 1920, 2040, 2084, 3465, 0, 1080, 1128, 1130, 1144, 0, 0, 0 };
+static const uint32_t NTSC[T_WORDS] = TG_PANEL_WORDS;
 
-/* Blank rows are added before the sync: from there to the first row shown it stays 16 */
+/* Blank rows are added before the sync: from there to the first row shown it stays TG_PANEL_BLANK */
 static int timing_set(int h, int v) {
     uint32_t w[64] = { 0 };
     memcpy(w, NTSC, sizeof NTSC);
     w[T_H] = (uint32_t)h; w[T_V] = (uint32_t)v;
-    w[T_VSYNC] = (uint32_t)v - 16; w[T_VSYNC_END] = (uint32_t)v - 14;
+    w[T_VSYNC] = (uint32_t)v - TG_PANEL_BLANK; w[T_VSYNC_END] = (uint32_t)v - TG_PANEL_BLANK + NTSC[T_VSYNC_END] - NTSC[T_VSYNC];
     if (H.timing_set(S.disp, w)) return -1;
     S.h = h; S.v = v;
     return 0;
@@ -214,9 +223,29 @@ static int timing_set(int h, int v) {
 #define MODE_PANEL 0u                   /* the panel's default: it reads as 2026 then, 100 Hz */
 static int mode_set(uint32_t mode) { uint32_t w[64] = { mode }; return H.mode_set(S.disp, w); }
 
+/* Where only DJI's modes can be had (the clock does the rest, trim.c): the one for NTSC, whatever a picture that was killed or
+ * DJI's liveview left. S.h stays 0 where the panel does not take it or stays dark. */
+static void fixed_open(void) {
+    uint32_t w[64] = { 0 };
+    S.mode = TG_PANEL_OWN_MODE;
+    if (H.timing_get(S.disp, w)) return;
+    if (memcmp(w, NTSC, sizeof NTSC)) {
+        H.output(S.disp, 0);
+        const int r = mode_set(S.mode), on = screen_start();
+        fprintf(stderr, "screen: the panel was at %u kHz, %u, %u: mode %u again, %d %d\n", w[0], w[T_H], w[T_V], S.mode, r, on);
+        usleep(50000);
+        if (on && screen_start()) return;
+        memset(w, 0, sizeof w);
+        if (H.timing_get(S.disp, w)) return;
+    }
+    if (!memcmp(w, NTSC, sizeof NTSC)) { S.h = (int)w[T_H]; S.v = (int)w[T_V]; }
+    else fprintf(stderr, "screen: unknown timing: %u kHz, %u, %u of %u\n", w[0], w[T_H], w[T_VSYNC], w[T_V]);
+}
+
 static void timing_open(void) {
     uint32_t w[64] = { 0 };
     S.h = S.v = 0;
+    if (TG_PANEL_FIXED) { fixed_open(); return; }
     S.mode = H.mode_get(S.disp, w) || w[0] == MODE_OWN ? MODE_PANEL : w[0];
     memset(w, 0, sizeof w);
     if (H.timing_get(S.disp, w)) return;
@@ -229,17 +258,22 @@ static void timing_open(void) {
         fprintf(stderr, "screen: unknown timing: %u kHz, %u of %u, %u of %u\n", w[0], w[1], w[T_H], w[6], w[T_V]);
         return;
     }
-    /* near 59.94 Hz: DJI's, or ours from a run that was killed; 50 Hz with our blanking: ours. Else 100 Hz, the panel's own */
+    /* near 59.94 Hz: DJI's, or ours from a run that was killed; 50 Hz with our blanking: ours. Else the panel's own */
     const double hz = NTSC[0] * 1e3 / ((double)w[T_H] * w[T_V]);
-    if ((fabs(hz - 59.94) < 0.6 || fabs(hz - 50) < 0.5) && w[T_VSYNC] + 16 == w[T_V]) { S.h = (int)w[T_H]; S.v = (int)w[T_V]; return; }
+    if ((fabs(hz - 59.94) < 0.6 || fabs(hz - 50) < 0.5) && w[T_VSYNC] + TG_PANEL_BLANK == w[T_V]) { S.h = (int)w[T_H]; S.v = (int)w[T_V]; return; }
     timing_set((int)NTSC[T_H], (int)NTSC[T_V]);
 }
 
 int screen_timing(int *h, int *v) { *h = S.h; *v = S.v; return S.h ? 0 : -1; }
 
-int screen_stop(int h, int v) {
+int screen_stop(int h, int v, int pal) {
     H.wait_sync(S.disp);
-    return H.output(S.disp, 0) || timing_set(h, v) ? -1 : 0;
+    if (H.output(S.disp, 0)) return -1;
+    if (!TG_PANEL_FIXED) return timing_set(h, v) ? -1 : 0;
+    if (S.v == v) return 0;
+    if (mode_set(pal ? TG_PANEL_PAL_MODE : S.mode)) return -1;
+    S.h = h; S.v = v;
+    return 0;
 }
 
 int screen_start(void) {
@@ -247,6 +281,15 @@ int screen_start(void) {
     for (int i = 0; i < 5 && (r = H.output(S.disp, 1)) != 0; i++) usleep(2000);
     if (r) fprintf(stderr, "screen: the panel does not start again: %d\n", r);
     return r ? -1 : 0;
+}
+
+int screen_back(void) {
+    uint32_t zero = 0;
+    if (load() < 0 || H.device_open("/dev/dji_display", &zero, &S.dev) || H.display_open(S.dev, &S.disp, 0)) return -1;
+    timing_open();
+    H.display_close(S.dev, &S.disp);
+    H.device_close(S.dev);
+    return S.h ? 0 : -1;
 }
 
 int screen_open(int w, int h, int (*wait)(void)) {
@@ -315,10 +358,10 @@ void screen_rows(screen_buf_t *b, int row0, int row1) {
     for (int r = row0; r < row1; r++) {
         for (int k = 0; k < (r & 1 ? 1 : 2); k++) {
             const uint8_t *p = k ? b->uv + (size_t)b->stride * (r / 2) : b->y + (size_t)b->stride * r;
-            for (int x = 0; x < S.width; x += 64) __asm__ volatile("dc cvac, %0" :: "r"(p + x));
+            for (int x = 0; x < S.width; x += 64) LINE_OUT(p + x);
         }
     }
-    __asm__ volatile("dsb sy");
+    LINES_DONE();
 }
 
 int screen_vsync(void) { return H.wait_sync(S.disp) ? -1 : 0; }
@@ -331,7 +374,7 @@ void screen_stats(screen_stats_t *s) {
 
 void screen_close(void) {
     if (S.disp) {
-        if (S.h && mode_set(S.mode)) fprintf(stderr, "screen: the panel keeps our timing\n");
+        if (S.h && (!TG_PANEL_FIXED || S.v != (int)NTSC[T_V]) && mode_set(S.mode)) fprintf(stderr, "screen: the panel keeps our timing\n");
         if (S.plane >= 0) H.release_plane(S.disp, S.plane);
         H.display_close(S.dev, &S.disp);
     }

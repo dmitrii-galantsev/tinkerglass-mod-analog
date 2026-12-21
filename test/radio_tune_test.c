@@ -65,8 +65,8 @@ static void reset(int gain_ok, int tuned) {
 int main(void) {
     const int nf = 2284 + 5880 - 5470;
 
-    reset(1, nf);                       /* known firmware, the word is ours to trust: no tune */
-    CHECK(radio_tune(5880) == 0 && g_tunes == 0);
+    reset(1, nf);                       /* only the G3 has a trusted tuned word */
+    CHECK(radio_tune(5880) == 0 && g_tunes == (TG_TUNE_LAYOUT == 2));
 
     reset(0, nf);                       /* another firmware: the word at TUNED is anybody's */
     CHECK(radio_tune(5880) == 0 && g_tunes == 1);
@@ -82,7 +82,11 @@ int main(void) {
     reset(1, 0);                        /* the hook waited 87 ms for L1C: the tune keeps it for the start's stats */
     g_hook_ms = 87;
     CHECK(radio_tune(5880) == 0 && R.tune_ms == 87);
-    CHECK(radio_tune(5880) == 0 && g_tunes == 1 && R.tune_ms == 0);     /* skipped: no wait to report */
+    if (TG_TUNE_LAYOUT == 2) {
+        CHECK(radio_tune(5880) == 0 && g_tunes == 2 && R.tune_ms == 87);
+    } else {
+        CHECK(radio_tune(5880) == 0 && g_tunes == 1 && R.tune_ms == 0);     /* skipped: no wait to report */
+    }
 
     if (fails) { printf("%d checks failed\n", fails); return 1; }
     puts("ok");

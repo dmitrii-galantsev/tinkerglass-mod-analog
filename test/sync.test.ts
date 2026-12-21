@@ -7,10 +7,10 @@ import { execFileSync, spawnSync } from "node:child_process";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join, resolve } from "node:path";
-import { linuxC } from "../../../host/testing.ts";
+import { hostC, linuxC } from "../../../host/testing.ts";
 import { fileURLToPath } from "node:url";
 
-const { after, before, test } = linuxC;
+const { after, before, test } = process.platform === "darwin" ? hostC : linuxC;
 
 const DIR = resolve(dirname(fileURLToPath(import.meta.url)));
 const BIN = mkdtempSync(join(tmpdir(), "tg-sync-"));

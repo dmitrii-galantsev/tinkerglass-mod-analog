@@ -38,6 +38,7 @@
 
 #include "files_lock.h"
 #include "tg.h"
+#include "tg_analog_contract.h"
 #include "tg_request.h"
 #include "tg_status.h"
 #include "entry.h"
@@ -337,7 +338,8 @@ static void service_start(void)
     static char *env[256];
     int n = 0;
     for (int i = 0; environ[i] && n < 255; i++)
-        if (strncmp(environ[i], "LD_PRELOAD=", 11) && strncmp(environ[i], "TG_", 3)) env[n++] = environ[i];
+        if (strncmp(environ[i], "LD_PRELOAD=", 11) &&
+            (strncmp(environ[i], "TG_", 3) || !strncmp(environ[i], "TG_CURRENT_DIR=", 15))) env[n++] = environ[i];
     env[n] = NULL;
     char *argv[] = { g_view, (char *)"serve", g_hook, NULL };
     pid_t pid = fork();
@@ -458,7 +460,7 @@ static void no_signal(const char *status, char *out, size_t n)
     const char *ch = kv_find(status, "channel");
     out[0] = 0;
     if (strncmp(status, "state=viewing\n", 14) || kv_int(status, "video", 1)) return;
-    snprintf(out, n, "No video signal on %.*s (%d MHz). Check the video transmitter or select another channel in More > tinkerglass > Mods > Analog FPV",
+    snprintf(out, n, "No video signal on %.*s (%d MHz). Check the video transmitter or select another channel in " ANALOG_PAGE,
              ch ? (int)strcspn(ch, "\n") : 0, ch ? ch : "", kv_int(status, "freq_mhz", 0));
 }
 
@@ -612,7 +614,8 @@ int analog_entry_start(const tg_host *host)
     entry_run_paths(H, g_dir);
     char files[200];
     H->path(TG_PATH_KIND_FILES, NULL, files, sizeof files);
-    snprintf(g_view, sizeof g_view, "%s/bin/analog_view", files);
+    if (TG_PATHS_VIEW_BIN[0] == '/') snprintf(g_view, sizeof g_view, "%s", TG_PATHS_VIEW_BIN);
+    else snprintf(g_view, sizeof g_view, "%s/%s", files, TG_PATHS_VIEW_BIN);
     snprintf(g_hook, sizeof g_hook, "%s/assets/radio_hook.bin", files);
     snprintf(g_flying, sizeof g_flying, "%s/" FILES_FLYING, g_dir);
     unlink(g_flying);

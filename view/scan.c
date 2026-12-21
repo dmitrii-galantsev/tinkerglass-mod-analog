@@ -45,6 +45,15 @@ static int level_to_dbm(double norm_lvl) {
     return dbm;
 }
 
+/* The next frame; a stream's first one may take longer */
+static int g_begun;
+static int start(void) { g_begun = 1; return radio_start(RADIO_ALL, RADIO_FLAGS); }
+static radio_frame_t *next(void) {
+    const int ms = g_begun ? RADIO_FIRST_MS : 300;
+    g_begun = 0;
+    return radio_next(ms);
+}
+
 /* Collect LEVEL_FRAMES frames whose actual gain matches `want_gain` (or unknown-firmware
  * RADIO_GAIN_NONE), skipping any frames still taken at an older gain. */
 static double level_collect(int want_gain, int require_epoch, uint32_t prev_epoch, int *got_gain, uint32_t *last_epoch) {
@@ -53,7 +62,7 @@ static double level_collect(int want_gain, int require_epoch, uint32_t prev_epoc
     int actual = RADIO_GAIN_NONE;
     uint32_t ep = prev_epoch;
     while (n < LEVEL_FRAMES) {
-        radio_frame_t *f = radio_next(300);
+        radio_frame_t *f = next();
         if (!f) break;
         const int fg = f->gain;
         const uint32_t fe = f->gain_epoch;
@@ -84,14 +93,14 @@ static double level_measure(int mhz, int *gain_out, int *last_mhz, int *last_gai
     int gain = SCAN_GAIN;
     const int need_reopen = (*last_mhz == mhz) && (*last_gain != SCAN_GAIN);
     radio_gain(SCAN_GAIN);
-    if (radio_tune(mhz) < 0 || radio_start(RADIO_ALL, RADIO_FLAGS) < 0) return -1;
+    if (radio_tune(mhz) < 0 || start() < 0) return -1;
     *last_mhz = mhz;
     *last_gain = SCAN_GAIN;
 
     uint32_t epoch = 0;
     int wait_epoch = 0;
     if (need_reopen) {
-        radio_frame_t *f0 = radio_next(300);
+        radio_frame_t *f0 = next();
         if (f0) {
             epoch = f0->gain_epoch;
             if (f0->gain != RADIO_GAIN_NONE) {
@@ -127,14 +136,14 @@ static int video(int mhz, int gain, double *offset, int *last_mhz, int *last_gai
     const int clamped = gain < RADIO_GAIN_MIN ? RADIO_GAIN_MIN : gain > RADIO_GAIN_MAX ? RADIO_GAIN_MAX : gain;
     const int need_reopen = (*last_mhz == mhz) && (*last_gain != clamped);
     radio_gain(clamped);
-    if (radio_tune(mhz) < 0 || radio_start(RADIO_ALL, RADIO_FLAGS) < 0) return 0;
+    if (radio_tune(mhz) < 0 || start() < 0) return 0;
     *last_mhz = mhz;
     *last_gain = clamped;
 
     uint32_t prev_epoch = 0;
     int wait_epoch = 0, waited = 0;
     if (need_reopen) {
-        radio_frame_t *f0 = radio_next(300);
+        radio_frame_t *f0 = next();
         if (f0) {
             prev_epoch = f0->gain_epoch;
             if (f0->gain != RADIO_GAIN_NONE) {
@@ -145,7 +154,7 @@ static int video(int mhz, int gain, double *offset, int *last_mhz, int *last_gai
         }
     }
     while (samples < RADIO_RATE / 1000 * VIDEO_MS) {
-        radio_frame_t *f = radio_next(300);
+        radio_frame_t *f = next();
         if (!f) break;
         const int fg = f->gain;
         const int match = (fg == RADIO_GAIN_NONE) ||
@@ -157,8 +166,9 @@ static int video(int mhz, int gain, double *offset, int *last_mhz, int *last_gai
         }
         wait_epoch = 0;
         if (f->u.h.lost) fm_cvbs_skip(&d, f->u.h.lost);
+        const uint8_t *ph = f->u.bytes + sizeof f->u.h;
         for (uint32_t o = 0; o < f->u.h.n; o += 4096)
-            fm_cvbs_process_phase8(&d, f->u.bytes + sizeof f->u.h + o, f->u.h.n - o < 4096 ? f->u.h.n - o : 4096);
+            fm_cvbs_process_phase8(&d, ph + o, f->u.h.n - o < 4096 ? f->u.h.n - o : 4096);
         samples += f->u.h.n;
         radio_done();
     }

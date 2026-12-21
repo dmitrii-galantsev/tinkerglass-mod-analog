@@ -24,7 +24,6 @@
 #define _GNU_SOURCE
 #endif
 #include <dirent.h>
-#include <dlfcn.h>
 #include <fcntl.h>
 #include <math.h>
 #include <pthread.h>
@@ -42,6 +41,7 @@
 #include "record.h"
 #include "stock_ui.h"
 #include "tg_analog_contract.h"
+#include "tg_sym.h"
 
 enum { BY_QUICK_BAR = RECORD_BY_QUICK_BAR, BY_TOOL_BAR, BY_DEBUG_UI, BY_RC, BY_MOTOR_UP, BY_MOTOR_OFF };
 enum { IDLE = 1, STARTING, RECORDING, STOPPING };       /* media_rec_record_status_e */
@@ -507,7 +507,7 @@ __attribute__((visibility("default")))
 void _ZN11GlassCoolie27handleRecordCaptureKeyEventEbh(void *self, _Bool long_press, unsigned char trigger)
 {
     static void (*real)(void *, _Bool, unsigned char);
-    if (!real) real = (void (*)(void *, _Bool, unsigned char))dlsym(RTLD_NEXT, "_ZN11GlassCoolie27handleRecordCaptureKeyEventEbh");
+    if (!real) real = (void (*)(void *, _Bool, unsigned char))tg_sym_next("_ZN11GlassCoolie27handleRecordCaptureKeyEventEbh", NULL);
     record_input_begin();
     if (!record_press(trigger, long_press) && real) real(self, long_press, trigger);
     record_input_end();
@@ -670,16 +670,16 @@ void record_step(int analog, const char *status, int auto_on, int ask)
 void record_start(const tg_host *host)
 {
     H = host;
-    void *get = dlsym(RTLD_DEFAULT, "_ZN13RecordManager11getInstanceEv");
-    *(void **)&R.start = dlsym(RTLD_DEFAULT, "_ZN13RecordManager11startRecordEv");
-    *(void **)&R.stop = dlsym(RTLD_DEFAULT, "_ZN13RecordManager10stopRecordEv");
-    *(void **)&R.state = dlsym(RTLD_DEFAULT, "_ZN13RecordManager11getRecStateEv");
-    R.instance = dlsym(RTLD_DEFAULT, "_ZN13RecordManager9mInstanceE");
-    *(void **)&P.get = dlsym(RTLD_DEFAULT, "media_recorder_get_param");
-    *(void **)&P.set = dlsym(RTLD_DEFAULT, "media_recorder_set_param");
-    void **ms = dlsym(RTLD_DEFAULT, "_ZN19MediaServiceManager9mInstanceE");
-    *(void **)&M.get = dlsym(RTLD_DEFAULT, "_ZN19MediaServiceManager13getStreamTypeEPi");
-    *(void **)&M.set = dlsym(RTLD_DEFAULT, "_ZN19MediaServiceManager26setStreamTypeSynchronouslyEib");
+    void *get = tg_sym("_ZN13RecordManager11getInstanceEv");
+    *(void **)&R.start = tg_sym("_ZN13RecordManager11startRecordEv");
+    *(void **)&R.stop = tg_sym("_ZN13RecordManager10stopRecordEv");
+    *(void **)&R.state = tg_sym("_ZN13RecordManager11getRecStateEv");
+    R.instance = tg_sym("_ZN13RecordManager9mInstanceE");
+    *(void **)&P.get = tg_sym("media_recorder_get_param");
+    *(void **)&P.set = tg_sym("media_recorder_set_param");
+    void **ms = tg_sym("_ZN19MediaServiceManager9mInstanceE");
+    *(void **)&M.get = tg_sym("_ZN19MediaServiceManager13getStreamTypeEPi");
+    *(void **)&M.set = tg_sym("_ZN19MediaServiceManager26setStreamTypeSynchronouslyEib");
     if (get && R.start && R.stop && R.state) *(void **)&R.get = get;
     else TG_LOG(H, TG_WARN, "no recording while analog: missing symbols");
     source_start(ms);

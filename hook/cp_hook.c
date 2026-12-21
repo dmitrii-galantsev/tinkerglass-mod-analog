@@ -1,10 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 /*
- * cp_hook.c — Volatile Sparrow2 CP (624 MHz Cortex-M7) offload hook for 4-antenna MRC -> 8-bit I/Q.
+ * cp_hook.c — Volatile Sparrow2 CP (624 MHz Cortex-M7) offload hook: the four antennas combined into 8-bit I/Q (cp_mrc4.h).
  *
  * Loaded into free CP ITCM (0x0006e500, 6,912 B) by view/load.c via a 1-word branch patch in CP
  * FreeRTOS Idle (0x00004118). 100% volatile RAM; leaving analog reloads stock firmware.
  */
+#include "../gen/tg_analog_contract.h"
 #include <stdint.h>
 #include <stddef.h>
 #include "cp_offload.h"
@@ -26,6 +27,7 @@
 #define DWT_LAR       0xe0001fb0u
 
 static cp_mrc4_t g_mrc __attribute__((aligned(32)));
+#define mrc_reset cp_mrc4_reset
 
 /* Clean+invalidate entire 8 KiB L1D (64 sets x 4 ways = 256 ops vs 4088 line invalidates) */
 static __attribute__((noinline, minsize)) void cp_dcache_flush_all(void)
@@ -76,6 +78,17 @@ static __attribute__((noinline)) void cp_stream(void)
     cp_stream_t *const m = (cp_stream_t *)(uintptr_t)CP_STREAM_ADDR;
     const uint32_t base = m->base, len = m->len, ptr = m->ptr, dc = m->dc;
     const uint32_t stride = (m->flags & CP_FLG_STRIDE4) ? 4u : 2u, step = 4u * stride, need = IQP_SMALL_N * step;
+#if TG_CP_LAYOUT == 2
+    const uint32_t out = m->out;
+    /* R11: the 64 KiB of registers with the ring's write pointer, as a device. Not known to be open to this core in the stock map,
+     * unlike on the Goggles 3; nothing else uses the region (OpenN3Display puts RAM there) */
+    REG32(MPU_RNR)  = 11u;
+    REG32(MPU_RBAR) = (ptr & ~0xffffu) | 0x10u | 11u;
+    REG32(MPU_RASR) = 0x1301001fu;
+    __asm__ volatile("dsb sy\n\tisb sy" ::: "memory");
+#else
+    const uint32_t out = CP_OUT_ADDR;
+#endif
     uint32_t off = m->off, k = 0u, lost = 0u, up = 0u, pos = 0u, fresh = 0u, at = off, have = 0u;
     for (;;) {
         for (;;) {
@@ -96,7 +109,7 @@ static __attribute__((noinline)) void cp_stream(void)
             continue;
         }
         const uint32_t t0 = REG32(DWT_CYCCNT), s = k % CP_STREAM_SLOTS;
-        uint8_t *const dst = (uint8_t *)(uintptr_t)(CP_OUT_ADDR + s * IQP_SMALL_BYTES + sizeof(struct iqp_frame_hdr) + IQP_IQ8_MRC4_PRELUDE);
+        uint8_t *const dst = (uint8_t *)(uintptr_t)(out + s * IQP_SMALL_BYTES + sizeof(struct iqp_frame_hdr) + IQP_IQ8_MRC4_PRELUDE);
         uint32_t full = 0u, looked = 0u, full2 = 0u, looked2 = 0u, one = (len - off) / step;
         if (one > IQP_SMALL_N) one = IQP_SMALL_N;
         pos += lost;
@@ -134,14 +147,27 @@ static __attribute__((noinline)) void cp_stream(void)
     }
 }
 
+#if TG_CP_LAYOUT == 2
+/* A stack of its own, the idle task's may be small: the rest of the .bss page, up to the control page */
+__attribute__((noreturn, used, minsize)) void cp_hook_main(void);
+__attribute__((section(".text.entry"), naked, noreturn, used))
+void cp_hook_idle(void)
+{
+    __asm__ volatile("movw r0, #0xf000\n\tmovt r0, #0x611f\n\tmov sp, r0\n\tb.w cp_hook_main\n\t");
+}
+_Static_assert(CP_CTRL_ADDR == 0x611ff000u, "the stack's top");
+_Static_assert(sizeof(cp_mrc4_t) < 2048u, "leaves the stack 2 KiB of the page");
+void cp_hook_main(void)
+#else
 __attribute__((section(".text.entry"), noreturn, used))
 void cp_hook_idle(void)
+#endif
 {
     extern uint32_t __cp_bss_start, __cp_bss_end;
     for (uint32_t *p = &__cp_bss_start; p < &__cp_bss_end; p++) *p = 0u;
 
     cp_init_mpu_dwt();
-    cp_mrc4_reset(&g_mrc);
+    mrc_reset(&g_mrc);
 
     cp_ctrl_t *const c = (cp_ctrl_t *)(uintptr_t)CP_CTRL_ADDR;
     c->done_seq     = 0u;
@@ -177,6 +203,11 @@ void cp_hook_idle(void)
                 idle_spins  = 0u;
                 continue;
             }
+#if TG_CP_LAYOUT == 2
+            /* never asleep: nothing wakes this core for the next job (analog-n3) */
+            for (uint32_t w = 0u; w < 64u; w++) __asm__ volatile("nop" ::: "memory");
+            continue;
+#endif
             if (c->active_hint && idle_spins < 200000u) {
                 idle_spins++;
                 __asm__ volatile("nop" ::: "memory");
@@ -184,6 +215,10 @@ void cp_hook_idle(void)
             }
         }
         c->cp_heartbeat++;
+#if TG_CP_LAYOUT == 2
+        for (uint32_t w = 0u; w < 64u; w++) __asm__ volatile("nop" ::: "memory");
+        continue;
+#endif
         __asm__ volatile("wfi" ::: "memory");
         idle_spins = 0u;
     }

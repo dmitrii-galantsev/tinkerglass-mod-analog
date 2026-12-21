@@ -349,6 +349,30 @@ static void picture_calm(void) {
     g_picture_calm = PICTURE_CALM_OFF;
 }
 
+/* White text with black edges over a moving picture, as an OSD chip draws it: one field line higher in the lower field.
+ * The scaler has to notice by itself and keep the text on the same rows. */
+static void text_steady(void) {
+    static scaler_t s;
+    picture_init(PIC_W, PIC_H);
+    memset(&s, 0, sizeof s);
+    double at[2] = { 0, 0 };
+    for (int k = 0; k < 60; k++) {
+        f.h = 240; f.lower = k & 1;
+        memset(f.c, 128, sizeof f.c);
+        for (int l = 0; l < 240; l++) for (int x = 0; x < FIELD_W; x++) f.y[l][x] = (uint8_t)(70 + ((x + 3 * k) / 16 + l / 12) % 5 * 10);
+        for (int top = 30; top < 210; top += 30) for (int l = top; l < top + 9; l++) for (int x = 40; x < 600; x += 24) for (int i = -2; i < 8; i++)
+            f.y[l - f.lower][x + i] = i < 0 || i > 5 || l == top || l == top + 8 ? 8 : 235;
+        picture_begin(&s, &f);
+        picture_across(&s, &f, 0, 240);
+        picture_down(&s, &f, out, out + STRIDE * PIC_H, STRIDE, 0, PIC_H);
+        double sum = 0, wt = 0;
+        for (int r = 100 * PIC_H / 240; r < 140 * PIC_H / 240; r++) for (int x = 0; x < PIC_W; x++) { const int v = Y(r, x) - 190; if (v > 0) { sum += (double)r * v; wt += v; } }
+        if (k >= 40) at[f.lower] += sum / wt / 10;
+    }
+    CHECK(s.osd > 0, "the text is not recognised: %d", s.osd);
+    CHECK(fabs(at[1] - at[0]) < 0.5, "text moves %.2f rows between the fields", fabs(at[1] - at[0]));
+}
+
 int main(void) {
     pictures(PIC_W, PIC_H, 0xfab9dd1du);
     pictures(PIC_WIDE, PIC_H, 0xdc6c90a7u);
@@ -369,6 +393,7 @@ int main(void) {
     grain();
     sparks();
     picture_calm();
+    text_steady();
 
     puts(fails ? "FAIL" : "ok");
     return fails != 0;

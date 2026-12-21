@@ -1,11 +1,11 @@
 {
   "schema": 3,
-  "sdk": "^1.0.0",
+  "sdk": "^1.8.0",
   "id": "analog",
   "name": "Analog FPV",
-  "version": "0.7.0+tg.23",
+  "version": "0.8.1+tg.23",
   "summary": "Analog 5.8 GHz video, received by the goggles' own radio.",
-  "description": "Analog video via the goggles' own O4 radio, no receiver module. Combines all four antennas for a steadier picture on weak links. Adds ANALOG to the Select Aircraft menu. Experimental film look and picture calm. Goggles 3, firmware 01.00.1600 only.",
+  "description": "Analog video via the goggles' own O4 radio, no receiver module. Combines all four antennas for a steadier picture on weak links. Adds ANALOG to the Select Aircraft menu. Experimental film look and picture calm. Goggles 3 (firmware 01.00.1600) and Goggles N3 (01.00.0900).",
   "authors": [
     {
       "name": "MacieGx",
@@ -30,19 +30,20 @@
     "issues": "https://github.com/tinkerglass-org/tinkerglass-mod-analog/issues"
   },
   "platforms": {
-    "zv902": "1.0.1600"
+    "zv902": "1.0.1600",
+    "zv300": "1.0.900"
   },
   "default": false,
   "maturity": "beta",
   "capabilities": [
     "restarts the goggles' O4 radio with a small receive program in its RAM while analog is on, and with DJI's firmware afterwards",
-    "switches off the goggles' 2.4 GHz link to DJI's remotes while analog is on",
+    "switches off the goggles' 2.4 GHz link to DJI's remotes while analog is on (Goggles 3)",
     "adds an ANALOG row to the stock Select Aircraft menu",
     "records what the goggles show with their own recorder while analog is on, by itself at sync lock or on two pushes of Back",
     "sets DJI's recorder to the camera's frame rate for each analog recording and gives it back after, and rewrites the frame times of its own analog recordings on the SD card in place",
     "changes one instruction in the memory of DJI's media service during an analog recording, so that it records every field (60 or 50 a second), and puts it back after",
     "hides the O4 link, what the OSD shows of an aircraft and the connection messages while analog is on",
-    "moves the panel's pixel clock by up to 100 millionths through /dev/mem while an analog picture is shown, so that the panel follows the camera, and puts it back after",
+    "moves the panel's pixel clock by up to 250 millionths (Goggles N3: 0.13 %) through /dev/mem while an analog picture is shown, so that the panel follows the camera, and puts it back after",
     "keeps the goggles awake while analog is on",
     "answers DJI's repeated question for the last O4 background clip from memory while analog is on, which saves CPU",
     "ignores the double tap for DJI's camera view while analog is on, and closes the view before analog starts",
@@ -153,7 +154,7 @@
         "All four"
       ],
       "live": true,
-      "help": "All four antennas combined on the goggles, the best two, or the best one alone. Simulated: about 6 dB less noise with four equal antennas (3 dB with two), nothing lost when some are weak. With all four and CP offload, the left and the right one each come from the fold-out antenna or the one in the headband, whichever adds more. The picture starts again within a second."
+      "help": "All four antennas combined on the goggles, the best two, or the best one alone. Simulated: about 6 dB less noise with four equal antennas (3 dB with two), nothing lost when some are weak. With all four and CP offload, the Goggles 3's left and right one each come from the fold-out antenna or the one in the headband, whichever adds more. The picture starts again within a second."
     },
     "picture_shape": {
       "type": "enum",
@@ -311,7 +312,7 @@
       "section": "signal",
       "default": true,
       "live": true,
-      "help": "All four antennas: offloads 4-antenna combining onto the radio's idle 624 MHz CP core, which leaves the goggles' own cores more idle. The picture has the same quality and comes a little later (estimated under 1 ms). Falls back automatically if unavailable. Off: the antennas in the headband are not used. The picture starts again within a second."
+      "help": "All four antennas: offloads 4-antenna combining onto the radio's idle 624 MHz CP core, which leaves the goggles' own cores more idle. The picture has the same quality and comes a little later (estimated under 1 ms). Falls back automatically if unavailable. Off: the Goggles 3's antennas in the headband are not used. The picture starts again within a second."
     },
     "audience_channels": {
       "type": "enum",

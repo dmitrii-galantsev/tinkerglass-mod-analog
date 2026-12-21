@@ -5,6 +5,7 @@ import { execFileSync, spawnSync } from "node:child_process";
 import { rmSync } from "node:fs";
 import { dirname, join, resolve } from "node:path";
 import { linuxC } from "../../../host/testing.ts";
+import { g3Contract } from "./host-contract.ts";
 import { fileURLToPath } from "node:url";
 import { tmpDir } from "../../../host/leftovers.ts";
 
@@ -15,6 +16,7 @@ const BIN = tmpDir("tg-analog-gfsk-");
 
 before(() => {
   execFileSync("cc", [
+    "-include", g3Contract(BIN),
     "-O1", "-Wall", "-Wextra", "-std=gnu11", "-D_GNU_SOURCE",
     "-o", join(BIN, "gfsk_test"), join(DIR, "gfsk_test.c"),
   ], { stdio: "inherit" });

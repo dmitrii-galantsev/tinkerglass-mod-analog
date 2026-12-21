@@ -28,6 +28,7 @@
 
 #ifndef IQP_NO_STDINT   /* -nostdinc builds typedef the uintN_t names themselves */
 #include <stdint.h>
+#include "../gen/tg_analog_contract.h"
 #endif
 
 /* What the hook answers a ping with: which requests it knows. 0: those before the fields in a stream request (headband.h),
@@ -103,10 +104,12 @@ struct iqp_frame_hdr {
 #define IQP_F_CP_OFFLOAD 0x200000u /* with IQP_F_FOUR: Sparrow2's CP core combines the four antennas and sends IQP_FMT_IQ8_MRC4, in frames of
                                      IQP_SMALL_BYTES without a closing packet, so that they come to lie in a transfer that goes on: header,
                                      prelude, IQP_SMALL_N samples, 28 bytes, then a word that is never 0 and arrives last. Requests are
-                                     for multiples of IQP_SMALL_URB / IQP_SMALL_BYTES frames. Status 0: CP does not answer */
+                                     for multiples of IQP_SMALL_URB / IQP_SMALL_BYTES frames. Status 0: CP does not answer;
+                                     no samples but a format: every sample came twice (Goggles N3), another start may be clean */
 #define IQP_SMALL_BYTES 4096u
 #define IQP_SMALL_N     2016u
 #define IQP_SMALL_URB   32768u
+#define CMD_N3_GAIN 45u         /* Goggles N3: a0 = the gain in dB, kept and set at once */
 #define IQP_GAIN_ZERO   100
 #define IQP_GAIN_LEAST  16        /* below: a packing shift, from a hook of before this flag that is still in the radio.
                                      The lowest gain is about 34 */
@@ -139,6 +142,11 @@ struct iqp_stats {
     uint32_t pauses;            /* how many pauses */
     uint32_t lat[4];            /* a sent frame's last sample, written how long before its sending ended, in core cycles: sum, most,
                                    least, count. The radio's own delay, from the ring to USB (CP stream only) */
+#if TG_CP_LAYOUT == 2            /* the Goggles N3's hook */
+    uint32_t cp_most;           /* the CP's cycles for its longest piece since the last report */
+    uint32_t align;             /* bit 0: every sample twice, then 4 bits each: the delay modes of the four antennas */
+    uint32_t gain_again;        /* times the radio chip had lost the gain we set */
+#endif
 };
 
 #define IQP_PROBE_MAGIC 0x52505149u   /* "IQPR" */

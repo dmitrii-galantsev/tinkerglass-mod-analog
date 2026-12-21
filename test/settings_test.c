@@ -78,10 +78,10 @@ int main(void) {
     analog_settings_t s;
     settings_read("/nonexistent/analog.conf", &s);
     CHECK(s.film == FILM_OFF);
-    CHECK(s.wide == 1 && s.combine == 2 && s.click_filter == CVBS_CLICK_IMPULSES && s.temporal == 1 && s.shape == PIC_SHAPE_43);
+    CHECK(s.wide == TG_TUNE_WIDE_DEFAULT && s.combine == TG_ANTS_DEFAULT && s.click_filter == CVBS_CLICK_IMPULSES && s.temporal == 1 && s.shape == PIC_SHAPE_43);
     CHECK(s.channel_filter == 1 && s.steady_black == 1 && s.flywheel == 1 && s.hold_lost == 1 && s.weak_picture == 1);
     CHECK(s.hud_side == 3 && s.hud_vpos == 2 && s.hud_size == 1);
-    CHECK(s.cp_offload == 1);
+    CHECK(s.cp_offload == TG_CAPS_CP);
     CHECK(s.picture_calm == 0);
     s = from("film=Soft\n");
     CHECK(s.film == FILM_SOFT);
@@ -125,7 +125,7 @@ int main(void) {
     s = from("cp_offload=0\n");
     CHECK(s.cp_offload == 0);
     s = from("record_fields=1\nbandwidth=20 MHz\nclick_filter=Off\ntemporal_filter=0\n");
-    CHECK(s.wide == 1 && s.click_filter == 0 && s.temporal == 0 && s.combine == 2);
+    CHECK(s.wide == 1 && s.click_filter == 0 && s.temporal == 0 && s.combine == TG_ANTS_DEFAULT);
     CHECK(s.shape == PIC_SHAPE_43);
     s = from("picture_shape=16:9\n");
     CHECK(s.shape == PIC_SHAPE_169);
@@ -138,13 +138,13 @@ int main(void) {
     s = from("bandwidth=20 MHz\nantennas=Two combined\n");
     CHECK(s.wide == 1 && s.combine == 1);
     s = from("antennas=All four\n");
-    CHECK(s.combine == 2);
+    CHECK(s.combine == TG_ANTS_ALL);
     s = from("antennas=Best one\n");
     CHECK(s.combine == 0);
     s = from("bandwidth=10 MHz\nclick_filter=Single samples\n");
     CHECK(s.wide == 0 && s.click_filter == 1 && s.temporal == 1);
     s = from("bandwidth=\nantennas=x\nclick_filter=x\n");
-    CHECK(s.wide == 1 && s.combine == 2 && s.click_filter == CVBS_CLICK_IMPULSES);
+    CHECK(s.wide == TG_TUNE_WIDE_DEFAULT && s.combine == TG_ANTS_DEFAULT && s.click_filter == CVBS_CLICK_IMPULSES);
 
     /* the old 0/1 are not among click_filter's choices: the default, as Settings shows it */
     s = from("click_filter=0\n");

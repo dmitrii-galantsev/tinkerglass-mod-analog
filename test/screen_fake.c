@@ -24,8 +24,9 @@ screen_buf_t *screen_front(void) { return NULL; }
 void screen_rows(screen_buf_t *x, int a, int c) { (void)x; (void)a; (void)c; }
 int screen_vsync(void) { return -1; }
 int screen_timing(int *h, int *v) { *h = *v = 0; return -1; }
-int screen_stop(int h, int v) { (void)h; (void)v; return -1; }
+int screen_stop(int h, int v, int pal) { (void)h; (void)v; (void)pal; return -1; }
 int screen_start(void) { return -1; }
+int screen_back(void) { return 0; }
 void screen_stats(screen_stats_t *s) { *s = st; }
 void screen_close(void) {
     const char *p = getenv("ANALOG_DUMP");
