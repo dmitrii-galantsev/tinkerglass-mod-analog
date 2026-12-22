@@ -152,6 +152,13 @@ static void clocks(void)
     put_file("ddr.saved", "b-0\n1200000\n");
     ddr_recover();
     CHECK(reads("dev/userspace/set_freq", "800000\n") && access("ddr.saved", F_OK) != 0, "another boot's: only dropped");
+
+    put_file("ddr.saved", "b-1\n1200000\n");
+    rename("dev/userspace", "dev/away");                /* it cannot be written at the start */
+    ddr_recover();
+    rename("dev/away", "dev/userspace");
+    CHECK(ddr_back() == 0 && reads("dev/userspace/set_freq", "1200000\n") && access("ddr.saved", F_OK) != 0,
+          "a restore that failed at the start: the next try puts it back");
 }
 
 int main(void)

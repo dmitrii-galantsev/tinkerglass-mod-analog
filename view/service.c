@@ -278,12 +278,13 @@ static int park_step(park_t *k, int ours, const want_t *w, pid_t *child) {
         k->on.what = W_NOTHING;
         return r;
     }
-    if (k->on.mhz != w->mhz || k->on.what != W_VIEW) {
+    if (k->on.mhz != w->mhz || strcmp(k->on.name, w->name) != 0 || k->on.what != W_VIEW) {
         char t[128];
         snprintf(t, sizeof t, "state=parked\nlink=0\nvideo=0\nchannel=%s\nfreq_mhz=%d\n", w->name, w->mhz);
-        put(F.status, t);
+        if (put(F.status, t) == 0) {
+            k->on = *w;                 /* else again in the next round */
+        }
     }
-    k->on = *w;
     return r | PARK_HELD;
 }
 
