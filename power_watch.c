@@ -73,6 +73,19 @@ static int64_t mono_ms(void)
     return ((int64_t)t.tv_sec * 1000) + (t.tv_nsec / 1000000);
 }
 
+static void key_seen(int64_t t_ms)
+{
+    __atomic_store_n(&g_key_ms, t_ms, __ATOMIC_RELAXED);
+    __atomic_add_fetch(&g_keys, 1, __ATOMIC_RELEASE);
+}
+
+static void imu_seen(const idle_sample *s)
+{
+    pthread_mutex_lock(&g_mu);
+    idle_imu(&g_idle, s);
+    pthread_mutex_unlock(&g_mu);
+}
+
 /* ---- keys: our own fds, read past core.display's key filter (it interposes read() in dji_glasses) ---- */
 static int open_key(const char *name)
 {
@@ -90,11 +103,9 @@ static void read_keys(int fd)
     struct input_event ev[16];
     const long n = syscall(SYS_read, fd, ev, sizeof ev);
     for (long i = 0; i < n / (long)sizeof ev[0]; i++) {
-        if (ev[i].type != EV_KEY || ev[i].value != 1) {
-            continue;
+        if (ev[i].type == EV_KEY && ev[i].value == 1) {
+            key_seen(mono_ms());
         }
-        __atomic_store_n(&g_key_ms, mono_ms(), __ATOMIC_RELAXED);
-        __atomic_add_fetch(&g_keys, 1, __ATOMIC_RELEASE);
     }
 }
 
@@ -167,9 +178,7 @@ static void *imu(void *arg)
             }
             const idle_sample s = { .t_ms = (int64_t)(m.u.imu.t_us / 1000),
                                     .q = { .w = m.u.imu.w, .x = m.u.imu.x, .y = m.u.imu.y, .z = m.u.imu.z } };
-            pthread_mutex_lock(&g_mu);
-            idle_imu(&g_idle, &s);
-            pthread_mutex_unlock(&g_mu);
+            imu_seen(&s);
         }
         tg_hub_close(fd);
         if (r < 0) {
@@ -294,17 +303,6 @@ static save_t saved(int analog)
     s.park = __atomic_load_n(&g_park_min, __ATOMIC_RELAXED);
     s.off = __atomic_load_n(&g_off_min, __ATOMIC_RELAXED);
     return s;
-}
-
-static const char *prox_name(int prox)
-{
-    if (prox == IDLE_PROX_NEAR) {
-        return "near";
-    }
-    if (prox == IDLE_PROX_AWAY) {
-        return "away";
-    }
-    return "unknown";
 }
 
 /* ---- the warning (warn.h) ---- */
@@ -465,16 +463,10 @@ static void warn_step(int64_t now)
     }
 }
 
-/* The detector's WARN ran out (idle.h expired, under g_mu): the power-off follows after the lock. One that DJI refused
- * is not asked again, nor warned for, until the detector starts anew (a setting changes, or analog ends); a warning
- * that was not heard only skips this one. */
+/* due: a WARN ran out this round; the power-off follows after g_mu. One that DJI refused is not asked again, nor warned
+ * for, until the detector starts anew (a setting changes, or analog ends); a warning that was not heard only skips this
+ * one. */
 static int g_off_due, g_off_refused;
-static void expired(void *ctx)
-{
-    (void)ctx;
-    g_off_due = 1;
-}
-
 static void power_off(void)
 {
     if (!g_off_due || g_off_refused) {
@@ -512,13 +504,6 @@ static void ask(int park)
     last = park;
 }
 
-static void detector_log(const idle_t *d, int prox, int64_t now)
-{
-    TG_LOG(H, TG_INFO, "power: %s (%s), proximity %s, desk %d, keys %u, moves %u, put on %u, locks %u",
-           IDLE_STATE_NAME[d->state], d->why, prox_name(prox), idle_desk(d, now), d->keys, d->moves, d->near_edges,
-           d->lock_edges);
-}
-
 /* The detector's state while a setting is on, started anew when one changes; one log line a change of state */
 static struct { save_t set; int last; } T = { .last = -1 };
 
@@ -551,7 +536,6 @@ static void detector_switch(save_t s, int64_t now)
     const idle_params p = tiers(s);
     pthread_mutex_lock(&g_mu);
     idle_init(&g_idle, &p, now);
-    g_idle.expired = expired;
     pthread_mutex_unlock(&g_mu);
     __atomic_store_n(&g_detecting, want, __ATOMIC_RELAXED);
     TG_LOG(H, TG_INFO, "power: idle detector %s: park %d min, power-off %d min (0: Off)", want ? "on" : "off", s.park, s.off);
@@ -567,7 +551,10 @@ static void detector_said(int state, int prox, int64_t now)
     if (state == T.last) {
         return;
     }
-    detector_log(&g_idle, prox, now);
+    const idle_t *d = &g_idle;
+    TG_LOG(H, TG_INFO, "power: %s (%s), proximity %s, desk %d, keys %u, moves %u, put on %u, locks %u",
+           IDLE_STATE_NAME[state], d->why, IDLE_PROX_NAME[prox], idle_desk(d, now), d->keys, d->moves, d->near_edges,
+           d->lock_edges);
     if (state == IDLE_WARN && T.set.off && g_off_refused) {
         TG_LOG(H, TG_INFO, "power: no warning: the last power-off was refused");
     }
@@ -576,10 +563,11 @@ static void detector_said(int state, int prox, int64_t now)
     }
     if (T.last == IDLE_WARN && state == IDLE_DEEP) {
         warn_stop("ran out");
+        g_off_due = 1;
     }
     if (T.last == IDLE_WARN && state != IDLE_DEEP) {
         char how[64];
-        snprintf(how, sizeof how, "cancelled: %s", g_idle.why);
+        snprintf(how, sizeof how, "cancelled: %s", d->why);
         warn_stop(how);
     }
     T.last = state;
@@ -663,18 +651,3 @@ __attribute__((visibility("default"))) void tg_mod_changed(int what)
     }
     settings_read();
 }
-
-#ifdef TG_ANALOG_TEST
-void power_watch_test_imu(const idle_sample *s)
-{
-    pthread_mutex_lock(&g_mu);
-    idle_imu(&g_idle, s);
-    pthread_mutex_unlock(&g_mu);
-}
-
-void power_watch_test_key(int64_t t_ms)
-{
-    __atomic_store_n(&g_key_ms, t_ms, __ATOMIC_RELAXED);
-    __atomic_add_fetch(&g_keys, 1, __ATOMIC_RELEASE);
-}
-#endif

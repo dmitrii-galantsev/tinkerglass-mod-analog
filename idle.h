@@ -83,8 +83,6 @@ typedef struct {
     int64_t warn_until;         /* WARN ends here, in DEEP */
     int prox, locked, hold, recording;
     unsigned moves, keys, near_edges, lock_edges;   /* for the log */
-    void (*expired)(void *ctx); /* called when a WARN runs out, before DEEP: the caller's power-off */
-    void *ctx;
 } idle_t;
 
 void idle_init(idle_t *d, const idle_params *p, int64_t now_ms);
@@ -92,10 +90,11 @@ void idle_init(idle_t *d, const idle_params *p, int64_t now_ms);
 int idle_imu(idle_t *d, const idle_sample *s);
 /* A key press (EV_KEY value 1). 1: it woke the detector. */
 int idle_key(idle_t *d, int64_t t_ms);
-/* Every tick: the new state. A WARN that runs out calls d->expired first. */
+/* Every tick: the new state */
 int idle_tick(idle_t *d, const idle_inputs *in);
 /* 1 while the IMU says desk-still (for logs) */
 int idle_desk(const idle_t *d, int64_t now_ms);
 
 static const char *const IDLE_STATE_NAME[] = { "active", "still", "idle", "warn", "deep" };
+static const char *const IDLE_PROX_NAME[] = { "unknown", "near", "away" };
 #endif

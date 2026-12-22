@@ -47,6 +47,7 @@ static ssize_t clk_get(const char *path, char *b, size_t n)
     return k;
 }
 
+/* Async-signal-safe: the crash handler writes with it too */
 static int clk_put(const char *path, const char *text, size_t n)
 {
     const int fd = open(path, O_WRONLY | O_TRUNC | O_CLOEXEC);
@@ -150,15 +151,9 @@ int ddr_back(void)
 
 void ddr_back_crash(void)
 {
-    if (!D.down) {
-        return;
+    if (D.down) {
+        clk_put(D.set, D.back, D.back_n);
     }
-    const int fd = open(D.set, O_WRONLY | O_TRUNC | O_CLOEXEC);
-    if (fd < 0) {
-        return;
-    }
-    (void)!write(fd, D.back, D.back_n);
-    close(fd);
 }
 
 void ddr_recover(void)
