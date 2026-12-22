@@ -1,4 +1,4 @@
-// DDR lowered and put back.
+// The warning's beeps, and DDR lowered and put back.
 // Run: pnpm test (or tsx --test mods/analog/test/power.test.ts)
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
@@ -21,7 +21,7 @@ before(() => {
 });
 after(() => rmSync(BIN, { recursive: true, force: true }));
 
-test("DDR goes back", () => {
+test("beep times, and DDR goes back", () => {
   const r = spawnSync(join(BIN, "power_test"), { encoding: "utf8", timeout: 60_000 });
   assert.equal(r.status, 0, `the C test failed:\n${r.stdout ?? ""}${r.stderr ?? ""}`);
 });

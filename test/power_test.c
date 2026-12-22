@@ -1,5 +1,5 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-/* DDR put back on every way out. */
+/* The warning's beeps, and DDR put back on every way out. */
 #include <errno.h>
 #include <fcntl.h>
 #include <stdio.h>
@@ -7,6 +7,7 @@
 #include <string.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#include "../warn.h"
 #include "../view/ddr.c"
 
 static int g_fail, g_checks;
@@ -27,6 +28,24 @@ static int reads(const char *p, const char *t)
 {
     char b[128];
     return clk_get(p, b, sizeof b) >= 0 && !strcmp(b, t);
+}
+
+static void beeps(void)
+{
+    const int64_t want[] = { 0, 10000, 20000, 30000, 40000, 50000, 52000, 54000, 56000, 58000 };
+    CHECK(warn_beeps(60000) == 10, "ten beeps in 60 s, got %d", warn_beeps(60000));
+    for (int k = 0; k < 10; k++) {
+        CHECK(warn_beep_ms(k, 60000) == want[k], "beep %d at %lld", k, (long long)warn_beep_ms(k, 60000));
+    }
+    CHECK(warn_beep_ms(10, 60000) < 0 && warn_beep_ms(-1, 60000) < 0, "none outside");
+    CHECK(warn_beeps(10000) == 5 && warn_beep_ms(0, 10000) == 0, "a short warning is all fast beeps");
+    /* Warning volume 10 to 200 %: DJI's click at 100 %, never down with the volume, the same only where an integer duty
+     * cannot tell two steps apart */
+    static const int DUTY[] = { 1, 2, 2, 3, 4, 5, 6, 6, 7, 8, 9, 10, 10, 11, 12, 13, 14, 15, 16, 17 };
+    for (int k = 0; k < 20; k++) {
+        CHECK(warn_duty((k + 1) * 10) == DUTY[k], "%d %%: duty %d, got %d", (k + 1) * 10, DUTY[k], warn_duty((k + 1) * 10));
+    }
+    CHECK(warn_duty(0) == 0, "0 %%: silent");
 }
 
 static void sysfs(void)
@@ -141,6 +160,7 @@ int main(void)
     if (!mkdtemp(dir) || chdir(dir) != 0) {
         return 1;
     }
+    beeps();
     a_failed_lowering_leaves_nothing_down();
     a_failed_restore_is_said_once();
     clocks();

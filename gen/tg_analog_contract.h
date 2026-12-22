@@ -210,7 +210,11 @@
 #define TG_POWER_DDR_DEVFREQ "/sys/class/devfreq/scmi_dev.3"
 #define TG_POWER_DDR_HZ 2000000000
 #define TG_POWER_DDR_SAVED "ddrfreq.saved"
+#define TG_POWER_OFF_LEVEL 6
 #define TG_POWER_SYSMODE_CLIENT 7168
+#define TG_POWER_BUZZER_POLICY 480
+#define TG_POWER_BUZZER_MUTE 409
+#define TG_POWER_BUZZER_CONTEXT 8
 
 #define TG_PATHS_VIEW_BIN "bin/analog_view"
 

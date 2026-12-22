@@ -239,13 +239,17 @@
   },
 
   "power": {
-    "$comment": "Power save (power_watch.c, view/service.c, view/ddr.c, README.md \"Power save\"). ddr_devfreq: 0.8, 2, 3.2 and 4 GHz on Goggles 3, 4 GHz by DJI; at 0.8 GHz the display underflows. ddr_hz 0: no value known. sysmode_client: dji_glasses' own client (host id 0x1c00); 0: not known, and power save does nothing.",
+    "$comment": "Power save (power_watch.c, view/service.c, view/ddr.c, README.md \"Power save\"). ddr_devfreq: 0.8, 2, 3.2 and 4 GHz on Goggles 3, 4 GHz by DJI; at 0.8 GHz the display underflows. ddr_hz 0: no value known. sysmode_client: dji_glasses' own client (host id 0x1c00, interface mode 1, so the call returns at once); a second handle with that host id would take its callbacks from libapp_util. 0: not known, and power save does nothing. off_level: the power key's level; 5, the low-battery path, left the power key dead. buzzer_*: libapp_util's BuzzerManager on 01.00.1600 (BuzzerManager::playBack): its policy pointer at buzzer_policy, a SoundWithBuzzerPolicy whose gs_buzzer context is at buzzer_context; its mute byte (set in a charger boot) at buzzer_mute. 0: not known, and the note goes through BuzzerManager::playBack.",
     "request_file": "power-want",
     "nohold_file": "/dev/analog-power-nohold",
     "ddr_devfreq": "/sys/class/devfreq/scmi_dev.3",
     "ddr_hz": { "zv902": 2000000000, "zv300": 0 },
     "ddr_saved": "ddrfreq.saved",
-    "sysmode_client": { "zv902": 7168, "zv300": 0 }
+    "off_level": 6,
+    "sysmode_client": { "zv902": 7168, "zv300": 0 },
+    "buzzer_policy": { "zv902": 480, "zv300": 0 },
+    "buzzer_mute": { "zv902": 409, "zv300": 0 },
+    "buzzer_context": 8
   },
 
   "paths": {

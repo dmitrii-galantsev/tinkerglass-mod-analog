@@ -22,10 +22,17 @@ static void *no_sym(const char *name)
     (void)name;
     return NULL;
 }
+static int no_off(const tg_host *h)
+{
+    (void)h;
+    return -1;
+}
 static char g_dir[64];
 #define POWER_WATCH_SYM(name) no_sym(name)
+#define POWER_WATCH_AU_SYM(name) no_sym(name)
 #define POWER_WATCH_RUN g_dir
 #define POWER_WATCH_NOW() 0
+#define POWER_OFF(h) no_off(h)
 #define POWER_WATCH_NOHOLD "/nonexistent"
 #define POWER_WATCH_THREADS 0
 #include "../power_watch.c"
@@ -37,6 +44,7 @@ int record_runs(void) { return 0; }
 
 static char g_log[4096];
 static size_t g_log_n;
+static int g_vol = 50;
 
 static void fake_log(char level, const char *component, const char *fmt, ...)
 {
@@ -61,6 +69,9 @@ static int fake_cfg(const char *mod, const char *key, char *out, int outlen)
     if (!strcmp(key, "power_save")) {
         return snprintf(out, (size_t)outlen, "10 min");
     }
+    if (!strcmp(key, "power_volume")) {
+        return snprintf(out, (size_t)outlen, "%d", g_vol);
+    }
     return snprintf(out, (size_t)outlen, "Off");
 }
 
@@ -77,6 +88,8 @@ __attribute__((visibility("default"))) const char *probe_start(void)
     rmdir(g_dir);
     return g_log;
 }
+
+__attribute__((visibility("default"))) void probe_volume(int v) { g_vol = v; }
 
 #else
 
@@ -99,15 +112,20 @@ int main(int argc, char **argv)
         return 1;
     }
     const char *(*start)(void) = NULL;
+    void (*volume)(int) = NULL;
     void (*changed)(int) = NULL;
     *(void **)&start = dlsym(mod, "probe_start");
+    *(void **)&volume = dlsym(mod, "probe_volume");
     *(void **)&changed = dlsym(mod, "tg_mod_changed");
-    if (!start || !changed) {
+    if (!start || !volume || !changed) {
         printf("FAIL dlsym\n");
         return 1;
     }
     const char *log = start();
     CHECK(strstr(log, "idle detector on: park 10 min") != NULL, "Power save stored before the start runs from the start:\n%s", log);
+    volume(100);
+    changed(1);
+    CHECK(strstr(log, "Warning volume 100 %") != NULL, "the first change of Warning volume after the start is seen:\n%s", log);
     printf("%s: %d checks, %d failed\n", g_fail ? "FAIL" : "ok", g_checks, g_fail);
     return g_fail != 0;
 }
