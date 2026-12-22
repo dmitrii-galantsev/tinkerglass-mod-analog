@@ -289,7 +289,7 @@
         "30 min"
       ],
       "live": true,
-      "help": "Experimental. Unused this long, the goggles switch off as their power button does, never sooner than 1 min after the park. A warning of soft clicks fills the last minute; any use cancels it. Off: never."
+      "help": "Experimental. Unused this long, the goggles switch off as their power button does, never sooner than 1 min after the time set for Power save. A warning of soft clicks fills the last minute; any use cancels it. Off: never."
     },
     "power_volume": {
       "type": "int",

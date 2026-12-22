@@ -545,6 +545,16 @@ static void sysfs(const char *set) {
     file("devfreq/governor", "userspace\n"); file("devfreq/userspace/set_freq", set); file("devfreq/cur_freq", "4000000000\n");
 }
 #define SET_FREQ "devfreq/userspace/set_freq"
+/* A whole round of the service from here on: each takes the command file first, and drops a line it does not know */
+static void a_round(void) {
+    char p[128];
+    snprintf(p, sizeof p, "%s/analog.cmd", g_dir);
+    for (int k = 0; k < 2; k++) {
+        file("analog.cmd", "?\n");
+        for (int i = 0; i < 400 && access(p, F_OK) == 0; i++) usleep(5000);
+        CHECK(access(p, F_OK) != 0);
+    }
+}
 
 /* Never parked: no handler of ours in front of the crash signals */
 static void on_old_crash(int sig) { (void)sig; _exit(42); }
@@ -600,7 +610,7 @@ static void a_parked_status_names_the_channel_and_is_written(void) {
     CHECK(until("analog.status", "name=R7"));
     CHECK(mkdir(tmp, 0755) == 0);                       /* the status cannot be written as the park begins */
     request(1);
-    usleep(100000);
+    a_round();
     CHECK(g_held && !has("analog.status", "state=parked"));
     CHECK(rmdir(tmp) == 0 && until("analog.status", "state=parked"));
     file("analog.cmd", "set-mode analog band F ch 8 freq 5880\n");         /* the same frequency by its other name */
@@ -644,7 +654,7 @@ static void an_armed_aircraft_is_never_parked_under(void) {
     CHECK(until("analog.status", "name=R5"));
     file("flying", "");
     request(1);
-    usleep(100000);
+    a_round();
     CHECK(g_holds == 0 && has("analog.status", "name=R5"));
     gone("flying");
     CHECK(until("analog.status", "state=parked") && g_holds == 1);
@@ -676,10 +686,12 @@ static void a_radio_that_cannot_be_held_keeps_its_picture(void) {
     CHECK(until("analog.status", "name=R5"));
     const int loads = g_loads;
     request(1);
-    usleep(100000);
-    CHECK(has("analog.status", "name=R5") && g_loads == loads && g_hold_tries == 1);       /* one try, then the picture again */
+    a_round();
+    CHECK(until("analog.status", "name=R5"));
+    a_round();
+    CHECK(g_loads == loads && g_hold_tries == 1);       /* one try, then the picture again */
     request(0);
-    usleep(30000);
+    a_round();
     g_hold_fails = 0;
     request(1);
     CHECK(until("analog.status", "state=parked"));
