@@ -384,9 +384,7 @@ ANALOG row stays after DJI's rows, with a copy of the first aircraft tile that i
   in its log.
 - **The goggles switch off only when asked to.** Only with `power_off` set, and only after a whole warning that was
   played, through the power key's own level 6. Level 5, DJI's low-battery path, left the power key dead until it was
-  held for 15 s. A parked radio is held in reset only while analog is on and no O4 aircraft is armed; every way out of
-  analog restarts it with DJI's firmware. DDR goes back on every way out of the service, and after a killed
-  one at the next service's start.
+  held for 15 s. A parked radio is held in reset only while analog is on and no O4 aircraft is armed.
 - No writes to `/system`, `/vendor` or any partition.
 
 ## Build and test

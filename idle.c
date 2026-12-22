@@ -275,9 +275,6 @@ static int warn_gate(idle_t *d, int next, const idle_inputs *in, const char **wh
         return IDLE_WARN;
     }
     *why = "warning ran out";
-    if (d->expired) {
-        d->expired(d->ctx);
-    }
     return IDLE_DEEP;
 }
 

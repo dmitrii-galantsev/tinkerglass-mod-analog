@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 /* The power settings are read at the UI's start although other modules export tg_mod_changed too (core.display, the
  * Sounds mod): the loader dlopens every module RTLD_GLOBAL, so a call of analog's own exported tg_mod_changed from inside
- * analog would reach the one loaded first. Built three times (power_watch.test.ts): OTHER, that first module; MOD,
+ * analog would reach the one loaded first. Built three times (power.test.ts): OTHER, that first module; MOD,
  * power_watch.c built as the build builds analog.so (-fPIC -fvisibility=hidden); and the program, which loads both as
  * the loader does and sends the loader's notices to MOD's own tg_mod_changed. */
 #if defined(POWER_START_OTHER)

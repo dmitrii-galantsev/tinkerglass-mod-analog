@@ -100,12 +100,11 @@ typedef struct {
     double active_after_lock;       /* seconds from lock_from to ACTIVE, -1 never */
     int prev;                       /* the state of the tick before */
     int warn_from, deep_from;       /* the state before the first WARN and the first DEEP, -1 never */
-    unsigned cancelled, expired, hooks;
+    unsigned cancelled, expired;
     const char *why;
 } result;
 
 static int g_steps_skipped;         /* over every run: WARN not from IDLE, DEEP not from WARN */
-static void on_expired(void *ctx) { ((result *)ctx)->hooks++; }
 
 static void feed_imu(idle_t *d, const scene *s, long i)
 {
@@ -191,8 +190,6 @@ static result run(const scene *s, double seconds)
     idle_t d;
     result r = { .first = { -1, -1, -1, -1, -1 }, .max_state = IDLE_ACTIVE, .active_after_lock = -1, .warn_from = -1, .deep_from = -1 };
     idle_init(&d, &s->p, s->t0_ms);
-    d.expired = on_expired;
-    d.ctx = &r;
     const long steps = lround(seconds * HZ);
     for (long i = 0; i <= steps; i++) {
         feed_imu(&d, s, i);
@@ -212,13 +209,11 @@ static result run(const scene *s, double seconds)
     return r;
 }
 
-static scene base(void) { return (scene){ .p = IDLE_PARAMS_DEFAULT }; }
+static scene at(enum head_kind head, int prox) { return (scene){ .head = head, .prox = prox, .p = IDLE_PARAMS_DEFAULT }; }
 
 static void desk_still(void)
 {
-    scene s = base();
-    s.head = H_DESK;
-    s.prox = IDLE_PROX_AWAY;
+    scene s = at(H_DESK, IDLE_PROX_AWAY);
     result r = run(&s, 900);
     CHECK(NEAR(r.first[IDLE_STILL], 60, 0.3), "desk: STILL at 60 s, got %.2f", r.first[IDLE_STILL]);
     CHECK(NEAR(r.first[IDLE_IDLE], 120, 0.3), "desk: IDLE at 120 s, got %.2f", r.first[IDLE_IDLE]);
@@ -246,9 +241,7 @@ static void desk_still(void)
 
 static void head_moving(void)
 {
-    scene s = base();
-    s.head = H_MOVING;
-    s.prox = IDLE_PROX_NEAR;
+    scene s = at(H_MOVING, IDLE_PROX_NEAR);
     result r = run(&s, 1800);
     CHECK(r.max_state == IDLE_ACTIVE, "worn, moving: ACTIVE, got %s", IDLE_STATE_NAME[r.max_state]);
     s.prox = IDLE_PROX_AWAY;       /* swinging on the neck */
@@ -265,10 +258,7 @@ static void worn_with_signal(void)
     const int proxes[] = { IDLE_PROX_NEAR, IDLE_PROX_UNKNOWN };
     for (int h = 0; h < 3; h++) {
         for (int k = 0; k < 2; k++) {
-            scene s = base();
-            s.head = heads[h];
-            s.prox = proxes[k];
-            s.lock_from = 0;
+            scene s = at(heads[h], proxes[k]);
             s.lock_to = 1e9;
             result r = run(&s, 1800);
             CHECK(r.max_state == IDLE_ACTIVE, "signal, worn (head %d, prox %d): ACTIVE for 30 min, got %s", (int)heads[h], proxes[k],
@@ -276,19 +266,13 @@ static void worn_with_signal(void)
         }
     }
     /* proximity wrongly away on a pilot's head that the tracker holds still */
-    scene s = base();
-    s.head = H_WORN_FROZEN;
-    s.prox = IDLE_PROX_AWAY;
-    s.lock_from = 0;
+    scene s = at(H_WORN_FROZEN, IDLE_PROX_AWAY);
     s.lock_to = 1e9;
     result r = run(&s, 1800);
     CHECK(r.max_state == IDLE_STILL, "signal, proximity falsely away, frozen head: STILL at most, got %s", IDLE_STATE_NAME[r.max_state]);
 
     /* the signal goes in flight (range edge), proximity falsely away, calm head: no IDLE for 10 min */
-    s = base();
-    s.head = H_WORN_CALM;
-    s.prox = IDLE_PROX_AWAY;
-    s.lock_from = 0;
+    s = at(H_WORN_CALM, IDLE_PROX_AWAY);
     s.lock_to = 300;
     r = run(&s, 899);
     CHECK(r.max_state == IDLE_STILL, "signal lost, false away, calm head: STILL for lock_memory, got %s", IDLE_STATE_NAME[r.max_state]);
@@ -301,9 +285,7 @@ static void worn_with_signal(void)
 
 static void signal_while_idle(void)
 {
-    scene s = base();
-    s.head = H_DESK;
-    s.prox = IDLE_PROX_AWAY;
+    scene s = at(H_DESK, IDLE_PROX_AWAY);
     s.lock_from = 700;
     s.lock_to = 1e9;
     result r = run(&s, 800);
@@ -318,9 +300,7 @@ static void signal_while_idle(void)
 
 static void key_while_idle(void)
 {
-    scene s = base();
-    s.head = H_DESK;
-    s.prox = IDLE_PROX_AWAY;
+    scene s = at(H_DESK, IDLE_PROX_AWAY);
     s.key_at[0] = 300.005;          /* in IDLE */
     s.key_at[1] = 1200.005;         /* in DEEP */
     result r = run(&s, 1300);
@@ -338,17 +318,14 @@ static void key_while_idle(void)
 
 static void proximity_flapping(void)
 {
-    scene s = base();
-    s.head = H_WORN_FROZEN;
-    s.lock_from = 0;
+    scene s = at(H_WORN_FROZEN, IDLE_PROX_UNKNOWN);
     s.lock_to = 1e9;
     s.prox_flap_away_s = 5;
     s.prox_flap_near_s = 5;
     result r = run(&s, 1800);
     CHECK(r.max_state == IDLE_ACTIVE, "signal, worn, proximity flapping: ACTIVE, got %s", IDLE_STATE_NAME[r.max_state]);
 
-    s = base();
-    s.head = H_DESK;
+    s = at(H_DESK, IDLE_PROX_UNKNOWN);
     s.prox_flap_away_s = 20;
     s.prox_flap_near_s = 1;
     r = run(&s, 1800);
@@ -360,18 +337,14 @@ static void proximity_flapping(void)
 
 static void imu_and_guards(void)
 {
-    scene s = base();
-    s.head = H_NONE;
-    s.prox = IDLE_PROX_AWAY;
+    scene s = at(H_NONE, IDLE_PROX_AWAY);
     result r = run(&s, 1800);
     CHECK(r.max_state == IDLE_IDLE, "no IMU, away: IDLE, never DEEP, got %s", IDLE_STATE_NAME[r.max_state]);
     s.prox = IDLE_PROX_UNKNOWN;
     r = run(&s, 1800);
     CHECK(r.max_state == IDLE_STILL, "no IMU, no proximity: STILL at most, got %s", IDLE_STATE_NAME[r.max_state]);
 
-    s = base();
-    s.head = H_DESK;
-    s.prox = IDLE_PROX_AWAY;
+    s = at(H_DESK, IDLE_PROX_AWAY);
     s.flying = 1;
     r = run(&s, 1800);
     CHECK(r.max_state == IDLE_ACTIVE, "flying: ACTIVE, got %s", IDLE_STATE_NAME[r.max_state]);
@@ -385,9 +358,7 @@ static void imu_and_guards(void)
     CHECK(r.max_state == IDLE_STILL, "a hold: STILL at most, got %s", IDLE_STATE_NAME[r.max_state]);
 
     /* picked up from the desk in DEEP: the first sample past move_deg wakes */
-    s = base();
-    s.head = H_DESK;
-    s.prox = IDLE_PROX_AWAY;
+    s = at(H_DESK, IDLE_PROX_AWAY);
     s.head_switch_at = 700;
     s.head2 = H_MOVING;
     r = run(&s, 701);
@@ -395,47 +366,34 @@ static void imu_and_guards(void)
           IDLE_STATE_NAME[r.end_state]);
 }
 
-/* WARN: only from IDLE, cancelled by every input that is use, and its end calls the power-off hook */
+/* WARN: only from IDLE, and cancelled by every input that is use */
 static void warn_before_deep(void)
 {
-    scene s = base();
-    s.head = H_DESK;
-    s.prox = IDLE_PROX_AWAY;
+    scene s = at(H_DESK, IDLE_PROX_AWAY);
     result r = run(&s, 700);
     CHECK(NEAR(r.first[IDLE_WARN], 600, 0.3) && NEAR(r.first[IDLE_DEEP], 660, 0.3), "WARN at 600 s, DEEP at 660 s, got %.2f %.2f",
           r.first[IDLE_WARN], r.first[IDLE_DEEP]);
     CHECK(r.warn_from == IDLE_IDLE && r.deep_from == IDLE_WARN, "WARN from IDLE, DEEP from WARN, got %d %d", r.warn_from, r.deep_from);
-    CHECK(r.expired == 1 && r.hooks == 1 && r.cancelled == 0, "one WARN ran out and called the hook once, got %u %u %u", r.expired,
-          r.hooks, r.cancelled);
+    CHECK(r.expired == 1 && r.cancelled == 0, "one WARN ran out, got %u %u", r.expired, r.cancelled);
     r = run(&s, 659);
-    CHECK(r.hooks == 0 && r.end_state == IDLE_WARN, "no hook before the WARN is whole, got %u %s", r.hooks, IDLE_STATE_NAME[r.end_state]);
+    CHECK(r.expired == 0 && r.end_state == IDLE_WARN, "no DEEP before the WARN is whole, got %u %s", r.expired, IDLE_STATE_NAME[r.end_state]);
 
-    /* each wake input in the middle of the WARN: ACTIVE, no DEEP, no hook */
-    const char *names[] = { "a key", "a move", "proximity near", "a signal", "flying" };
+    /* each wake input in the middle of the WARN: ACTIVE, no DEEP */
+    static const char *const NAMES[] = { "a key", "a move", "proximity near", "a signal", "flying" };
+    scene wake[5];
     for (int k = 0; k < 5; k++) {
-        s = base();
-        s.head = H_DESK;
-        s.prox = IDLE_PROX_AWAY;
-        if (k == 0) {
-            s.key_at[0] = 630.005;
-        }
-        if (k == 1) {
-            s.head_switch_at = 630;
-            s.head2 = H_MOVING;
-        }
-        if (k == 2) {
-            s.prox_near_at = 630;
-        }
-        if (k == 3) {
-            s.lock_at = 630;
-        }
-        if (k == 4) {
-            s.flying_at = 630;
-        }
-        r = run(&s, 631);
-        CHECK(r.end_state == IDLE_ACTIVE && r.first[IDLE_DEEP] < 0 && r.hooks == 0 && r.cancelled == 1,
-              "%s cancels the WARN: got %s, deep %.2f, hooks %u, cancelled %u", names[k], IDLE_STATE_NAME[r.end_state],
-              r.first[IDLE_DEEP], r.hooks, r.cancelled);
+        wake[k] = at(H_DESK, IDLE_PROX_AWAY);
+    }
+    wake[0].key_at[0] = 630.005;
+    wake[1].head_switch_at = 630;
+    wake[1].head2 = H_MOVING;
+    wake[2].prox_near_at = 630;
+    wake[3].lock_at = 630;
+    wake[4].flying_at = 630;
+    for (int k = 0; k < 5; k++) {
+        r = run(&wake[k], 631);
+        CHECK(r.end_state == IDLE_ACTIVE && r.first[IDLE_DEEP] < 0 && r.expired == 0 && r.cancelled == 1,
+              "%s cancels the WARN: got %s, deep %.2f, cancelled %u", NAMES[k], IDLE_STATE_NAME[r.end_state], r.first[IDLE_DEEP], r.cancelled);
     }
 }
 
@@ -444,27 +402,21 @@ static void warn_before_deep(void)
 static void edges(void)
 {
     /* the attitude stream stops after the desk was confirmed: no desk any more, so no WARN and no DEEP */
-    scene s = base();
-    s.head = H_DESK;
-    s.prox = IDLE_PROX_AWAY;
+    scene s = at(H_DESK, IDLE_PROX_AWAY);
     s.head_switch_at = 300;
     s.head2 = H_NONE;
     result r = run(&s, 1200);
     CHECK(r.max_state == IDLE_IDLE && r.first[IDLE_WARN] < 0, "the stream stops: IDLE at most, got %s", IDLE_STATE_NAME[r.max_state]);
 
     /* a 10 s gap in the stream just before WARN is due: the desk is confirmed anew after it, WARN comes later */
-    s = base();
-    s.head = H_DESK;
-    s.prox = IDLE_PROX_AWAY;
+    s = at(H_DESK, IDLE_PROX_AWAY);
     s.gap_from = 590;
     s.gap_to = 600;
     r = run(&s, 700);
     CHECK(r.first[IDLE_WARN] >= 625, "a gap resets the desk: WARN after a new confirmation, got %.2f", r.first[IDLE_WARN]);
 
     /* away from the start, short tiers: IDLE only once away has lasted away_confirm */
-    s = base();
-    s.head = H_DESK;
-    s.prox = IDLE_PROX_AWAY;
+    s = at(H_DESK, IDLE_PROX_AWAY);
     s.p.still_ms = 5000;
     s.p.idle_ms = 10000;
     s.p.lock_memory_ms = 10000;
@@ -472,27 +424,21 @@ static void edges(void)
     CHECK(NEAR(r.first[IDLE_IDLE], 30, 0.3), "away from the start: IDLE when away is confirmed at 30 s, got %.2f", r.first[IDLE_IDLE]);
 
     /* away for 20 s when IDLE is due, near around it: away is not confirmed, never IDLE */
-    s = base();
-    s.head = H_DESK;
+    s = at(H_DESK, IDLE_PROX_UNKNOWN);
     s.prox_away_from = 110;
     s.prox_away_to = 130;
     r = run(&s, 140);
     CHECK(r.first[IDLE_IDLE] < 0, "a 20 s away blip: no IDLE, got %.2f", r.first[IDLE_IDLE]);
 
     /* a start long after the goggles' boot counts as a lock: with a calm head away, IDLE only after lock_memory */
-    s = base();
+    s = at(H_WORN_CALM, IDLE_PROX_AWAY);
     s.t0_ms = 5000000;
-    s.head = H_WORN_CALM;
-    s.prox = IDLE_PROX_AWAY;
     r = run(&s, 590);
     CHECK(r.max_state == IDLE_STILL, "start at 5000 s, calm head away: STILL until lock_memory, got %s", IDLE_STATE_NAME[r.max_state]);
 
     /* worn with a signal for 30 min, then lost, off the face and on a desk: the time counts from the loss */
-    s = base();
-    s.head = H_WORN_FROZEN;
-    s.lock_from = 0;
+    s = at(H_WORN_FROZEN, IDLE_PROX_UNKNOWN);
     s.lock_to = 1800;
-    s.prox_near_at = 0;
     s.prox_away_from = 1800;
     s.prox_away_to = 1e9;
     r = run(&s, 2000);
@@ -500,36 +446,27 @@ static void edges(void)
 
     /* a recording, a hold or a lock off the face that ends is use: IDLE comes idle_ms after the end */
     static const char *const ENDS[] = { "a recording", "a hold", "a lock" };
+    scene used[3];
     for (int k = 0; k < 3; k++) {
-        s = base();
-        s.head = H_DESK;
-        s.prox = IDLE_PROX_AWAY;
-        if (k == 0) {
-            s.recording_to = 600;
-        }
-        if (k == 1) {
-            s.hold_to = 600;
-        }
-        if (k == 2) {
-            s.lock_to = 600;
-        }
-        r = run(&s, 900);
-        CHECK(NEAR(r.first[IDLE_IDLE], 720, 0.3), "%s that ends at 600 s: IDLE at 720 s, got %.2f",
-              ENDS[k], r.first[IDLE_IDLE]);
+        used[k] = at(H_DESK, IDLE_PROX_AWAY);
+    }
+    used[0].recording_to = 600;
+    used[1].hold_to = 600;
+    used[2].lock_to = 600;
+    for (int k = 0; k < 3; k++) {
+        r = run(&used[k], 900);
+        CHECK(NEAR(r.first[IDLE_IDLE], 720, 0.3), "%s that ends at 600 s: IDLE at 720 s, got %.2f", ENDS[k], r.first[IDLE_IDLE]);
     }
 
     /* worn 30 min with a tracker that reads desk-still, then taken off: taking them off is use, IDLE idle_ms later */
-    s = base();
-    s.head = H_WORN_FROZEN;
+    s = at(H_WORN_FROZEN, IDLE_PROX_UNKNOWN);
     s.prox_away_from = 1800;
     s.prox_away_to = 1e9;
     r = run(&s, 2000);
     CHECK(NEAR(r.first[IDLE_IDLE], 1800 + 120, 0.3), "taken off at 1800 s: IDLE at 1920 s, got %.2f", r.first[IDLE_IDLE]);
 
     /* a yaw creep past creep_max is no desk: away, IDLE at most */
-    s = base();
-    s.head = H_DESK_FAST_CREEP;
-    s.prox = IDLE_PROX_AWAY;
+    s = at(H_DESK_FAST_CREEP, IDLE_PROX_AWAY);
     r = run(&s, 900);
     CHECK(r.max_state == IDLE_IDLE, "a fast creep: IDLE at most, got %s", IDLE_STATE_NAME[r.max_state]);
 
