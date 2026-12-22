@@ -373,7 +373,7 @@
         "10 min"
       ],
       "live": true,
-      "help": "Experimental. Unused this long and without a signal for as long, the picture ends and the radio parks with the memory clock lowered; a key, a move, putting the goggles on or an armed aircraft brings it back in about 4 s. Off: no park."
+      "help": "Experimental. Unused this long and without a signal for as long, the picture ends and the radio parks with the memory clock lowered. A key, a move or putting the goggles on brings the picture back. Off: no park."
     },
     "power_off": {
       "type": "enum",
@@ -400,7 +400,7 @@
       "step": 10,
       "unit": "%",
       "live": true,
-      "help": "Loudness of the warning's clicks; 100 % is a stock button click. A change plays one click. 0: silent, and then the goggles never switch off."
+      "help": "Loudness of the warning's clicks; 100 % is a stock button click, whatever the Sounds mod is set to. A change plays one click. 0: silent, and then the goggles never switch off."
     },
     "audience_colour": {
       "type": "bool",

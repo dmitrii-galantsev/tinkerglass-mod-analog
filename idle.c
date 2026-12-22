@@ -1,5 +1,4 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-/* idle.c: the detector of idle.h. */
 #include "idle.h"
 
 #include <math.h>
@@ -66,9 +65,6 @@ static int use(idle_t *d, int64_t t, const char *why)
     }
     if (d->state == IDLE_ACTIVE) {
         return 0;
-    }
-    if (d->state == IDLE_WARN) {
-        d->warns_cancelled++;
     }
     d->state = IDLE_ACTIVE;
     d->why = why;
@@ -138,11 +134,6 @@ int idle_key(idle_t *d, int64_t t_ms)
     return use(d, t_ms, "key");
 }
 
-int idle_lock_quiet(const idle_t *d, int64_t now_ms)
-{
-    return now_ms - d->last_lock >= d->p.lock_memory_ms;
-}
-
 int idle_desk(const idle_t *d, int64_t now_ms)
 {
     if (!d->last_imu || now_ms - d->last_imu > d->p.imu_stale_ms) {
@@ -151,12 +142,16 @@ int idle_desk(const idle_t *d, int64_t now_ms)
     return d->desk;
 }
 
-/* Edges of the slow inputs */
+/* Edges of the slow inputs. A hold, a recording or a lock that ends is use as it ends: the time without use starts
+ * there, not when it began. */
 static void observe(idle_t *d, const idle_inputs *in)
 {
     const int64_t now = in->now_ms;
     if (in->prox == IDLE_PROX_AWAY && d->prox != IDLE_PROX_AWAY) {
         d->away_since = now;
+    }
+    if (in->prox == IDLE_PROX_AWAY && d->prox == IDLE_PROX_NEAR) {
+        use(d, now, "taken off");
     }
     if (in->prox == IDLE_PROX_NEAR && d->prox == IDLE_PROX_AWAY) {
         d->near_edges++;
@@ -167,13 +162,24 @@ static void observe(idle_t *d, const idle_inputs *in)
         d->lock_edges++;
         use(d, now, "signal");
     }
+    if (!in->locked && d->locked) {
+        use(d, now, "signal lost");
+    }
     d->locked = in->locked;
     if (in->locked) {
         d->last_lock = now;
     }
+    if (!in->hold && d->hold) {
+        use(d, now, "hold ended");
+    }
+    d->hold = in->hold;
+    if (!in->recording && d->recording) {
+        use(d, now, "recording ended");
+    }
+    d->recording = in->recording;
 }
 
-/* Locked or flying: ACTIVE or STILL, -1 when the signal does not decide */
+/* Locked or flying: ACTIVE or STILL, -1 when neither decides */
 static int ceiling_signal(idle_t *d, const idle_inputs *in, int away, const char **why)
 {
     if (in->flying) {
@@ -189,12 +195,8 @@ static int ceiling_signal(idle_t *d, const idle_inputs *in, int away, const char
         use(d, in->now_ms, *why);
         return IDLE_ACTIVE;
     }
-    if (in->hold || in->recording || !d->p.locked_idle || !idle_desk(d, in->now_ms)) {
-        *why = "signal, away";
-        return IDLE_STILL;
-    }
-    *why = "signal, away, desk";
-    return IDLE_IDLE;
+    *why = "signal, away";
+    return IDLE_STILL;
 }
 
 /* The deepest state the inputs allow, and why */
@@ -218,10 +220,6 @@ static int ceiling(idle_t *d, const idle_inputs *in, const char **why)
     }
     if (!away && !(d->prox == IDLE_PROX_UNKNOWN && desk)) {
         *why = "worn";
-        return IDLE_STILL;
-    }
-    if (since_lock < d->p.lost_hold_ms) {
-        *why = "signal lost";
         return IDLE_STILL;
     }
     if (!desk && since_lock < d->p.lock_memory_ms) {
@@ -260,9 +258,6 @@ static int warn_gate(idle_t *d, int next, const idle_inputs *in, const char **wh
 {
     const int64_t now = in->now_ms;
     if (next < IDLE_DEEP) {
-        if (d->state == IDLE_WARN) {
-            d->warns_cancelled++;
-        }
         return next;
     }
     if (d->state == IDLE_DEEP) {
@@ -273,14 +268,12 @@ static int warn_gate(idle_t *d, int next, const idle_inputs *in, const char **wh
     }
     if (d->state != IDLE_WARN) {
         d->warn_until = now + d->p.warn_ms;
-        d->warns++;
         *why = "warning";
         return IDLE_WARN;
     }
     if (now < d->warn_until) {
         return IDLE_WARN;
     }
-    d->warns_expired++;
     *why = "warning ran out";
     if (d->expired) {
         d->expired(d->ctx);

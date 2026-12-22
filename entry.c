@@ -180,9 +180,7 @@ static int home_text(char *out, size_t n, const char *self, const char *conf, co
     const char *value = "Off", *shortv = "Off";
     snprintf(detail, sizeof detail, "%s", flying ? "O4 armed" : chan);
     if (running && !strncmp(status, "state=parked\n", 13)) {
-        tone = BLUE; value = "Radio parked"; shortv = "Parked";
-        snprintf(detail, sizeof detail, "%s", tuned);
-        return home_line(out, n, self, tones[tone], value, detail, shortv);
+        return home_line(out, n, self, tones[BLUE], "Radio parked", tuned, "Parked");
     }
     if (!running && !coming) {
         if (failed) { tone = RED; value = "Failed"; shortv = "Failed"; snprintf(detail, sizeof detail, "Back to O4"); }

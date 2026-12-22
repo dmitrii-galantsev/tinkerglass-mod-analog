@@ -249,14 +249,16 @@
 #define TG_SERVICE_LOG_DJI_FILE "service-dji.log"
 #define TG_SERVICE_LOG_DJI_BYTES 65536
 
-#define TG_POWER_TEST_SWITCH "/dev/analog-power"
 #define TG_POWER_REQUEST_FILE "power-want"
-#define TG_POWER_WAKE_FILE "power-wake"
+#define TG_POWER_NOHOLD_FILE "/dev/analog-power-nohold"
 #define TG_POWER_DDR_DEVFREQ "/sys/class/devfreq/scmi_dev.3"
 #define TG_POWER_DDR_HZ 2000000000
 #define TG_POWER_DDR_SAVED "ddrfreq.saved"
 #define TG_POWER_OFF_LEVEL 6
 #define TG_POWER_SYSMODE_CLIENT 7168
+#define TG_POWER_BUZZER_POLICY 480
+#define TG_POWER_BUZZER_MUTE 409
+#define TG_POWER_BUZZER_CONTEXT 8
 
 #define TG_PATHS_VIEW_BIN "bin/analog_view"
 

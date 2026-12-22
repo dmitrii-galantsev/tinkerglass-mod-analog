@@ -1,13 +1,11 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-/* power_watch — power saving on the UI's side (power_watch.c), from the entry worker's 250 ms loop:
- *   - the idle detector (idle.h) while Power save (power_save) or Power off after (power_off) is set: head attitude
- *     from core.hub, DJI's proximity, keys, the signal lock, an armed aircraft, recording; one log line a change of
- *     state. With Power save its IDLE state asks the service to park the radio and lower DDR (contract
- *     power.request_file); with Power off after its WARN plays the warning at Warning volume (power_volume), and the
- *     end of a whole WARN switches the goggles off (power_off.h)
- *   - a park's wake: a key, proximity near, an armed aircraft or a move of the head while the service says parked is
- *     written to the wake file (contract power.wake_file), and the service starts the radio and the picture again
- *   - the test switch's UI levers (idle, panel) handed to stock_ui.c */
+/* power_watch: power save on the UI's side, from the entry worker's 250 ms loop. While Power save (power_save) or Power
+ * off after (power_off) is set and analog is on, the idle detector (idle.h) runs on the head attitude from core.hub,
+ * DJI's proximity, keys, the signal lock, an armed aircraft, recording and DJI's own busy reasons, with one log line a
+ * change of state. With Power save its IDLE state asks the service for the park (contract power.request_file); any use
+ * takes the request back. With Power off after its WARN plays the warning at Warning volume (power_volume, warn.h), and
+ * the end of a whole WARN that was heard switches the goggles off (power_off.h). Both Off: no thread, no sensor or key
+ * read, nothing written here. */
 #ifndef ANALOG_POWER_WATCH_H
 #define ANALOG_POWER_WATCH_H
 

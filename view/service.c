@@ -17,11 +17,10 @@
 #include "../capture.h"
 #include "../files_lock.h"
 #include "../gen/tg_analog_contract.h"
-#include "../power_switch.h"
+#include "ddr.h"
 #include "gfsk.h"
 #include "load.h"
 #include "logstamp.h"
-#include "power.h"
 #include "radio.h"
 #include "scan.h"
 #include "settings.h"
@@ -37,14 +36,8 @@
 #ifndef SERVICE_SETTINGS
 #define SERVICE_SETTINGS TG_PATH_CONFIG "/" SETTINGS_FILE
 #endif
-#ifndef SERVICE_POWER_SWITCH
-#define SERVICE_POWER_SWITCH TG_POWER_TEST_SWITCH
-#endif
 #ifndef SERVICE_DDR
 #define SERVICE_DDR TG_POWER_DDR_DEVFREQ
-#endif
-#ifndef SERVICE_BOOT_ID
-#define SERVICE_BOOT_ID "/proc/sys/kernel/random/boot_id"
 #endif
 #define POLL_MS     SERVICE_MS(100)
 #define QUIT_MS     SERVICE_MS(900)     /* for a child to stop by itself; tgd gives us 3 s in all */
@@ -56,7 +49,7 @@
 typedef enum { W_NOTHING, W_DIGITAL, W_VIEW, W_SCAN, W_AUDIENCE, W_AUDIENCE_STOP } what_t;
 typedef struct { what_t what; int mhz, common, live; uint64_t req_id; char name[8]; } want_t;
 
-static struct { char dir[300], cmd[300], status[300], scan[300], conf[300], radio[300], flying[300], lock[300], list[300], want[300], wake[300], ddr[300]; } F;
+static struct { char dir[300], cmd[300], status[300], scan[300], conf[300], radio[300], flying[300], lock[300], list[300], want[300], ddr[300]; } F;
 
 static int64_t mono_ms(void) {
     struct timespec t;
@@ -265,65 +258,96 @@ static void finish(pid_t p, int picture) {
     if (picture) panel_back();
 }
 
-/* ---- the radio's park (power_switch.h, load.c radio_hold, power.h) ---- */
-/* What is asked of the power levers: the test switch, unless a wake used up this writing of it, and the idle
- * detector's request */
-static int power_bits(const power_switch_t *sw, const power_switch_t *woke) {
-    const power_switch_t req = power_switch_read(F.want);
-    if (power_switch_same(sw, woke)) {
-        return req.bits;
-    }
-    return sw->bits | req.bits;
-}
-
-/* What the UI's entry worker asked to end a park for, "" for nothing */
-static void wake_reason(char *b, size_t n) {
-    if (get(F.wake, b, n) < 0) {
-        return;
-    }
-    unlink(F.wake);
-    b[strcspn(b, "\n")] = 0;
-    if (!*b) {
-        snprintf(b, n, "the UI");
-    }
-}
-
-static void parked_state(const want_t *w) {
-    char t[128];
-    snprintf(t, sizeof t, "state=parked\nlink=0\nvideo=0\nchannel=%s\nfreq_mhz=%d\n", w->name, w->mhz);
-    put(F.status, t);
-}
-
-/* DDR goes down only while parked, and only when the asking changed or the park began */
-static void ddr_follow(int parked, int bits, int fresh) {
-    if (!parked || !(bits & POWER_DDR)) {
-        power_back(POWER_CLK_DDR);
-        return;
-    }
-    if (fresh) {
-        power_down(POWER_CLK_DDR);
-    }
-}
-
-/* DDR back, then whatever handled the crash before (the platform's crash dump, or the default) */
+/* ---- the radio's park (load.c radio_hold, ddr.h) ---- */
+/* DDR back, then whatever handled the crash before (the platform's crash dump, or the default), with the fault's own
+ * siginfo */
 static const int CRASH_SIGS[] = { SIGSEGV, SIGBUS, SIGILL, SIGFPE, SIGABRT };
 static struct sigaction g_crash_old[sizeof CRASH_SIGS / sizeof *CRASH_SIGS];
 
-static void on_crash(int sig) {
-    power_back_crash();
+static void on_crash(int sig, siginfo_t *info, void *uc) {
+    ddr_back_crash();
     for (unsigned i = 0; i < sizeof CRASH_SIGS / sizeof *CRASH_SIGS; i++) {
-        if (CRASH_SIGS[i] == sig) {
-            sigaction(sig, &g_crash_old[i], NULL);
+        if (CRASH_SIGS[i] != sig) {
+            continue;
+        }
+        const struct sigaction old = g_crash_old[i];
+        sigaction(sig, &old, NULL);
+        if (old.sa_flags & SA_SIGINFO) {
+            old.sa_sigaction(sig, info, uc);
+            return;
+        }
+        if (old.sa_handler != SIG_DFL && old.sa_handler != SIG_IGN) {
+            old.sa_handler(sig);
+            return;
         }
     }
     raise(sig);
 }
 
 static void crash_path(void) {
-    struct sigaction a = { .sa_handler = on_crash, .sa_flags = SA_NODEFER };
+    struct sigaction a = { .sa_sigaction = on_crash, .sa_flags = SA_SIGINFO | SA_NODEFER };
     for (unsigned i = 0; i < sizeof CRASH_SIGS / sizeof *CRASH_SIGS; i++) {
         sigaction(CRASH_SIGS[i], &a, &g_crash_old[i]);
     }
+}
+
+/* DDR down, with the crash handler that puts it back installed the first time */
+static void ddr_lower(void) {
+    static int crash_set;
+    if (!crash_set) {
+        crash_path();
+        crash_set = 1;
+    }
+    ddr_down();
+}
+
+typedef struct {
+    int parked;                         /* the radio is held in reset (radio_hold) */
+    int refused;                        /* radio_hold failed: no park until it is no longer asked for */
+    want_t on;                          /* the channel in the parked status; W_NOTHING until a park's first round */
+} park_t;
+enum { PARK_HELD = 1, PARK_MOVED = 2 };
+
+/* One round of the park: asked for by the request file, on a picture, with no O4 aircraft armed. ours: the radio is
+ * ours and its last load did not fail (DJI's service may run otherwise). picture: the child is one (finish).
+ * PARK_MOVED: the park began or ended, and the picture with it; PARK_HELD: parked, nothing more this round. */
+static int park_step(park_t *k, int ours, const want_t *w, pid_t *child, int picture) {
+    const int asked = access(F.want, F_OK) == 0;
+    if (!asked) {
+        k->refused = 0;
+    }
+    const int park = asked && ours && !k->refused && w->what == W_VIEW && access(F.flying, F_OK) != 0;
+    int r = 0;
+    if (park && !k->parked) {
+        say("park: the picture ends, the radio is held in reset");
+        finish(*child, picture);
+        *child = 0;
+        r = PARK_MOVED;
+        k->parked = radio_hold() == 0;
+        k->refused = !k->parked;
+        if (k->refused) {
+            say("park: the radio could not be held in reset, the picture starts again");
+            return r;
+        }
+        ddr_lower();
+    }
+    if (k->parked && !park) {
+        say("park: released, the radio starts again for the picture");
+        k->parked = 0;
+        r = PARK_MOVED;
+    }
+    if (!k->parked) {
+        ddr_back();
+        k->on.what = W_NOTHING;
+        return r;
+    }
+    if (k->on.mhz != w->mhz || k->on.what != W_VIEW) {
+        char t[128];
+        snprintf(t, sizeof t, "state=parked\nlink=0\nvideo=0\nchannel=%s\nfreq_mhz=%d\n", w->name, w->mhz);
+        put(F.status, t);
+    }
+    k->on = *w;
+    return r | PARK_HELD;
 }
 
 static int64_t status_age(int64_t since) {      /* ms since the child wrote it, or since it started */
@@ -370,18 +394,14 @@ int service(const char *dir, const char *self, const char *hook, volatile int *s
     int fails = 0, rc = 0, paused = 0, taken, unfit = 0, deaf = 0;   /* unfit: the last load failed; deaf: an audience got no samples */
     int hushed = 0;                     /* DJI's 2.4 GHz module was asked to be quiet, once */
     int live_had_list = 0, live_lost = 0;
-    int parked = 0;                     /* the radio is held in reset (radio_hold) */
-    int refused = 0;                    /* radio_hold failed: no park until it is no longer asked for */
-    int last_bits = 0;
-    want_t parked_on = { .what = W_NOTHING };
-    power_switch_t woke = { 0 };        /* the writing of the test switch a wake used up */
+    park_t pk = { .on = { .what = W_NOTHING } };
     /* spent: since its load the radio streamed 20 MHz, or gave a search nothing. A 10 MHz stream then gets no samples
      * until the radio is loaded again. */
     int spent;
     int64_t since = 0;
     struct { char *p; const char *n; } names[] = { { F.cmd, "analog.cmd" }, { F.status, "analog.status" },
         { F.scan, "scan-results.txt" }, { F.conf, "analog.conf" }, { F.radio, SERVICE_RADIO }, { F.flying, FILES_FLYING }, { F.lock, SERVICE_LOCK }, { F.list, SERVICE_LIST },
-        { F.want, TG_POWER_REQUEST_FILE }, { F.wake, TG_POWER_WAKE_FILE }, { F.ddr, TG_POWER_DDR_SAVED } };
+        { F.want, TG_POWER_REQUEST_FILE }, { F.ddr, TG_POWER_DDR_SAVED } };
     snprintf(F.dir, sizeof F.dir, "%s", dir);
     g_self = self;
     for (unsigned i = 0; i < sizeof names / sizeof *names; i++) snprintf(names[i].p, sizeof F.cmd, "%s/%s", dir, names[i].n);
@@ -394,11 +414,8 @@ int service(const char *dir, const char *self, const char *hook, volatile int *s
         return 0;
     }
     logstamp_start(lock);               /* only the admitted service may reset the logs */
-    power_clock_init(POWER_CLK_DDR, SERVICE_DDR "/governor", SERVICE_DDR "/userspace/set_freq", SERVICE_DDR "/cur_freq", F.ddr,
-                     SERVICE_BOOT_ID, TG_POWER_DDR_HZ);
-    power_recover(POWER_CLK_DDR);
-    crash_path();
-    unlink(F.wake);
+    ddr_init(SERVICE_DDR, F.ddr, "/proc/sys/kernel/random/boot_id", TG_POWER_DDR_HZ);
+    ddr_recover();
     taken = same_boot();                /* by a service that was killed: its child may still be there */
     if (!taken) unlink(F.radio);
     spent = taken;                      /* how a killed service's child streamed is not known */
@@ -409,51 +426,15 @@ int service(const char *dir, const char *self, const char *hook, volatile int *s
         if (take(&want, &seen)) { fails = 0; say("asked for %s", want.what == W_VIEW ? want.name : want.what == W_SCAN ? (want.live ? "live spectrum" : "a search") : want.what == W_AUDIENCE ? "the audience" : "digital"); now.what = W_NOTHING; }
         if (want.what == W_DIGITAL || want.what == W_NOTHING) break;
 
-        const power_switch_t sw = power_switch_read(SERVICE_POWER_SWITCH);
-        if (parked) {
-            char why[64] = "";
-            wake_reason(why, sizeof why);
-            if (*why) {
-                say("park: woken by %s", why);
-                woke = sw;
-            }
-        } else {
-            unlink(F.wake);
-        }
-        const int bits = power_bits(&sw, &woke);
-        if (!(bits & POWER_PARK)) {
-            refused = 0;
-        }
-        /* only a radio that is ours, never with an O4 aircraft armed or after a load that failed (DJI's service may run) */
-        const int park = taken && !unfit && access(F.flying, F_OK) != 0 && want.what == W_VIEW && (bits & POWER_PARK) && !refused;
-        if (park && !parked) {
-            say("park: the picture ends, the radio is held in reset");
+        const int parking = park_step(&pk, taken && !unfit, &want, &child, picture);
+        if (parking & PARK_MOVED) {
+            now.what = W_NOTHING;
             paused = 0;                 /* a list still open on release pauses anew */
-            finish(child, picture);
-            child = 0;
-            now.what = W_NOTHING;
-            parked = radio_hold() == 0;
-            refused = !parked;
-            if (refused) {
-                say("park: the radio could not be held in reset, the picture starts again");
-            }
         }
-        if (parked && !park) {
-            say("park: released, the radio starts again for the picture");
-            parked = 0;
-            now.what = W_NOTHING;
-        }
-        ddr_follow(parked, bits, bits != last_bits || (parked && parked_on.what == W_NOTHING));
-        last_bits = bits;
-        if (parked) {
-            if (parked_on.mhz != want.mhz || parked_on.what != W_VIEW) {
-                parked_state(&want);
-            }
-            parked_on = want;
+        if (parking & PARK_HELD) {
             usleep(POLL_MS * 1000);
             continue;
         }
-        parked_on.what = W_NOTHING;
 
         if (want.what == W_VIEW && list_open()) {
             if (child || !paused) { finish(child, picture); child = 0; now.what = W_NOTHING; state("paused"); }
@@ -551,7 +532,7 @@ int service(const char *dir, const char *self, const char *hook, volatile int *s
         if (!moved) usleep((now.what == W_AUDIENCE ? SERVICE_MS(20) : POLL_MS) * 1000);
     }
     if (taken) gfsk_back();             /* first: it takes no time, and tgd may not leave us any */
-    power_back(POWER_CLK_DDR);
+    ddr_back();
     if (capture_full(0) == CAPTURE_CHANGED) say("DJI's screen capture is as it was");      /* the UI ended while recording */
     finish(child, picture);
     if (taken) clock_back();            /* digital gets the panel's clock as it was, whatever became of the picture */

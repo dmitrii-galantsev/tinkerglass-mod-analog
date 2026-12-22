@@ -29,18 +29,14 @@ static inline int64_t warn_beep_ms(int k, int warn_ms)
     return t < warn_ms ? t : -1;
 }
 
-/* The duty that sounds `volume` % as loud as DJI's click once the Sounds mod has scaled it by `sounds` % (its
- * gs_buzzer_playback wrapper; 100 without it): a piezo follows the PWM's fundamental, sin(pi * duty), which peaks at
- * 50 % (the Sounds mod's snd_duty). 0 for volume 0. */
-static inline int warn_duty(int volume, int sounds)
+/* The duty that sounds `volume` % as loud as DJI's click: a piezo follows the PWM's fundamental, sin(pi * duty), which
+ * peaks at 50 %. Integer duties: 20 and 30 %, 70 and 80 %, 120 and 130 % play the same. 0 for volume 0. */
+static inline int warn_duty(int volume)
 {
     if (volume <= 0) {
         return 0;
     }
-    if (sounds <= 0) {
-        sounds = 100;
-    }
-    const double a = sin(M_PI * WARN_DUTY / 100.0) * volume / sounds;
+    const double a = sin(M_PI * WARN_DUTY / 100.0) * volume / 100.0;
     if (a >= 1.0) {
         return 50;
     }

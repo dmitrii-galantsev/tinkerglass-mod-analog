@@ -3,18 +3,17 @@
  * (tg_hub_imu), key presses and, every tick, the slower inputs (signal lock, proximity, flying, recording, holds), and
  * gets a state. No clock, no files, no threads: every time comes in as an argument.
  *
- * States step down one at a time and come back to ACTIVE at once. What each state may do is the caller's (levers):
- *   ACTIVE  nothing saved
- *   STILL   only what nobody can see or hear (restore within 100 ms)
- *   IDLE    the picture goes and, once lock_memory_ms has passed without a lock (idle_lock_quiet), the radio is
- *           parked: no signal is heard, keys, motion and proximity wake it (the picture is back after a radio load)
+ * States step down one at a time and come back to ACTIVE at once. What each state does is the caller's:
+ *   ACTIVE  in use
+ *   STILL   unused for still_ms
+ *   IDLE    unused for idle_ms: the radio may be parked (power_watch.c)
  *   WARN    a warning a person nearby can hear, warn_ms long, before DEEP: the only way into DEEP
  *   DEEP    the goggles switch off
  *
  * The rules that keep a pilot's view:
  *   - a locked signal with the goggles worn, or proximity unknown, is ACTIVE, whatever the head does
  *   - flying (an armed O4 aircraft) is ACTIVE
- *   - a locked signal, recording or a hold never go below STILL
+ *   - a locked signal, recording or a hold never go below STILL, and their end is use
  *   - IDLE needs proximity away for AWAY_CONFIRM, or, with proximity unknown, a desk-still IMU; DEEP needs both a
  *     desk-still IMU and no lock for LOCK_MEMORY
  *   - an input that is missing counts as use: no IMU is never desk-still, no proximity reading is never away
@@ -37,9 +36,7 @@ typedef struct {
     int imu_stale_ms;           /* no sample this long: the IMU says nothing */
     int away_confirm_ms;        /* proximity away this long before it counts */
     int still_ms, idle_ms, deep_ms;     /* since the last use */
-    int lost_hold_ms;           /* after a lock: no IDLE this long */
     int lock_memory_ms;         /* after a lock: no DEEP this long, and IDLE only desk-still */
-    int locked_idle;            /* 1: a locked signal with proximity away may go to IDLE once desk-still */
     int warn_ms;                /* WARN before DEEP */
 } idle_params;
 
@@ -48,7 +45,7 @@ typedef struct {
     .desk_enter_deg = 0.05F, .desk_exit_deg = 0.20F, .creep_max_deg = 2.0F, .desk_confirm_ms = 30000, \
     .imu_stale_ms = 1000, .away_confirm_ms = 30000, \
     .still_ms = 60000, .idle_ms = 120000, .deep_ms = 600000, \
-    .lost_hold_ms = 60000, .lock_memory_ms = 600000, .locked_idle = 0, .warn_ms = 60000 }
+    .lock_memory_ms = 600000, .warn_ms = 60000 }
 
 /* One tg_hub_imu sample: its quaternion and t_us / 1000 */
 typedef struct { float w, x, y, z; } idle_quat;
@@ -65,7 +62,7 @@ typedef struct {
     int flying;                 /* analog's `flying` file: an armed O4 aircraft */
     int recording;              /* record_runs() */
     int hold;                   /* anything else that is use: a menu, popup or console open (ui_busy, popup.lock),
-                                 * a host link session */
+                                 * DJI busy for a reason of its own (a PC on USB) */
 } idle_inputs;
 
 typedef struct {
@@ -84,9 +81,8 @@ typedef struct {
     /* events and inputs */
     int64_t last_use, last_lock, away_since;
     int64_t warn_until;         /* WARN ends here, in DEEP */
-    int prox, locked;
-    unsigned moves, keys, near_edges, lock_edges;   /* counters for the bench log */
-    unsigned warns, warns_cancelled, warns_expired;
+    int prox, locked, hold, recording;
+    unsigned moves, keys, near_edges, lock_edges;   /* for the log */
     void (*expired)(void *ctx); /* called when a WARN runs out, before DEEP: the caller's power-off */
     void *ctx;
 } idle_t;
@@ -98,9 +94,6 @@ int idle_imu(idle_t *d, const idle_sample *s);
 int idle_key(idle_t *d, int64_t t_ms);
 /* Every tick: the new state. A WARN that runs out calls d->expired first. */
 int idle_tick(idle_t *d, const idle_inputs *in);
-/* 1 once lock_memory_ms has gone by without a lock (and since the start, which counts as one): a radio that can no
- * longer hear may be parked only then, as DEEP may only begin then */
-int idle_lock_quiet(const idle_t *d, int64_t now_ms);
 /* 1 while the IMU says desk-still (for logs) */
 int idle_desk(const idle_t *d, int64_t now_ms);
 

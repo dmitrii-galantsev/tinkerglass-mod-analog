@@ -9,11 +9,9 @@ static char g_settings[128];
 #define SERVICE_SETTINGS g_settings
 static _Atomic int g_up = 1000000;      /* ms since the goggles' start */
 #define SERVICE_UP_MS() g_up
-static char g_switch[128];              /* the power test switch */
-#define SERVICE_POWER_SWITCH g_switch
 #define SERVICE_DDR "devfreq"           /* relative to g_dir, the test's working directory */
 #include "../view/service.c"
-#include "../view/power.c"
+#include "../view/ddr.c"
 #include "../view/settings.c"
 #include <pthread.h>
 #include <sys/resource.h>
@@ -22,7 +20,7 @@ static _Atomic int g_arms;      /* an O4 aircraft is armed while a load fails */
 static void file(const char *name, const char *text);
 static _Atomic int g_linked;    /* the hook answers, but the radio went its own way */
 static _Atomic int g_hooked, g_loads, g_stocks, g_load_fails, g_load_ms = 5;
-static _Atomic int g_holds, g_held, g_hold_fails;     /* the radio held in reset: no hook answers until a load or the stock restart */
+static _Atomic int g_holds, g_held, g_hold_fails, g_hold_tries;      /* the radio held in reset: no hook answers until a load or the stock restart */
 static volatile int g_quit;
 static char g_dir[64];
 void logstamp_child(void) {}
@@ -41,7 +39,7 @@ void gfsk_back(void) { g_quiet = 0; }
 static int g_full, g_full_late;         /* a recording's change in DJI's capture; late: made while the radio is put back */
 int capture_full(int on) { const int was = g_full; g_full = on; return was == on ? CAPTURE_OK : CAPTURE_CHANGED; }
 int radio_stock(int wait) { (void)wait; g_late |= g_quiet; g_stocks++; if (g_full_late) g_full = 1; g_hooked = 0; g_held = 0; return 0; }
-int radio_hold(void) { if (g_hold_fails) return -1; g_holds++; g_held = 1; g_hooked = 0; return 0; }
+int radio_hold(void) { g_hold_tries++; if (g_hold_fails) return -1; g_holds++; g_held = 1; g_hooked = 0; return 0; }
 /* The panel's clock */
 static _Atomic int g_backs, g_back_fails;
 int trim_back(void) { g_backs++; return g_back_fails ? -2 : 0; }
@@ -743,12 +741,10 @@ static void audience_that_keeps_alive_is_left_alone(void) {
     end();
 }
 
-/* ---- the radio's park (power_switch.h, load.c radio_hold, power.c) ---- */
-static void power_switch(const char *words) {
-    if (!words) { unlink(g_switch); return; }
-    FILE *f = fopen(g_switch, "w");
-    fputs(words, f);
-    fclose(f);
+/* ---- the radio's park (load.c radio_hold, ddr.c) ---- */
+static void request(int on) {
+    if (on) file(TG_POWER_REQUEST_FILE, "");
+    else gone(TG_POWER_REQUEST_FILE);
 }
 /* exactly this text: "200" is in "2000" too */
 static int is(const char *name, const char *text) { char p[128], b[64]; snprintf(p, sizeof p, "%s/%s", g_dir, name); return get(p, b, sizeof b) >= 0 && !strcmp(b, text); }
@@ -758,18 +754,36 @@ static void sysfs(const char *set) {
     if (mkdir("devfreq/userspace", 0755) && errno != EEXIST) fails++;
     file("devfreq/governor", "userspace\n"); file("devfreq/userspace/set_freq", set); file("devfreq/cur_freq", "4000000000\n");
 }
+#define SET_FREQ "devfreq/userspace/set_freq"
+
+/* Never parked: no handler of ours in front of the crash signals */
+static void on_old_crash(int sig) { (void)sig; _exit(42); }
+static void without_a_park_no_crash_handler(void) {
+    struct sigaction old = { .sa_handler = on_old_crash }, now;
+    sigaction(SIGSEGV, &old, NULL);
+    start(R5, "good");
+    CHECK(until("analog.status", "name=R5"));
+    end();
+    sigaction(SIGSEGV, NULL, &now);
+    CHECK(now.sa_handler == on_old_crash);
+    signal(SIGSEGV, SIG_DFL);
+}
 
 static void park_and_back(void) {
     g_holds = 0;
-    power_switch(NULL);
+    request(0);
     start(R5, "good");
     CHECK(until("analog.status", "name=R5"));
-    power_switch("park\n");
+    request(1);
     CHECK(until("analog.status", "state=parked") && has("analog.status", "channel=R5"));
     CHECK(g_holds == 1 && g_held && g_loads == 1 && g_stocks == 0);
-    power_switch(NULL);
+    request(0);
     CHECK(until("analog.status", "name=R5"));
     CHECK(g_loads == 2 && !g_held && g_stocks == 0);   /* back through the usual load */
+    request(1);                                         /* a second park on the same channel says so again */
+    CHECK(until("analog.status", "state=parked") && g_holds == 2);
+    request(0);
+    CHECK(until("analog.status", "name=R5"));
     file("analog.cmd", "set-mode digital\n");
     pthread_join(T, NULL);
     CHECK(g_rc == 0 && g_stocks == 1 && has("analog.status", "state=digital"));
@@ -777,7 +791,7 @@ static void park_and_back(void) {
 
 static void parked_goggles_leave_for_digital(void) {
     g_holds = 0;
-    power_switch("park");
+    request(1);
     start(R5, "good");
     CHECK(until("analog.status", "state=parked") && g_loads == 1);     /* parked only once the radio was ours */
     file("analog.cmd", R6);                            /* a new channel: still parked, on it */
@@ -786,60 +800,53 @@ static void parked_goggles_leave_for_digital(void) {
     file("analog.cmd", "set-mode digital\n");
     pthread_join(T, NULL);
     CHECK(g_rc == 0 && g_stocks == 1 && !g_held && has("analog.status", "state=digital"));
-    power_switch(NULL);
+    request(0);
+}
+
+static void a_radio_whose_load_failed_is_not_parked(void) {
+    request(1);
+    g_load_fails = 1;                                   /* DJI's service may run after it */
+    start(R5, "good");
+    CHECK(until("analog.status", "state=parked") && g_loads == 2);
+    end();
+    request(0);
 }
 
 static void a_search_unparks(void) {
-    power_switch("park");
+    request(1);
     start(R5, "good");
     CHECK(until("analog.status", "state=parked"));
     file("analog.cmd", "search common\n");
     CHECK(until("analog.status", "searched") && !g_held);
     end();
     CHECK(g_stocks == 1);
-    power_switch(NULL);
+    request(0);
+}
+
+/* the request stays all the while: the Audience is not parked under, and the picture after it is */
+static void the_audience_unparks(void) {
+    g_holds = 0;
+    request(1);
+    start(R5, "good");
+    CHECK(until("analog.status", "state=parked"));
+    file("analog.cmd", "audience start\n");
+    CHECK(until("analog.status", "state=audience") && spawned(1) && !g_held);
+    usleep(50000);
+    CHECK(has("analog.status", "state=audience") && g_holds == 1);
+    file("analog.cmd", "audience stop\n");
+    CHECK(until("analog.status", "state=parked") && g_holds == 2);
+    end();
+    CHECK(g_stocks == 1);
+    request(0);
 }
 
 static void a_stop_while_parked_hands_the_radio_back(void) {
-    power_switch("park");
+    request(1);
     start(R5, "good");
     CHECK(until("analog.status", "state=parked"));
     end();
     CHECK(g_stocks == 1 && !g_held);
-    power_switch(NULL);
-}
-
-static void a_wake_ends_the_park_until_the_switch_is_written_again(void) {
-    g_holds = 0;
-    power_switch("park");
-    start(R5, "good");
-    CHECK(until("analog.status", "state=parked"));
-    file(TG_POWER_WAKE_FILE, "a key\n");
-    CHECK(until("analog.status", "name=R5"));
-    char p[128];
-    snprintf(p, sizeof p, "%s/%s", g_dir, TG_POWER_WAKE_FILE);
-    CHECK(access(p, F_OK) != 0);                        /* taken */
-    usleep(50000);
-    CHECK(has("analog.status", "name=R5") && g_holds == 1);     /* this writing of the switch is used up */
-    power_switch("park");
-    CHECK(until("analog.status", "state=parked") && g_holds == 2);
-    end();
-    CHECK(g_stocks == 1);
-    power_switch(NULL);
-}
-
-static void a_wake_from_before_the_park_does_not_end_it(void) {
-    file(TG_POWER_WAKE_FILE, "a key\n");                /* left from before the service */
-    start(R5, "good");
-    CHECK(until("analog.status", "name=R5"));
-    file(TG_POWER_WAKE_FILE, "a key\n");                /* while the picture runs */
-    usleep(50000);
-    power_switch("park");
-    CHECK(until("analog.status", "state=parked"));
-    usleep(100000);
-    CHECK(has("analog.status", "state=parked"));
-    end();
-    power_switch(NULL);
+    request(0);
 }
 
 static void an_armed_aircraft_is_never_parked_under(void) {
@@ -847,13 +854,13 @@ static void an_armed_aircraft_is_never_parked_under(void) {
     start(R5, "good");
     CHECK(until("analog.status", "name=R5"));
     file("flying", "");
-    power_switch("park");
+    request(1);
     usleep(100000);
     CHECK(g_holds == 0 && has("analog.status", "name=R5"));
     gone("flying");
     CHECK(until("analog.status", "state=parked") && g_holds == 1);
     end();
-    power_switch(NULL);
+    request(0);
 }
 
 static void a_park_released_with_the_list_open_says_paused(void) {
@@ -863,97 +870,70 @@ static void a_park_released_with_the_list_open_says_paused(void) {
     snprintf(p, sizeof p, "%s/%s", g_dir, SERVICE_LIST);
     const int fd = open(p, O_RDWR | O_CREAT | O_CLOEXEC, 0644);
     CHECK(flock(fd, LOCK_EX) == 0 && until("analog.status", "state=paused"));
-    power_switch("park");
+    request(1);
     CHECK(until("analog.status", "state=parked"));
-    power_switch(NULL);
+    request(0);
     CHECK(until("analog.status", "state=paused"));
     close(fd);
     CHECK(until("analog.status", "name=R5"));
     end();
 }
 
-static void the_detector_s_request_parks_and_its_end_unparks(void) {
-    g_holds = 0;
-    start(R5, "good");
-    CHECK(until("analog.status", "name=R5"));
-    file(TG_POWER_REQUEST_FILE, "park ddr\n");
-    CHECK(until("analog.status", "state=parked") && g_holds == 1);
-    gone(TG_POWER_REQUEST_FILE);
-    CHECK(until("analog.status", "name=R5") && !g_held);
-    end();
-    CHECK(g_stocks == 1);
-}
-
 static void a_radio_that_cannot_be_held_keeps_its_picture(void) {
     g_holds = 0;
+    g_hold_tries = 0;
     g_hold_fails = 1;
     start(R5, "good");
     CHECK(until("analog.status", "name=R5"));
     const int loads = g_loads;
-    power_switch("park");
+    request(1);
     usleep(100000);
-    CHECK(has("analog.status", "name=R5") && g_loads == loads && g_holds == 0);    /* one try, then the picture again */
-    power_switch(NULL);
+    CHECK(has("analog.status", "name=R5") && g_loads == loads && g_hold_tries == 1);       /* one try, then the picture again */
+    request(0);
     usleep(30000);
     g_hold_fails = 0;
-    power_switch("park");
+    request(1);
     CHECK(until("analog.status", "state=parked"));
     end();
-    power_switch(NULL);
+    request(0);
 }
 
 static void a_park_lowers_ddr_and_puts_it_back(void) {
     sysfs("undefined\n");                               /* as after a boot: the value to put back is cur_freq's */
-    power_switch("park ddr");
+    request(1);
     start(R5, "good");
     CHECK(until("analog.status", "state=parked"));
-    CHECK(until_is("devfreq/userspace/set_freq", "2000000000\n") && has(TG_POWER_DDR_SAVED, "4000000000"));
-    power_switch("park");                               /* ddr alone goes back */
-    CHECK(until_is("devfreq/userspace/set_freq", "4000000000\n") && !has(TG_POWER_DDR_SAVED, ""));
-    power_switch("park ddr");
-    CHECK(until_is("devfreq/userspace/set_freq", "2000000000\n"));
-    power_switch(NULL);                                 /* released: back before the picture */
-    CHECK(until("analog.status", "name=R5") && is("devfreq/userspace/set_freq", "4000000000\n"));
-    power_switch("park ddr");                           /* and on the way out */
-    CHECK(until_is("devfreq/userspace/set_freq", "2000000000\n"));
-    file("analog.cmd", "set-mode digital\n");
+    CHECK(until_is(SET_FREQ, "2000000000\n") && has(TG_POWER_DDR_SAVED, "4000000000"));
+    request(0);                                         /* released: back before the picture */
+    CHECK(until("analog.status", "name=R5") && is(SET_FREQ, "4000000000\n") && !has(TG_POWER_DDR_SAVED, ""));
+    request(1);                                         /* a second park lowers it again */
+    CHECK(until_is(SET_FREQ, "2000000000\n"));
+    file("analog.cmd", "set-mode digital\n");           /* and on the way out */
     pthread_join(T, NULL);
-    CHECK(is("devfreq/userspace/set_freq", "4000000000\n") && !has(TG_POWER_DDR_SAVED, "") && g_stocks == 1);
-    power_switch(NULL);
+    CHECK(is(SET_FREQ, "4000000000\n") && !has(TG_POWER_DDR_SAVED, "") && g_stocks == 1);
+    request(0);
 }
 
-static void ddr_waits_for_the_park(void) {
+/* A real fault while parked with DDR down: DDR back, then the handler that was there before, with the fault's siginfo */
+static void on_old_fault(int sig, siginfo_t *info, void *uc) { (void)sig; (void)uc; _exit(info->si_code == SEGV_MAPERR ? 42 : 43); }
+static void a_crash_while_parked_puts_ddr_back_and_chains(void) {
     sysfs("4000000000\n");
-    power_switch("ddr");
-    start(R5, "good");
-    CHECK(until("analog.status", "name=R5"));
-    usleep(50000);
-    CHECK(is("devfreq/userspace/set_freq", "4000000000\n"));
-    end();
-    power_switch(NULL);
-}
-
-/* A crash: DDR back, then the handler that was there before runs */
-static void on_old_crash(int sig) { (void)sig; _exit(42); }
-static void a_crash_puts_ddr_back_and_chains(void) {
-    sysfs("4000000000\n");
+    request(1);
     const pid_t p = fork();
     if (p == 0) {
-        struct sigaction old = { .sa_handler = on_old_crash };
+        struct sigaction old = { .sa_sigaction = on_old_fault, .sa_flags = SA_SIGINFO };
         sigaction(SIGSEGV, &old, NULL);
-        snprintf(F.ddr, sizeof F.ddr, "%s/%s", g_dir, TG_POWER_DDR_SAVED);
-        power_clock_init(POWER_CLK_DDR, "devfreq/governor", "devfreq/userspace/set_freq", "devfreq/cur_freq", F.ddr,
-                         "/proc/sys/kernel/random/boot_id", TG_POWER_DDR_HZ);
-        if (power_down(POWER_CLK_DDR) != 0) _exit(1);
-        crash_path();
-        raise(SIGSEGV);
+        start(R5, "good");
+        if (!until_is(SET_FREQ, "2000000000\n")) _exit(1);
+        *(volatile int *)(uintptr_t)16 = 0;
         _exit(2);
     }
     int st = 0;
     waitpid(p, &st, 0);
     CHECK(WIFEXITED(st) && WEXITSTATUS(st) == 42);
-    CHECK(is("devfreq/userspace/set_freq", "4000000000\n"));
+    CHECK(is(SET_FREQ, "4000000000\n"));
     gone(TG_POWER_DDR_SAVED);
+    request(0);
 }
 
 static void a_killed_service_s_ddr_goes_back(void) {
@@ -964,7 +944,7 @@ static void a_killed_service_s_ddr_goes_back(void) {
     file(TG_POWER_DDR_SAVED, saved);
     start(R5, "good");
     CHECK(until("analog.status", "name=R5"));
-    CHECK(is("devfreq/userspace/set_freq", "4000000000\n") && !has(TG_POWER_DDR_SAVED, ""));
+    CHECK(is(SET_FREQ, "4000000000\n") && !has(TG_POWER_DDR_SAVED, ""));
     end();
 }
 
@@ -978,7 +958,6 @@ int main(int argc, char **argv) {
     setenv("SETTINGS", g_settings, 1);
     snprintf(g_panel, sizeof g_panel, "%s/panel", g_dir);
     setenv("PANEL", g_panel, 1);
-    snprintf(g_switch, sizeof g_switch, "%s/power-switch", g_dir);
     if (chdir(g_dir) != 0) return 1;
     giving_up_keeps_unknown_keys(); service_lines_have_a_stamp();
     log_stays_small(); log_stays_small_while_viewing(); linked_radio_is_loaded_again(); no_command_is_lost(); half_a_command_is_taken_back(); giving_up_spares_a_newer_choice(); an_armed_aircraft_keeps_its_radio(); nor_is_it_taken_by_a_second_try(); commands(); view_retune_leave(); a_clock_that_stays_is_no_reason_to_stop(); search_then_choose(); live_spectrum_then_choose(); live_spectrum_no_ipc_keeps_mode(); live_spectrum_stops_when_requester_gone(); crashes_end_in_digital(); hang_is_restarted();
@@ -990,12 +969,11 @@ int main(int argc, char **argv) {
     audience_picks_a_channel(); a_new_channel_ends_the_audience(); audience_returns_to_the_remembered_channel();
     audience_without_samples_gets_a_fresh_radio(); audience_that_dies_is_a_failure();
     audience_that_hangs_is_restarted(); audience_that_keeps_alive_is_left_alone();
-    park_and_back(); parked_goggles_leave_for_digital(); a_search_unparks(); a_stop_while_parked_hands_the_radio_back();
-    a_wake_ends_the_park_until_the_switch_is_written_again(); the_detector_s_request_parks_and_its_end_unparks();
-    a_wake_from_before_the_park_does_not_end_it(); an_armed_aircraft_is_never_parked_under();
-    a_park_released_with_the_list_open_says_paused();
-    a_radio_that_cannot_be_held_keeps_its_picture(); a_park_lowers_ddr_and_puts_it_back(); ddr_waits_for_the_park();
-    a_killed_service_s_ddr_goes_back(); a_crash_puts_ddr_back_and_chains();
+    without_a_park_no_crash_handler(); a_crash_while_parked_puts_ddr_back_and_chains();   /* before this process parks: the handler goes in once */
+    park_and_back(); parked_goggles_leave_for_digital(); a_radio_whose_load_failed_is_not_parked(); a_search_unparks();
+    the_audience_unparks(); a_stop_while_parked_hands_the_radio_back(); an_armed_aircraft_is_never_parked_under();
+    a_park_released_with_the_list_open_says_paused(); a_radio_that_cannot_be_held_keeps_its_picture();
+    a_park_lowers_ddr_and_puts_it_back(); a_killed_service_s_ddr_goes_back();
     CHECK(log_starts > 0 && log_starts == log_stops);
     char c[100];
     snprintf(c, sizeof c, "rm -rf %s", g_dir);

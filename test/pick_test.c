@@ -13,7 +13,7 @@ static char g_settings[128];
 #define SERVICE_SETTINGS g_settings
 #include "../view/service.c"
 #include "../view/settings.c"
-#include "../view/power.c"
+#include "../view/ddr.c"
 #include <pthread.h>
 
 static int fails;

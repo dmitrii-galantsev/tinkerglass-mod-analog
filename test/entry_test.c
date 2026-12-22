@@ -26,8 +26,6 @@ int stock_ui_analog(void) { return fake_analog; }
 int stock_ui_flying(void) { return 0; }
 void stock_ui_set(int analog, int connecting, int hud_battery, const char *message) { (void)analog; (void)connecting; (void)hud_battery; (void)message; }
 void stock_ui_refuse_later(const char *why) { (void)why; }
-void power_watch_start(const tg_host *host, const char *analog_dir) { (void)host; (void)analog_dir; }
-void power_watch_step(int analog, const char *status) { (void)analog; (void)status; }
 static int posted = -1;
 static void (*queued)(void *);
 static void *queued_arg;
@@ -52,6 +50,8 @@ static int fake_cfg_get(const char *mod, const char *key, char *out, int n)
     return strcmp(key, "auto_rec") ? -1 : snprintf(out, (size_t)n, "%s", fake_auto_rec);
 }
 static void fake_log(int level, const char *f, ...) { (void)level; (void)f; }
+void power_watch_start(const tg_host *host, const char *analog_dir) { (void)host; (void)analog_dir; }
+void power_watch_step(int analog, const char *status) { (void)analog; (void)status; }
 
 static int toggled[2];
 static void *toggled_self;

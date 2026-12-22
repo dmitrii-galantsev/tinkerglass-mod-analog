@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 /* idle_test: synthetic traces through the detector, 100 Hz attitude and a 250 ms tick, as on the goggles.
- * Noise figures are Fox Hunt's measurements on the goggles (archive a8fc113b, mods/foxhunt/README.md): yaw noise
- * 0.001 degree rms over 1 s, pitch and roll within 0.12 degree over 5 minutes, yaw creep up to 0.43 deg/s. */
+ * Noise figures are the hub's head attitude measured on Goggles 3: yaw noise 0.001 degree rms over 1 s, pitch and roll
+ * within 0.12 degree over 5 minutes, yaw creep up to 0.43 deg/s. */
 #include "../idle.h"
 
 #include <math.h>
@@ -39,7 +39,7 @@ static idle_quat to_quat(const ypr *a)
                         .y = (float)((cr * sp * cy) + (sr * cp * sy)), .z = (float)((cr * cp * sy) - (sr * sp * cy)) };
 }
 
-enum head_kind { H_NONE, H_DESK, H_DESK_CREEP, H_WORN_CALM, H_WORN_FROZEN, H_MOVING, H_DESK_HALF_RATE };
+enum head_kind { H_NONE, H_DESK, H_DESK_CREEP, H_DESK_FAST_CREEP, H_WORN_CALM, H_WORN_FROZEN, H_MOVING, H_DESK_HALF_RATE };
 
 /* The attitude at t seconds; 0: no sample at this step */
 static int head(enum head_kind kind, ypr *a, double t)
@@ -52,6 +52,7 @@ static int head(enum head_kind kind, ypr *a, double t)
     case H_DESK: return 1;
     case H_DESK_HALF_RATE: return llround(t * HZ) % 2 == 0;
     case H_DESK_CREEP: a->yaw += 0.43 * t; return 1;
+    case H_DESK_FAST_CREEP: a->yaw += 1.2 * t; return 1;      /* 2.4 degrees a window: over creep_max, under move_deg */
     case H_WORN_FROZEN: return 1;           /* the worst case: a tracker that holds a living head as still as a desk */
     case H_WORN_CALM:
         /* breathing, sway and the pulse (in-ear BCG peaks at 0.03 deg/s, arXiv 2501.06744) */
@@ -77,6 +78,7 @@ typedef struct {
     int flying;
     int recording;
     int hold;
+    double recording_to, hold_to;   /* > 0: recording, or a hold, until then */
     double key_at[4];
     double head_switch_at;          /* > 0: then head2 */
     double prox_near_at;            /* > 0: proximity near from then on */
@@ -127,6 +129,8 @@ static idle_inputs inputs(const scene *s, long i)
                        .hold = s->hold };
     in.locked = (s->lock_to > 0 && t >= s->lock_from && t < s->lock_to) || (s->lock_at > 0 && t >= s->lock_at);
     in.flying = s->flying || (s->flying_at > 0 && t >= s->flying_at);
+    in.recording = s->recording || t < s->recording_to;
+    in.hold = s->hold || t < s->hold_to;
     if (s->prox_near_at > 0 && t >= s->prox_near_at) {
         in.prox = IDLE_PROX_NEAR;
         return in;
@@ -160,6 +164,12 @@ static void record_tick(result *r, const scene *s, const idle_inputs *in, int st
     }
     if (in->locked && st == IDLE_ACTIVE && r->active_after_lock < 0) {
         r->active_after_lock = t - s->lock_from;
+    }
+    if (r->prev == IDLE_WARN && st == IDLE_DEEP) {
+        r->expired++;
+    }
+    if (r->prev == IDLE_WARN && st < IDLE_WARN) {
+        r->cancelled++;
     }
     if (st == IDLE_WARN && r->prev != IDLE_WARN) {
         g_steps_skipped += r->prev != IDLE_IDLE;
@@ -198,8 +208,6 @@ static result run(const scene *s, double seconds)
         record_tick(&r, s, &in, idle_tick(&d, &in));
     }
     r.end_state = d.state;
-    r.cancelled = d.warns_cancelled;
-    r.expired = d.warns_expired;
     r.why = d.why;
     return r;
 }
@@ -275,9 +283,6 @@ static void worn_with_signal(void)
     s.lock_to = 1e9;
     result r = run(&s, 1800);
     CHECK(r.max_state == IDLE_STILL, "signal, proximity falsely away, frozen head: STILL at most, got %s", IDLE_STATE_NAME[r.max_state]);
-    s.p.locked_idle = 1;
-    r = run(&s, 1800);
-    CHECK(r.max_state == IDLE_IDLE, "locked_idle=1 lets that case reach IDLE (why it is off), got %s", IDLE_STATE_NAME[r.max_state]);
 
     /* the signal goes in flight (range edge), proximity falsely away, calm head: no IDLE for 10 min */
     s = base();
@@ -287,11 +292,11 @@ static void worn_with_signal(void)
     s.lock_to = 300;
     r = run(&s, 899);
     CHECK(r.max_state == IDLE_STILL, "signal lost, false away, calm head: STILL for lock_memory, got %s", IDLE_STATE_NAME[r.max_state]);
-    /* the same with a frozen tracker: IDLE after lost_hold + idle_ms, DEEP only after lock_memory */
+    /* the same with a frozen tracker: IDLE idle_ms after the loss, DEEP only after lock_memory */
     s.head = H_WORN_FROZEN;
     r = run(&s, 1200);
-    CHECK(r.first[IDLE_IDLE] >= 300 + 60 - 0.3 && r.first[IDLE_DEEP] >= 300 + 600 - 0.3,
-          "signal lost, frozen: IDLE >= 360 s, DEEP >= 900 s, got %.2f %.2f", r.first[IDLE_IDLE], r.first[IDLE_DEEP]);
+    CHECK(NEAR(r.first[IDLE_IDLE], 300 + 120, 0.3) && r.first[IDLE_DEEP] >= 300 + 600 - 0.3,
+          "signal lost, frozen: IDLE at 420 s, DEEP >= 900 s, got %.2f %.2f", r.first[IDLE_IDLE], r.first[IDLE_DEEP]);
 }
 
 static void signal_while_idle(void)
@@ -456,6 +461,16 @@ static void edges(void)
     r = run(&s, 700);
     CHECK(r.first[IDLE_WARN] >= 625, "a gap resets the desk: WARN after a new confirmation, got %.2f", r.first[IDLE_WARN]);
 
+    /* away from the start, short tiers: IDLE only once away has lasted away_confirm */
+    s = base();
+    s.head = H_DESK;
+    s.prox = IDLE_PROX_AWAY;
+    s.p.still_ms = 5000;
+    s.p.idle_ms = 10000;
+    s.p.lock_memory_ms = 10000;
+    r = run(&s, 60);
+    CHECK(NEAR(r.first[IDLE_IDLE], 30, 0.3), "away from the start: IDLE when away is confirmed at 30 s, got %.2f", r.first[IDLE_IDLE]);
+
     /* away for 20 s when IDLE is due, near around it: away is not confirmed, never IDLE */
     s = base();
     s.head = H_DESK;
@@ -483,6 +498,41 @@ static void edges(void)
     r = run(&s, 2000);
     CHECK(r.first[IDLE_IDLE] >= 1800 + 120 - 0.3, "a long worn flight: IDLE 120 s after it ends, got %.2f", r.first[IDLE_IDLE]);
 
+    /* a recording, a hold or a lock off the face that ends is use: IDLE comes idle_ms after the end */
+    static const char *const ENDS[] = { "a recording", "a hold", "a lock" };
+    for (int k = 0; k < 3; k++) {
+        s = base();
+        s.head = H_DESK;
+        s.prox = IDLE_PROX_AWAY;
+        if (k == 0) {
+            s.recording_to = 600;
+        }
+        if (k == 1) {
+            s.hold_to = 600;
+        }
+        if (k == 2) {
+            s.lock_to = 600;
+        }
+        r = run(&s, 900);
+        CHECK(NEAR(r.first[IDLE_IDLE], 720, 0.3), "%s that ends at 600 s: IDLE at 720 s, got %.2f",
+              ENDS[k], r.first[IDLE_IDLE]);
+    }
+
+    /* worn 30 min with a tracker that reads desk-still, then taken off: taking them off is use, IDLE idle_ms later */
+    s = base();
+    s.head = H_WORN_FROZEN;
+    s.prox_away_from = 1800;
+    s.prox_away_to = 1e9;
+    r = run(&s, 2000);
+    CHECK(NEAR(r.first[IDLE_IDLE], 1800 + 120, 0.3), "taken off at 1800 s: IDLE at 1920 s, got %.2f", r.first[IDLE_IDLE]);
+
+    /* a yaw creep past creep_max is no desk: away, IDLE at most */
+    s = base();
+    s.head = H_DESK_FAST_CREEP;
+    s.prox = IDLE_PROX_AWAY;
+    r = run(&s, 900);
+    CHECK(r.max_state == IDLE_IDLE, "a fast creep: IDLE at most, got %s", IDLE_STATE_NAME[r.max_state]);
+
     /* the inputs allow DEEP while the state is STILL: one step to IDLE, not WARN */
     idle_t d;
     const idle_params p = IDLE_PARAMS_DEFAULT;
@@ -500,6 +550,37 @@ static void edges(void)
     CHECK(idle_tick(&d, &in) == IDLE_IDLE, "STILL steps to IDLE, not WARN");
 }
 
+static idle_quat pitch_deg(double deg)
+{
+    const double h = deg * PI / 360.0;
+    return (idle_quat){ .w = (float)cos(h), .y = (float)sin(h) };
+}
+
+/* Quiet windows that alternate with windows between the two tilt limits never add up to a desk */
+static void hysteresis(void)
+{
+    const idle_params p = IDLE_PARAMS_DEFAULT;
+    idle_t d;
+    idle_init(&d, &p, 0);
+    int desk = 0;
+    int deepest = IDLE_ACTIVE;
+    for (int64_t t = 10; t <= 1200000; t += 10) {
+        const int64_t in_win = (t - 10) % 4000;         /* windows are 2 s from the first sample at 10 ms */
+        const double tilt = in_win >= 2500 && in_win < 3500 ? 0.1 : 0.0;      /* every second window: 0.1 degree */
+        const idle_sample smp = { .t_ms = t, .q = pitch_deg(tilt) };
+        idle_imu(&d, &smp);
+        if (t % 250) {
+            continue;
+        }
+        const idle_inputs in = { .now_ms = t, .prox = IDLE_PROX_UNKNOWN };
+        const int st = idle_tick(&d, &in);
+        deepest = st > deepest ? st : deepest;
+        desk |= idle_desk(&d, t);
+    }
+    CHECK(!desk && deepest == IDLE_STILL, "alternating quiet and in-between windows: no desk, STILL at most, got desk %d, %s", desk,
+          IDLE_STATE_NAME[deepest]);
+}
+
 int main(void)
 {
     desk_still();
@@ -511,6 +592,7 @@ int main(void)
     imu_and_guards();
     warn_before_deep();
     edges();
+    hysteresis();
     CHECK(g_steps_skipped == 0, "in every run WARN came only from IDLE and DEEP only from WARN, %d times not", g_steps_skipped);
     printf("%s: %d checks, %d failed\n", g_fail ? "FAIL" : "ok", g_checks, g_fail);
     return g_fail != 0;
