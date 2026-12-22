@@ -45,6 +45,7 @@
     "hides the O4 link, what the OSD shows of an aircraft and the connection messages while analog is on",
     "moves the panel's pixel clock by up to 250 millionths (Goggles N3: 0.13 %) through /dev/mem while an analog picture is shown, so that the panel follows the camera, and puts it back after",
     "keeps the goggles awake while analog is on",
+    "with Power save or Power off after set, parks the radio when unused, and switches the goggles off after a 60 s warning",
     "answers DJI's repeated question for the last O4 background clip from memory while analog is on, which saves CPU",
     "ignores the double tap for DJI's camera view while analog is on, and closes the view before analog starts",
     "adds an Analog FPV page to the tinkerglass console's Mods, the channel list first, and a row on its Home",
@@ -62,11 +63,17 @@
         "capture.c",
         "clip_poll.c",
         "entry.c",
+        "idle.c",
         "movtime.c",
         "playback.c",
+        "power_off.c",
+        "power_watch.c",
         "record.c",
         "see_through.c",
         "stock_ui.c"
+      ],
+      "libs": [
+        "m"
       ]
     },
     "bins": {
@@ -256,6 +263,44 @@
       "default": true,
       "live": true,
       "help": "All four antennas: offloads 4-antenna combining onto the radio's idle 624 MHz CP core, which leaves the goggles' own cores more idle. The picture has the same quality and comes a little later (estimated under 1 ms). Falls back automatically if unavailable. Off: the Goggles 3's antennas in the headband are not used. The picture starts again within a second."
+    },
+    "power_save": {
+      "type": "enum",
+      "label": "Power save",
+      "default": "Off",
+      "options": [
+        "Off",
+        "1 min",
+        "5 min",
+        "10 min"
+      ],
+      "live": true,
+      "help": "Experimental. Unused this long and without a signal for as long, the picture ends and the radio parks with the memory clock lowered. A key, a move or putting the goggles on brings the picture back. Off: no park."
+    },
+    "power_off": {
+      "type": "enum",
+      "label": "Power off after",
+      "default": "Off",
+      "options": [
+        "Off",
+        "5 min",
+        "10 min",
+        "15 min",
+        "30 min"
+      ],
+      "live": true,
+      "help": "Experimental. Unused this long, the goggles switch off as their power button does, never sooner than 1 min after the time set for Power save. A warning of soft clicks fills the last minute; any use cancels it. Off: never."
+    },
+    "power_volume": {
+      "type": "int",
+      "label": "Warning volume",
+      "default": 50,
+      "min": 0,
+      "max": 200,
+      "step": 10,
+      "unit": "%",
+      "live": true,
+      "help": "Loudness of the warning's clicks; 100 % is a stock button click, whatever the Sounds mod is set to. A change plays one click. 0: silent, and then the goggles never switch off."
     }
   },
   "menu": [

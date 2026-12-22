@@ -270,19 +270,24 @@ static int power_on(const char *pin) {
     return off;
 }
 
-static int reset(int ms) {
+/* hold: the line stays low, the radio out of its firmware and off USB */
+static int reset_line(int ms, int hold) {
     int fd = open(RESET, O_WRONLY | O_CLOEXEC);
     if (fd < 0) return fail("%s: %s", RESET, strerror(errno));
     int ok = write(fd, "0", 1) == 1;
-    if (power_on(POWER_1) | power_on(POWER_2)) fprintf(stderr, "radio: its power was off\n");
-    usleep(20000);
-    ok &= write(fd, "1", 1) == 1;
+    if (!hold) {
+        if (power_on(POWER_1) | power_on(POWER_2)) fprintf(stderr, "radio: its power was off\n");
+        usleep(20000);
+        ok &= write(fd, "1", 1) == 1;
+    }
     close(fd);
     /* the kernel notices a little later; until then the old device is still listed */
     char path[64];
     for (int i = 0; i < ms / 20 && usb_find(0x2ca3, 0x1020, path); i++) usleep(20000);
     return ok ? 0 : -1;
 }
+
+static int reset(int ms) { return reset_line(ms, 0); }
 
 #if TG_FOUR_ENABLE
 /* All four receivers on (contract.json, "four"; by LAP87, from Raven). The branch into the new code comes last. */
@@ -463,6 +468,8 @@ int radio_stock(int wait) {
     close(fd);
     return 0;
 }
+
+int radio_hold(void) { return reset_line(1000, 1); }
 
 int radio_load(const char *path, const volatile int *stop) {
     size_t n, cp_n = 0;
