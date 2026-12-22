@@ -84,6 +84,20 @@ Every picture also writes `radio.log` beside `analog.status`: every 10 s the fie
 the samples lost to the ring and to pauses, the fields with rows that came too late for the panel (clear and noisy
 ones apart), and each break of the stream with how long it was silent.
 
+### Power save
+
+While an empty `power-want` is in the analog dir, the service parks the radio: the picture ends and the radio is held
+in reset, out of its firmware and off USB, with DJI's radio service still stopped; DDR goes from 4 to 2 GHz
+(`userspace` governor only, one blanked frame each way). Home says Radio parked. When the file goes, the picture comes
+back through the usual radio load. A new channel keeps the park; a search, an armed O4 aircraft and leaving analog end
+it, and leaving analog hands DJI its radio as always. DDR goes back before the picture, on every way out of the
+service, in its crash handler, and after a killed service at the next start in the same boot. The service logs to
+`service.log` (`park:`, `power: ddr:`).
+
+On the Goggles 3 with noise on the antennas (battery full, the meter on the USB input): 5.92 W with the panels on,
+5.55 W with them off (DJI turns them off when the goggles are off the face), 4.18 W parked and 4.03 W parked with DDR
+at 2 GHz.
+
 ### Gain
 
 The hook looks at each frame (0.26 ms with all four antennas, else 0.53) and writes the gain register of the radio chips itself
@@ -278,12 +292,14 @@ In the mod's data folder (`analog_dir` in [contract/device.json](https://github.
 | `service.lock`, `list.lock` | service; list, playback | one service; the picture pauses while the second one is held |
 | `flying` | the preload | there while an O4 aircraft is armed: the list and the service leave the radio alone |
 | `files.lock` | whoever changes `analog.cmd` or `analog.conf` | held for the change ([files_lock.h](files_lock.h)) |
+| `power-want` | by hand | there, the service parks the radio ([Power save](#power-save)) |
+| `ddrfreq.saved` | service | while DDR is lowered: the boot and the rate to put back |
 
 In the mod's run folder (`run/analog/`):
 
 | File | Who writes | What |
 |---|---|---|
-| `status` | the preload's entry worker | Home's row, card, LIVE line and pill ([docs/mods.md](https://github.com/tinkerglass-org/tinkerglass/blob/main/docs/mods.md), Home): off (grey, the remembered channel), starting or searching (amber), a search done or the list open (blue), a picture (green: channel, standard, signal), no video (amber), the service gave up (red) |
+| `status` | the preload's entry worker | Home's row, card, LIVE line and pill ([docs/mods.md](https://github.com/tinkerglass-org/tinkerglass/blob/main/docs/mods.md), Home): off (grey, the remembered channel), starting or searching (amber), a search done, the list open or the radio parked (blue), a picture (green: channel, standard, signal), no video (amber), the service gave up (red) |
 | `service.log` | service and its children | what they print, emptied at 256 KiB; the console's Logs shows it as Analog |
 
 Live Spectrum snapshots travel over a RAM-only abstract-namespace `AF_UNIX` `SOCK_DGRAM` socket bound by `channels` (no files written in `run/analog/` during continuous sweeps).
@@ -337,13 +353,16 @@ ANALOG row stays after DJI's rows, with a copy of the first aircraft tile that i
   picture that died or was killed and on every way back to digital. After a killed service it stays, within that
   range, until the next picture starts, or a power cycle; so it does where the service cannot reach it, which it says
   in its log.
+- **A park ends with analog.** A parked radio is held in reset only while analog is on and no O4 aircraft is armed;
+  every way out of analog restarts it with DJI's firmware. DDR goes back on every way out of the service, and after a
+  killed one at the next service's start.
 - No writes to `/system`, `/vendor` or any partition.
 
 ## Build and test
 
 ```sh
 ./tg dev build --only=analog
-npx tsx --test mods/analog/test/*.test.ts      # rows, list, entry, service, picture, panel, antennas, gain
+npx tsx --test mods/analog/test/*.test.ts      # rows, list, entry, service, picture, panel, antennas, gain, power
 ./tg dev push --mods=analog                    # RAM install; a reboot undoes it
 ./tg logs --mod=analog                         # expect "installed: ANALOG added to Select Aircraft"
 ```

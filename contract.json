@@ -238,6 +238,14 @@
     "most_ppm": 250
   },
 
+  "power": {
+    "$comment": "Power save (view/service.c, view/ddr.c, README.md \"Power save\"). ddr_devfreq: 0.8, 2, 3.2 and 4 GHz on Goggles 3, 4 GHz by DJI; at 0.8 GHz the display underflows. ddr_hz 0: no value known.",
+    "request_file": "power-want",
+    "ddr_devfreq": "/sys/class/devfreq/scmi_dev.3",
+    "ddr_hz": { "zv902": 2000000000, "zv300": 0 },
+    "ddr_saved": "ddrfreq.saved"
+  },
+
   "paths": {
     "$comment": "Where the analog service binary is installed (entry.c g_view). zv902: relative to the mod's files dir in the versioned layout. zv300 (flat enforcing backend): the flat /vendor file, because dji_services cannot execute files under /data.",
     "view_bin": { "zv902": "bin/analog_view", "zv300": "/vendor/tg_analog_analog_view" }
