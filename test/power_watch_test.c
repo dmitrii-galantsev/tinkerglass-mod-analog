@@ -542,6 +542,32 @@ static void late_worker(void)
     CHECK(g_offs == 0 && count("not heard whole (clicks missing)") == 1, "a stall over the last beep: no power-off (offs %d, clicks %d)",
           g_offs, count("power: warning beep "));
     end();
+    begin("Off", "5 min");
+    desk(298.1, 0);
+    stall(3);                           /* only the last beep's second click is lost */
+    desk(10, 0);
+    CHECK(g_offs == 0 && count("power: warning beep ") == 19, "one click missing: no power-off (offs %d, clicks %d)", g_offs,
+          count("power: warning beep "));
+    end();
+}
+
+/* 25 days without use end the detector's INT_MAX wait: Off still switches nothing off, a whole warning before or not */
+static void off_for_weeks(void)
+{
+    begin("Off", "5 min");
+    desk(310, 0);
+    CHECK(g_offs == 1, "a whole warning, and off");
+    g_offs = 0;
+    set("1 min", "Off");
+    desk(120, 0);
+    clear_log();
+    pthread_mutex_lock(&g_mu);
+    g_idle.last_use -= INT_MAX;
+    g_idle.last_lock -= INT_MAX;
+    pthread_mutex_unlock(&g_mu);
+    desk(70, 0);
+    CHECK(g_offs == 0 && count("power: deep (") == 1, "Power off after Off: never (offs %d)", g_offs);
+    end();
 }
 
 /* A request file that cannot be removed: asked again every round, said once, and gone once it can be */
@@ -767,6 +793,7 @@ int main(void)
     bench();
     direct();
     late_worker();
+    off_for_weeks();
     stuck_request();
     missing_getters();
 

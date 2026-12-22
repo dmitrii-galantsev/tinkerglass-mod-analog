@@ -563,7 +563,7 @@ static void detector_said(int state, int prox, int64_t now)
     }
     if (T.last == IDLE_WARN && state == IDLE_DEEP) {
         warn_stop("ran out");
-        g_off_due = 1;
+        g_off_due = T.set.off > 0;      /* Off is INT_MAX ms to the detector (tiers), which is 25 days, not never */
     }
     if (T.last == IDLE_WARN && state != IDLE_DEEP) {
         char how[64];
