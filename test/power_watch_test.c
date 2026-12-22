@@ -1,6 +1,6 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
-/* The UI side of power saving on a clock of its own: the goggles on a desk, power_save Off, Log or On, the test
- * switch's warn. Only a whole WARN with power_save On may reach the power-off. */
+/* The UI side of power saving on a clock of its own: the goggles on a desk, Power save and Power off after at Off or a
+ * time, Warning volume, the test switch. Only a whole, heard WARN with Power off after set may reach the power-off. */
 #include <fcntl.h>
 #include <math.h>
 #include <stdarg.h>
@@ -25,14 +25,16 @@ static int fake_off(const tg_host *h)
 static char g_switch[64] = "/nonexistent";
 
 /* DJI's buzzer and proximity getters, as the test sets them */
-static int g_buzzer = 1, g_plays, g_prox_on, g_prox_away;
-static int fake_play(unsigned int id, const char *wav, _Bool sync, unsigned int n)
+static int g_buzzer = 1, g_plays, g_duty, g_prox_on, g_prox_away, g_wraps;
+static int g_mgr;
+static void *fake_instance(void) { return &g_mgr; }
+static int fake_play_back(void *mgr, int hz, int duty, int ms)
 {
-    (void)id;
-    (void)wav;
-    (void)sync;
-    (void)n;
+    (void)mgr;
+    (void)hz;
+    (void)ms;
     g_plays++;
+    g_duty = duty;
     return 0;
 }
 static int g_prox_reads, g_syms, g_prox_missing, g_prox_syms;
@@ -49,8 +51,11 @@ static void *fake_sym(const char *name)
         g_prox_syms++;
         return NULL;
     }
-    if (!strcmp(name, "buzzer_play") && g_buzzer) {
-        return (void *)fake_play;
+    if (!strcmp(name, "_ZN13BuzzerManager11getInstanceEv") && g_buzzer) {
+        return (void *)fake_instance;
+    }
+    if (!strcmp(name, "_ZN13BuzzerManager8playBackEiii") && g_buzzer) {
+        return (void *)fake_play_back;
     }
     if (!strcmp(name, "gls_sysmode_get_proximity_enabled")) {
         return (void *)fake_prox_enabled;
@@ -61,6 +66,7 @@ static void *fake_sym(const char *name)
     return NULL;
 }
 #define POWER_WATCH_SYM(name) fake_sym(name)
+#define POWER_WATCH_SOUNDS_WRAPS() g_wraps
 static char g_dir[64];                  /* the analog dir and the run dir */
 #define POWER_WATCH_RUN g_dir
 static unsigned g_client = 0x1c00;      /* contract power.sysmode_client: 0 on the Goggles N3 */
@@ -84,7 +90,8 @@ static int g_fail, g_checks;
 
 static char g_log[1 << 20];
 static size_t g_log_n;
-static const char *g_mode = "Off";
+static const char *g_park = "Off", *g_off = "Off";
+static int g_vol = 50;
 
 static void fake_log(char level, const char *component, const char *fmt, ...)
 {
@@ -101,16 +108,33 @@ static void fake_log(char level, const char *component, const char *fmt, ...)
     }
 }
 
-static const char *g_sound = "Wood";
+static const char *g_sound = "Wood", *g_sounds_all = "1";
+static int g_sounds_vol = 50;
 static int fake_cfg(const char *mod, const char *key, char *out, int outlen)
 {
+    const size_t n = (size_t)outlen;
     if (mod && !strcmp(mod, "sounds") && !strcmp(key, "sound")) {
-        return snprintf(out, (size_t)outlen, "%s", g_sound);
+        return snprintf(out, n, "%s", g_sound);
     }
-    if (mod || strcmp(key, "power_save") != 0) {
+    if (mod && !strcmp(mod, "sounds") && !strcmp(key, "all")) {
+        return snprintf(out, n, "%s", g_sounds_all);
+    }
+    if (mod && !strcmp(mod, "sounds") && !strcmp(key, "volume")) {
+        return snprintf(out, n, "%d", g_sounds_vol);
+    }
+    if (mod) {
         return -1;
     }
-    return snprintf(out, (size_t)outlen, "%s", g_mode);
+    if (!strcmp(key, "power_save")) {
+        return snprintf(out, n, "%s", g_park);
+    }
+    if (!strcmp(key, "power_off")) {
+        return snprintf(out, n, "%s", g_off);
+    }
+    if (!strcmp(key, "power_volume")) {
+        return snprintf(out, n, "%d", g_vol);
+    }
+    return -1;
 }
 
 static int count(const char *what)
@@ -160,9 +184,21 @@ static void desk(double seconds, double key_s)
     }
 }
 
-static void begin(const char *mode)
+#define ON "10 min", "10 min"
+#define OFF "Off", "Off"
+#define PARK "10 min", "Off"
+
+/* The settings as the goggles' menu would store them, and the loader's notice */
+static void set(const char *park, const char *off)
 {
-    g_mode = mode;
+    g_park = park;
+    g_off = off;
+    tg_mod_changed(TG_CHANGED_CONFIG);
+}
+
+static void begin(const char *park, const char *off)
+{
+    set(park, off);
     g_offs = 0;
     g_log_n = 0;
     g_log[0] = 0;
@@ -172,7 +208,7 @@ static void begin(const char *mode)
 
 static void end(void)
 {
-    g_mode = "Off";
+    set(OFF);
     power_watch_step(0, "");
     g_now += 1000;
 }
@@ -186,7 +222,7 @@ static void inputs(void)
     for (int near = 0; near < 2; near++) {
         g_prox_on = near;
         g_prox_away = 0;
-        begin("On");
+        begin(ON);
         desk(1800, 0);
         CHECK(count("power: still") == 0 && !file_has(TG_POWER_REQUEST_FILE, "park") && g_offs == 0, "a lock, proximity %s: active",
               near ? "near" : "unknown");
@@ -197,17 +233,17 @@ static void inputs(void)
     /* the proximity getters: off is unknown whatever it says, on maps away and near */
     g_prox_on = 0;
     g_prox_away = 1;
-    begin("Log");
+    begin(PARK);
     desk(130, 0);
     CHECK(count("proximity unknown") >= 1 && count("proximity away") == 0, "a sensor that is off says nothing");
     end();
     g_prox_on = 1;
-    begin("Log");
+    begin(PARK);
     desk(130, 0);
     CHECK(count("proximity away") >= 1, "away read as away");
     end();
     g_prox_away = 0;
-    begin("Log");
+    begin(PARK);
     desk(130, 0);
     CHECK(count("power: idle (") == 0 && count("proximity near") >= 1, "near: worn, never IDLE");
     end();
@@ -221,7 +257,7 @@ static void inputs(void)
     if (f) {
         fclose(f);
     }
-    begin("On");
+    begin(ON);
     desk(700, 0);
     CHECK(!file_has(TG_POWER_REQUEST_FILE, "park") && g_offs == 0, "the UI busy: held");
     end();
@@ -229,19 +265,19 @@ static void inputs(void)
     snprintf(p, sizeof p, "%s/%s", g_dir, TG_FILE_POPUP_LOCK);
     const int fd = open(p, O_RDWR | O_CREAT, 0644);
     flock(fd, LOCK_EX);
-    begin("On");
+    begin(ON);
     desk(700, 0);
     CHECK(!file_has(TG_POWER_REQUEST_FILE, "park") && g_offs == 0, "a popup open: held");
     end();
     close(fd);
     g_rec = 1;
-    begin("On");
+    begin(ON);
     desk(700, 0);
     CHECK(!file_has(TG_POWER_REQUEST_FILE, "park") && g_offs == 0, "recording: held");
     end();
     g_rec = 0;
     g_fly = 1;
-    begin("On");
+    begin(ON);
     desk(700, 0);
     CHECK(!file_has(TG_POWER_REQUEST_FILE, "park") && g_offs == 0 && count("power: still") == 0, "flying: active");
     end();
@@ -250,7 +286,7 @@ static void inputs(void)
     /* while parked, a move and proximity near each wake the service */
     snprintf(g_status, sizeof g_status, "state=parked\nlink=0\n");
     snprintf(p, sizeof p, "%s/%s", g_dir, TG_POWER_WAKE_FILE);
-    begin("Log");
+    begin(PARK);
     desk(5, 0);
     unlink(p);
     g_yaw = 0.2F;
@@ -268,12 +304,12 @@ static void inputs(void)
 
     /* Off with analog on: no proximity read; a dead key reader counts as use */
     g_prox_reads = 0;
-    begin("Off");
+    begin(OFF);
     desk(60, 0);
     CHECK(g_prox_reads == 0, "Off reads no proximity, got %d", g_prox_reads);
     end();
     g_keys_dead = 1;
-    begin("On");
+    begin(ON);
     desk(700, 0);
     CHECK(!file_has(TG_POWER_REQUEST_FILE, "park") && g_offs == 0, "no key reader: in use");
     end();
@@ -283,19 +319,93 @@ static void inputs(void)
     g_prox_missing = 1;
     X.away = NULL;
     X.enabled = NULL;
-    begin("Log");
+    begin(PARK);
     desk(600, 0);
     CHECK(g_prox_syms > 0 && g_prox_syms <= SYM_TRIES, "a few lookups, got %d", g_prox_syms);
     end();
     g_prox_missing = 0;
 
     /* analog off: no detector whatever the setting */
-    g_mode = "On";
+    set(ON);
     g_log_n = 0;
     g_log[0] = 0;
     power_watch_step(0, "");
     CHECK(count("idle detector on") == 0, "analog off: the setting does not start the detector");
-    g_mode = "Off";
+    set(OFF);
+}
+
+/* Each setting drives its tier; the volume is ours; an old stored value is Off */
+static void settings(void)
+{
+    static const struct { const char *park; int at; } P[] = { { "1 min", 60 }, { "5 min", 300 }, { "10 min", 600 } };
+    for (size_t i = 0; i < sizeof P / sizeof P[0]; i++) {
+        begin(P[i].park, "Off");
+        desk(P[i].at - 1, 0);
+        CHECK(!file_has(TG_POWER_REQUEST_FILE, "park"), "park %s: none before %d s", P[i].park, P[i].at);
+        desk(3, 0);
+        CHECK(file_has(TG_POWER_REQUEST_FILE, "park ddr"), "park %s: at %d s", P[i].park, P[i].at);
+        end();
+    }
+    static const struct { const char *off; int at; } O[] = { { "5 min", 300 }, { "15 min", 900 }, { "30 min", 1800 } };
+    for (size_t i = 0; i < sizeof O / sizeof O[0]; i++) {
+        begin("Off", O[i].off);
+        desk(O[i].at - 1, 0);
+        CHECK(g_offs == 0, "off %s: nothing before %d s", O[i].off, O[i].at);
+        desk(3, 0);
+        CHECK(g_offs == 1, "off %s: off at %d s (offs %d)", O[i].off, O[i].at, g_offs);
+        end();
+    }
+    /* never before the park and a whole warning after it */
+    begin("10 min", "5 min");
+    desk(659, 0);
+    CHECK(g_offs == 0 && file_has(TG_POWER_REQUEST_FILE, "park ddr"), "park 10, off 5: parked, not yet off");
+    desk(2, 0);
+    CHECK(g_offs == 1, "park 10, off 5: off at 11 min (offs %d)", g_offs);
+    end();
+
+    /* the values the old setting had read as Off: inert */
+    g_prox_reads = 0;
+    begin("On", "Off");
+    desk(700, 0);
+    CHECK(count("idle detector on") == 0 && g_prox_reads == 0 && !g_keys_want && !g_detecting && !file_has(TG_POWER_REQUEST_FILE, "park"),
+          "an old power_save On: Off");
+    end();
+    begin("Log", "Off");
+    desk(10, 0);
+    CHECK(count("idle detector on") == 0 && g_prox_reads == 0, "an old power_save Log: Off");
+    end();
+
+    /* Warning volume: DJI's click (duty 8) at 100 %, scaled; through the Sounds mod's wrapper its volume taken out */
+    g_vol = 100;
+    set(OFF);
+    CHECK(g_duty == 8 && count("Warning volume 100 %, one click as a preview") == 1, "a new volume: one click at duty 8, got %d", g_duty);
+    const int plays = g_plays;
+    set(OFF);
+    CHECK(g_plays == plays, "the same volume: no preview");
+    g_vol = 50;
+    set(OFF);
+    CHECK(g_duty == 4, "50 %%: duty 4, got %d", g_duty);
+    g_wraps = 1;
+    g_vol = 40;
+    set(OFF);
+    CHECK(g_duty == 6, "40 %% under the Sounds mod at 50 %%: duty 6 (it plays 3, as 40 %% of 8 is), got %d", g_duty);
+    g_sounds_all = "0";
+    g_vol = 30;
+    set(OFF);
+    CHECK(g_duty == 2, "Apply to all sounds off: our volume alone, duty 2, got %d", g_duty);
+    g_sounds_all = "1";
+    g_wraps = 0;
+    g_vol = 0;
+    set(OFF);
+    CHECK(count("Warning volume 0 %, no preview: Warning volume 0") == 1, "volume 0: no preview");
+    g_plays = 0;
+    begin(ON);
+    desk(700, 0);
+    CHECK(g_offs == 0 && g_plays == 0 && count("nobody could hear the warning (Warning volume 0)") == 1, "volume 0: silent, no power-off (offs %d)",
+          g_offs);
+    end();
+    g_vol = 50;
+    set(OFF);
 }
 
 static void words(const char *w)
@@ -318,28 +428,28 @@ static void bench(void)
     g_busy = 1;
     g_plays = 0;
     words("nohold\n");
-    begin("On");
+    begin(ON);
     desk(599, 0);
     CHECK(!file_has(TG_POWER_REQUEST_FILE, "park") && count("DJI's own busy reasons ignored") == 1, "nohold: said once, no park yet");
     desk(70, 0);
     CHECK(file_has(TG_POWER_REQUEST_FILE, "park ddr") && g_offs == 1 && g_plays == 20, "nohold: park, warning, power-off (offs %d)", g_offs);
     end();
     g_rec = 1;
-    begin("On");
+    begin(ON);
     desk(700, 0);
     CHECK(!file_has(TG_POWER_REQUEST_FILE, "park") && g_offs == 0, "nohold: a recording still holds");
     end();
     g_rec = 0;
 
-    /* fast: park at IDLE (lock memory 1 min), warning at 4 min, its 60 s and 20 clicks, power-off at 5 min */
+    /* fast: park at 1 min, warning at 4 min, its 60 s and 20 clicks, power-off at 5 min */
     g_plays = 0;
     words("nohold fast\n");
-    begin("On");
-    desk(119, 0);
-    CHECK(!file_has(TG_POWER_REQUEST_FILE, "park") && count("fast tiers") == 1, "fast: said, nothing before IDLE");
-    desk(2, 0);
-    CHECK(file_has(TG_POWER_REQUEST_FILE, "park ddr"), "fast: the park at IDLE, 2 min");
-    desk(118, 0);
+    begin(ON);
+    desk(59, 0);
+    CHECK(!file_has(TG_POWER_REQUEST_FILE, "park") && count("fast tiers") == 1, "fast: said, no park before 1 min");
+    desk(3, 0);
+    CHECK(file_has(TG_POWER_REQUEST_FILE, "park ddr"), "fast: the park at 1 min");
+    desk(177, 0);
     CHECK(count("warning started (detector)") == 0, "fast: no warning before 4 min");
     desk(2, 0);
     CHECK(count("warning started (detector)") == 1, "fast: the warning at 4 min");
@@ -351,7 +461,7 @@ static void bench(void)
 
     /* fast alone: DJI's busy still counts */
     words("fast\n");
-    begin("On");
+    begin(ON);
     desk(400, 0);
     CHECK(!file_has(TG_POWER_REQUEST_FILE, "park") && g_offs == 0, "fast without nohold: DJI busy holds");
     end();
@@ -360,11 +470,11 @@ static void bench(void)
 
     /* fast taken away: the built tiers again */
     words("fast\n");
-    begin("On");
+    begin(ON);
     desk(30, 0);
     words(NULL);
     desk(400, 0);
-    CHECK(!file_has(TG_POWER_REQUEST_FILE, "park") && count("tiers as built") == 1, "fast removed: no park before 600 s");
+    CHECK(!file_has(TG_POWER_REQUEST_FILE, "park") && count("tiers as set") == 1, "fast removed: no park before 600 s");
     end();
 }
 
@@ -389,7 +499,7 @@ int main(void)
 
     /* IDLE asks for the park and DDR once the lock memory has passed (the start counts as a lock), a key takes it back,
      * and a key while parked wakes the service */
-    begin("On");
+    begin(ON);
     desk(599, 0);
     CHECK(!file_has(TG_POWER_REQUEST_FILE, "park") && count("power: idle (") == 1, "On: IDLE at 120 s, but no park before 600 s");
     desk(2, 0);
@@ -402,7 +512,7 @@ int main(void)
     /* a power-off that was refused is not warned for and asked again in the next idle period */
     g_off_rc = -1;
     g_plays = 0;
-    begin("On");
+    begin(ON);
     desk(700, 0);
     CHECK(g_offs == 1 && g_plays == 20, "the first power-off asked, after a played warning (offs %d)", g_offs);
     desk(800, 701);
@@ -411,26 +521,27 @@ int main(void)
     end();
     g_off_rc = 0;
 
-    /* no sysmode client known (Goggles N3): On is Log, no park, no warning, no power-off */
+    /* no sysmode client known (Goggles N3): the detector only logs: no park, no warning, no power-off */
     g_client = 0;
-    begin("On");
+    begin(ON);
     desk(700, 0);
     CHECK(!file_has(TG_POWER_REQUEST_FILE, "park") && g_offs == 0 && count("power: warning beep") == 0 &&
-          count("power_save On logs only") == 1 && count("power_save On would switch the goggles off now") == 1,
-          "client 0: On acts as Log (offs %d)", g_offs);
+          count("the detector only logs") == 1 && count("no power-off on these goggles") == 1,
+          "client 0: logs only (offs %d)", g_offs);
     end();
     g_client = 0x1c00;
 
     /* a warning nobody can hear switches nothing off: no buzzer, or the Sounds mod Off */
     g_buzzer = 0;
-    X.play = NULL;
-    begin("On");
+    X.play_back = NULL;
+    X.instance = NULL;
+    begin(ON);
     desk(700, 0);
-    CHECK(g_offs == 0 && count("no power-off: nobody could hear the warning (no buzzer_play)") == 1, "no buzzer: refused (offs %d)", g_offs);
+    CHECK(g_offs == 0 && count("no power-off: nobody could hear the warning (no BuzzerManager)") == 1, "no buzzer: refused (offs %d)", g_offs);
     end();
     g_buzzer = 1;
     g_sound = "Off";
-    begin("On");
+    begin(ON);
     desk(700, 0);
     CHECK(g_offs == 0 && count("nobody could hear the warning (the Sounds mod is Off)") == 1, "Sounds Off: refused (offs %d)", g_offs);
     end();
@@ -438,7 +549,7 @@ int main(void)
     g_plays = 0;
 
     /* a lock lost at 300 s: IDLE at 420 s, the park only 600 s after the lock, when a signal can no longer be missed */
-    begin("On");
+    begin(ON);
     snprintf(g_status, sizeof g_status, "state=viewing\nlink=1\nvideo=1\n");
     desk(300, 0);
     snprintf(g_status, sizeof g_status, "state=viewing\nlink=0\nvideo=0\n");
@@ -450,20 +561,28 @@ int main(void)
 
     /* DJI busy for a reason of its own (a PC on USB): in use, never parked, never switched off */
     g_busy = 1;
-    begin("On");
+    begin(ON);
     desk(1500, 0);
     CHECK(!file_has(TG_POWER_REQUEST_FILE, "park") && g_offs == 0 && count("warning started") == 0,
           "DJI busy: no park, no warning, no power-off (offs %d)", g_offs);
     g_busy = 0;
     end();
 
-    begin("Log");
-    desk(300, 0);
-    CHECK(!file_has(TG_POWER_REQUEST_FILE, "park"), "Log asks nothing of the service");
+    /* Power off after alone: no park, the warning in its last minute */
+    g_plays = 0;
+    begin("Off", "10 min");
+    desk(539, 0);
+    CHECK(count("warning started (detector)") == 0, "off 10 min: no warning before 9 min");
+    desk(2, 0);
+    CHECK(count("warning started (detector)") == 1, "off 10 min: the warning at 9 min");
+    desk(57, 0);
+    CHECK(g_offs == 0, "off 10 min: no power-off before 10 min");
+    desk(3, 0);
+    CHECK(g_offs == 1 && g_plays == 20 && !file_has(TG_POWER_REQUEST_FILE, "park"), "off 10 min: off at 10 min, no park (offs %d)", g_offs);
     end();
 
     g_plays = 0;
-    begin("On");
+    begin(ON);
     desk(659, 0);
     CHECK(g_offs == 0 && count("warning started (detector)") == 1, "On: a warning, no power-off before it is whole (offs %d)", g_offs);
     CHECK(count("power: warning beep ") == 20 && g_plays == 20, "ten beeps of two clicks, played, got %d %d", count("power: warning beep "),
@@ -477,18 +596,20 @@ int main(void)
     }
     end();
 
-    begin("Log");
-    desk(700, 0);
-    CHECK(g_offs == 0 && count("power_save On would switch the goggles off now") == 1 && count("power: warning beep ") == 0,
-          "Log: no beep, no power-off, only the line (offs %d)", g_offs);
+    /* Power save alone: the park, never a warning or a power-off */
+    begin(PARK);
+    desk(1900, 0);
+    CHECK(file_has(TG_POWER_REQUEST_FILE, "park ddr") && g_offs == 0 && count("warning") == 0, "park only: parked, no warning (offs %d)",
+          g_offs);
     end();
+    settings();
 
-    begin("On");
+    begin(ON);
     desk(700, 630);
     CHECK(g_offs == 0 && count("warning cancelled") >= 1, "On: a key in the warning cancels it, no power-off (offs %d)", g_offs);
     end();
 
-    begin("Off");
+    begin(OFF);
     desk(700, 0);
     CHECK(g_offs == 0 && count("warning") == 0, "Off: nothing");
     end();
@@ -499,7 +620,7 @@ int main(void)
         fputs("warn\n", f);
         fclose(f);
     }
-    begin("On");
+    begin(ON);
     desk(100, 0);
     CHECK(g_offs == 0 && count("warning started (test switch)") == 1 && count("cancels itself") == 1,
           "the test switch's warning plays, ends by itself, and switches nothing off (offs %d)", g_offs);

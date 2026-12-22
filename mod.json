@@ -45,7 +45,7 @@
     "hides the O4 link, what the OSD shows of an aircraft and the connection messages while analog is on",
     "moves the panel's pixel clock by up to 250 millionths (Goggles N3: 0.13 %) through /dev/mem while an analog picture is shown, so that the panel follows the camera, and puts it back after",
     "keeps the goggles awake while analog is on",
-    "with Power save On, parks the radio when unused, and switches the goggles off after a 60 s warning",
+    "with Power save or Power off after set, parks the radio when unused, and switches the goggles off after a 60 s warning",
     "answers DJI's repeated question for the last O4 background clip from memory while analog is on, which saves CPU",
     "ignores the double tap for DJI's camera view while analog is on, and closes the view before analog starts",
     "adds an Analog FPV page to the tinkerglass console's Mods, the channel list first, and a row on its Home",
@@ -364,14 +364,43 @@
     "power_save": {
       "type": "enum",
       "label": "Power save",
+      "section": "power",
       "default": "Off",
       "options": [
         "Off",
-        "Log",
-        "On"
+        "1 min",
+        "5 min",
+        "10 min"
       ],
       "live": true,
-      "help": "Experimental. Log: logs when unused. On: unused, the radio parks; after 10 min a soft 60 s warning, then off."
+      "help": "Experimental. Unused this long and without a signal for as long, the picture ends and the radio parks with the memory clock lowered; a key, a move, putting the goggles on or an armed aircraft brings it back in about 4 s. Off: no park."
+    },
+    "power_off": {
+      "type": "enum",
+      "label": "Power off after",
+      "section": "power",
+      "default": "Off",
+      "options": [
+        "Off",
+        "5 min",
+        "10 min",
+        "15 min",
+        "30 min"
+      ],
+      "live": true,
+      "help": "Experimental. Unused this long, the goggles switch off as their power button does, never sooner than 1 min after the park. A warning of soft clicks fills the last minute; any use cancels it. Off: never."
+    },
+    "power_volume": {
+      "type": "int",
+      "label": "Warning volume",
+      "section": "power",
+      "default": 50,
+      "min": 0,
+      "max": 200,
+      "step": 10,
+      "unit": "%",
+      "live": true,
+      "help": "Loudness of the warning's clicks; 100 % is a stock button click. A change plays one click. 0: silent, and then the goggles never switch off."
     },
     "audience_colour": {
       "type": "bool",
@@ -403,6 +432,11 @@
       "glyph": "settings",
       "summary": "Click, channel, sync and decoder filters",
       "count": true
+    },
+    "power": {
+      "label": "Power save",
+      "glyph": "settings",
+      "summary": "Park, power off and warning volume"
     }
   },
   "menu": [

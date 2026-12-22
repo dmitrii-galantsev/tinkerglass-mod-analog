@@ -4,7 +4,9 @@
 #endif
 #include "power_watch.h"
 
+#include <dlfcn.h>
 #include <errno.h>
+#include <limits.h>
 #include <fcntl.h>
 #include <linux/input.h>
 #include <poll.h>
@@ -54,13 +56,19 @@ static const tg_host *H;
 static char g_wake[300], g_want[300];
 static pthread_mutex_t g_mu = PTHREAD_MUTEX_INITIALIZER;
 static idle_t g_idle;                   /* under g_mu: the IMU thread and the worker */
-static int g_detecting;                 /* atomic: power_save = Log while analog is on */
+static int g_detecting;                 /* atomic: the detector runs (a setting on while analog is on) */
+static int g_park_min, g_off_min;       /* atomic: power_save and power_off in minutes, 0 for Off */
+static int g_volume = -1;               /* atomic: power_volume in % */
 static int g_keys_on, g_imu_on;         /* the threads run */
 static int g_keys_want;                 /* atomic: the key reader is wanted (the detector, or a test switch) */
 static int g_keys_dead;                 /* atomic: no key device could be read: nobody can say there is no use */
 static unsigned g_keys;                 /* atomic: presses seen */
 static int64_t g_key_ms;                /* atomic: the last one's time */
-static struct { int (*enabled)(void), (*away)(void); int (*play)(unsigned int, const char *, _Bool, unsigned int); } X;
+static struct {
+    int (*enabled)(void), (*away)(void);
+    void *(*instance)(void);            /* BuzzerManager::getInstance() */
+    int (*play_back)(void *, int, int, int);    /* BuzzerManager::playBack(hz, duty, ms): blocks for the note */
+} X;
 
 static int64_t mono_ms(void)
 {
@@ -259,29 +267,36 @@ static int locked(const char *status)
     return status_int(status, "video") || status_int(status, "link");
 }
 
-enum { SAVE_OFF, SAVE_LOG, SAVE_ON };   /* power_save */
+/* The settings, minutes with 0 for Off: an old power_save (Log, On) reads as Off */
+typedef struct { int park, off; } save_t;
 
-static int save_mode(int analog)
+static int minutes(const char *key)
 {
     char v[16];
-    if (!analog || H->cfg_get(NULL, "power_save", v, sizeof v) <= 0) {
-        return SAVE_OFF;
+    if (H->cfg_get(NULL, key, v, sizeof v) <= 0) {
+        return 0;
     }
-    if (!strcmp(v, "Log")) {
-        return SAVE_LOG;
+    return atoi(v);
+}
+
+static int volume(void)
+{
+    char v[16];
+    if (H->cfg_get(NULL, "power_volume", v, sizeof v) <= 0) {
+        return 0;
     }
-    if (strcmp(v, "On") != 0) {
-        return SAVE_OFF;
+    return atoi(v);
+}
+
+static save_t saved(int analog)
+{
+    save_t s = { 0, 0 };
+    if (!analog) {
+        return s;
     }
-    if (POWER_WATCH_CLIENT == 0) {          /* no power-off here (Goggles N3): park and warning untried, On is Log */
-        static int said;
-        if (!said) {
-            TG_LOG(H, TG_INFO, "power: no power-off on these goggles: power_save On logs only, as Log");
-        }
-        said = 1;
-        return SAVE_LOG;
-    }
-    return SAVE_ON;
+    s.park = __atomic_load_n(&g_park_min, __ATOMIC_RELAXED);
+    s.off = __atomic_load_n(&g_off_min, __ATOMIC_RELAXED);
+    return s;
 }
 
 static const char *prox_name(int prox)
@@ -308,19 +323,69 @@ static struct {
     const char *silent;                 /* why the last click was not, NULL when it was */
 } W;
 
-/* Why a click cannot be heard, NULL when it can */
-static const char *unheard(void)
+#ifndef POWER_WATCH_SOUNDS_WRAPS
+#define POWER_WATCH_SOUNDS_WRAPS() sounds_wraps()
+/* Whether DJI's notes go through another mod's gs_buzzer_playback (the Sounds mod's, which scales them by its volume) */
+static int sounds_wraps(void)
+{
+    Dl_info i;
+    const void *f = dlsym(RTLD_DEFAULT, "gs_buzzer_playback");
+    if (!f || !dladdr(f, &i) || !i.dli_fname) {
+        return 0;
+    }
+    const char *base = strrchr(i.dli_fname, '/');
+    return strcmp(base ? base + 1 : i.dli_fname, "libapp_util.so") != 0;
+}
+#endif
+
+/* The Sounds mod's volume over our notes, 100 when it leaves them alone */
+static int sounds_volume(void)
 {
     char v[16];
+    if (!POWER_WATCH_SOUNDS_WRAPS()) {
+        return 100;
+    }
+    if (H->cfg_get("sounds", "all", v, sizeof v) > 0 && !strcmp(v, "0")) {
+        return 100;
+    }
+    if (H->cfg_get("sounds", "volume", v, sizeof v) <= 0) {
+        return 100;
+    }
+    return atoi(v);
+}
+
+/* Why a click cannot be heard at this volume, NULL when it can */
+static const char *unheard(int vol)
+{
+    char v[16];
+    if (vol <= 0) {
+        return "Warning volume 0";
+    }
     if (H->cfg_get("sounds", "sound", v, sizeof v) > 0 && !strcmp(v, "Off")) {
         return "the Sounds mod is Off";
     }
-    if (!X.play) {
-        *(void **)&X.play = POWER_WATCH_SYM("buzzer_play");
+    if (!X.play_back) {
+        *(void **)&X.instance = POWER_WATCH_SYM("_ZN13BuzzerManager11getInstanceEv");
+        *(void **)&X.play_back = X.instance ? POWER_WATCH_SYM("_ZN13BuzzerManager8playBackEiii") : NULL;
     }
-    if (!X.play) {
-        return "no buzzer_play";
+    if (!X.play_back) {
+        return "no BuzzerManager";
     }
+    return NULL;
+}
+
+/* One click of the warning sound at this volume, through DJI's buzzer player; NULL when played, else why not */
+static const char *note(int vol)
+{
+    const char *why = unheard(vol);
+    if (why) {
+        return why;
+    }
+    void *mgr = X.instance();
+    if (!mgr) {
+        return "no BuzzerManager";
+    }
+    X.play_back(mgr, WARN_HZ, warn_duty(vol, sounds_volume()), WARN_NOTE_MS);
     return NULL;
 }
 
@@ -328,7 +393,7 @@ static void click(int k, int second, int64_t now)
 {
     struct timespec wall;
     clock_gettime(CLOCK_REALTIME, &wall);
-    W.silent = unheard();
+    W.silent = note(__atomic_load_n(&g_volume, __ATOMIC_RELAXED));
     if (W.silent) {
         TG_LOG(H, TG_INFO, "power: warning beep %d/%d click %d at t=%lld wall=%lld.%03ld silent: %s", k + 1, warn_beeps(W.ms),
                second + 1, (long long)now, (long long)wall.tv_sec, wall.tv_nsec / 1000000, W.silent);
@@ -336,7 +401,6 @@ static void click(int k, int second, int64_t now)
     }
     TG_LOG(H, TG_INFO, "power: warning beep %d/%d click %d at t=%lld wall=%lld.%03ld", k + 1, warn_beeps(W.ms), second + 1,
            (long long)now, (long long)wall.tv_sec, wall.tv_nsec / 1000000);
-    X.play(0, WARN_CLICK, 0, 0);
     W.played++;
 }
 
@@ -386,14 +450,14 @@ static void expired(void *ctx)
     g_off_due = 1;
 }
 
-static void power_off(int mode)
+static void power_off(int acts)
 {
     if (!g_off_due) {
         return;
     }
     g_off_due = 0;
-    if (mode != SAVE_ON) {
-        TG_LOG(H, TG_INFO, "power: the warning ran out: power_save On would switch the goggles off now");
+    if (!acts) {
+        TG_LOG(H, TG_INFO, "power: the warning ran out: no power-off on these goggles");
         return;
     }
     if (g_off_refused) {
@@ -505,38 +569,41 @@ static void detector_log(const idle_t *d, int prox, int64_t now)
            d->lock_edges);
 }
 
-/* The detector's state while power_save is Log or On: started with the setting, one log line a change */
-static struct { int mode, last; unsigned moves_seen; } T = { .last = -1 };
-
-static const char *mode_name(int mode)
+static const char *on_off(int on)
 {
-    if (mode == SAVE_ON) {
+    if (on) {
         return "on";
-    }
-    if (mode == SAVE_LOG) {
-        return "on (log only)";
     }
     return "off";
 }
 
-static void detector_switch(int mode, int64_t now)
+/* The detector's state while a setting is on: started anew when one changes, one log line a change. park and off: what
+ * the detector may do (neither on goggles without a sysmode client) */
+static struct { save_t set; int park, off, last; unsigned moves_seen; } T = { .last = -1 };
+
+static void detector_switch(save_t s, int64_t now)
 {
-    if (mode == T.mode) {
+    if (s.park == T.set.park && s.off == T.set.off) {
         return;
     }
-
-    const int want = mode != SAVE_OFF;
+    const int want = s.park || s.off;
     pthread_mutex_lock(&g_mu);
     const idle_params p = IDLE_PARAMS_DEFAULT;
     idle_init(&g_idle, &p, now);
     g_idle.expired = expired;
     pthread_mutex_unlock(&g_mu);
     __atomic_store_n(&g_detecting, want, __ATOMIC_RELAXED);
-    TG_LOG(H, TG_INFO, "power: idle detector %s", mode_name(mode));
+    const int client = POWER_WATCH_CLIENT != 0;
+    T.park = s.park && client;
+    T.off = s.off && client;
+    TG_LOG(H, TG_INFO, "power: idle detector %s: park %d min, power-off %d min (0: Off)", on_off(want), s.park, s.off);
+    if (want && POWER_WATCH_CLIENT == 0) {
+        TG_LOG(H, TG_INFO, "power: no park or power-off on these goggles: the detector only logs");
+    }
     if (W.detector) {
         warn_stop("ended: the setting changed");
     }
-    T.mode = mode;
+    T.set = s;
     g_off_refused = 0;
     T.last = -1;
     T.moves_seen = 0;
@@ -549,13 +616,13 @@ static void detector_said(int state, int prox, int64_t now)
         return;
     }
     detector_log(&g_idle, prox, now);
-    if (state == IDLE_WARN && T.mode == SAVE_ON && g_off_refused) {
+    if (state == IDLE_WARN && T.off && g_off_refused) {
         TG_LOG(H, TG_INFO, "power: no warning: the last power-off was refused");
     }
-    if (state == IDLE_WARN && T.mode == SAVE_ON && !g_off_refused) {
+    if (state == IDLE_WARN && T.off && !g_off_refused) {
         warn_start("detector", 1, now);
     }
-    if (state == IDLE_WARN && T.mode != SAVE_ON) {
+    if (state == IDLE_WARN && !T.off) {
         TG_LOG(H, TG_INFO, "power: warning started (detector, log only: no beep)");
     }
     if (T.last == IDLE_WARN && state == IDLE_DEEP && W.detector) {
@@ -595,29 +662,40 @@ static unsigned detector_tick(const idle_inputs *in, unsigned new_keys)
     return moves;
 }
 
-static const char *on_off(int on)
+/* The detector's tiers from the settings, every round: the park after `park` min without use and without a lock, the
+ * power-off `off` min after the last use, the warning its last minute; never DEEP within the park's lock memory.
+ * The test switch's fast makes them 1 and 5 min. */
+static void tiers(save_t s, int bits)
 {
-    if (on) {
-        return "on";
+    const idle_params d = IDLE_PARAMS_DEFAULT;
+    if (bits & POWER_FAST) {
+        s.park = s.park ? POWER_FAST_PARK_MIN : 0;
+        s.off = s.off ? POWER_FAST_OFF_MIN : 0;
     }
-    return "off";
+    int lock = d.lock_memory_ms;
+    int deep = INT_MAX;
+    if (s.off) {
+        deep = (s.off * 60000) - d.warn_ms;
+        lock = deep;
+    }
+    if (s.park) {
+        lock = s.park * 60000;
+    }
+    const int idle = lock < d.idle_ms ? lock : d.idle_ms;
+    const int still = idle / 2 < d.still_ms ? idle / 2 : d.still_ms;
+    pthread_mutex_lock(&g_mu);
+    g_idle.p.lock_memory_ms = lock;
+    g_idle.p.deep_ms = deep;
+    g_idle.p.idle_ms = idle;
+    g_idle.p.still_ms = still;
+    pthread_mutex_unlock(&g_mu);
 }
 
-/* The test switch's bench words: nohold (hold()) and fast, said once when they come and go. The tiers are set every
- * round: the detector starts anew with the built ones whenever power_save changes. */
+/* The test switch's bench words, nohold (hold()) and fast (tiers()), said once when they come and go */
 static void bench_words(int bits)
 {
     static int last;
     const int now = bits & (POWER_NOHOLD | POWER_FAST);
-    const idle_params dflt = IDLE_PARAMS_DEFAULT;
-    pthread_mutex_lock(&g_mu);
-    g_idle.p.lock_memory_ms = dflt.lock_memory_ms;
-    g_idle.p.deep_ms = dflt.deep_ms;
-    if (now & POWER_FAST) {
-        g_idle.p.lock_memory_ms = IDLE_FAST_LOCK_MEMORY_MS;
-        g_idle.p.deep_ms = IDLE_FAST_DEEP_MS;
-    }
-    pthread_mutex_unlock(&g_mu);
     if (now == last) {
         return;
     }
@@ -625,7 +703,7 @@ static void bench_words(int bits)
         TG_LOG(H, TG_INFO, "power: test switch: DJI's own busy reasons %s", (now & POWER_NOHOLD) ? "ignored" : "count again");
     }
     if ((now ^ last) & POWER_FAST) {
-        TG_LOG(H, TG_INFO, "power: test switch: %s", (now & POWER_FAST) ? "fast tiers, park after 1 min without a lock, warning at 4 min" : "tiers as built");
+        TG_LOG(H, TG_INFO, "power: test switch: %s", (now & POWER_FAST) ? "fast tiers, park after 1 min, power-off after 5" : "tiers as set");
     }
     last = now;
 }
@@ -647,12 +725,15 @@ void power_watch_step(int analog, const char *status)
     const int64_t now = POWER_WATCH_NOW();
     const power_switch_t sw = power_switch_read(POWER_WATCH_SWITCH);
     ui_levers(&sw, analog);
-    const int mode = save_mode(analog);
-    const int want = mode != SAVE_OFF;
+    const save_t set = saved(analog);
+    const int want = set.park || set.off;
     /* Off is inert: keys and proximity only for the detector or a test switch (a park's wake) */
     const int watch = analog && (want || sw.bits);
-    detector_switch(mode, now);
+    detector_switch(set, now);
     bench_words(sw.bits);
+    if (want) {
+        tiers(set, sw.bits);
+    }
     __atomic_store_n(&g_keys_want, watch, __ATOMIC_RELAXED);
     if (POWER_WATCH_THREADS && watch) {
         start(keys, &g_keys_on);
@@ -670,7 +751,7 @@ void power_watch_step(int analog, const char *status)
         const idle_inputs in = { .now_ms = now, .locked = locked(status), .prox = prox, .flying = flying,
                                  .recording = record_runs(), .hold = hold(sw.bits) };
         new_moves = detector_tick(&in, new_keys);
-        power_off(mode);
+        power_off(T.off);
     }
     if (W.on && W.detector) {
         warn_step(now);
@@ -680,7 +761,7 @@ void power_watch_step(int analog, const char *status)
         why = "a signal";
     }
     warn_switch(&sw, analog, why, now);
-    ask(mode == SAVE_ON && T.last >= IDLE_IDLE && lock_quiet(now) ? POWER_PARK | POWER_DDR : 0);
+    ask(T.park && want && T.last >= IDLE_IDLE && lock_quiet(now) ? POWER_PARK | POWER_DDR : 0);
     if (why && !strncmp(status, "state=parked\n", 13)) {
         wake(why);
     }
@@ -692,6 +773,29 @@ void power_watch_start(const tg_host *host, const char *analog_dir)
     snprintf(g_wake, sizeof g_wake, "%s/%s", analog_dir, TG_POWER_WAKE_FILE);
     snprintf(g_want, sizeof g_want, "%s/%s", analog_dir, TG_POWER_REQUEST_FILE);
     unlink(g_want);                     /* a request from a UI that died: this one's detector starts ACTIVE */
+    tg_mod_changed(TG_CHANGED_CONFIG);
+}
+
+/* The loader's notice of new settings (its watcher thread): the power settings are read here, never in a round. A new
+ * Warning volume plays one click as a preview. */
+__attribute__((visibility("default"))) void tg_mod_changed(int what)
+{
+    if (!(what & TG_CHANGED_CONFIG) || !H) {
+        return;
+    }
+    __atomic_store_n(&g_park_min, minutes("power_save"), __ATOMIC_RELAXED);
+    __atomic_store_n(&g_off_min, minutes("power_off"), __ATOMIC_RELAXED);
+    const int vol = volume();
+    const int was = __atomic_exchange_n(&g_volume, vol, __ATOMIC_RELAXED);
+    if (was < 0 || was == vol) {
+        return;
+    }
+    const char *why = note(vol);
+    if (why) {
+        TG_LOG(H, TG_INFO, "power: Warning volume %d %%, no preview: %s", vol, why);
+        return;
+    }
+    TG_LOG(H, TG_INFO, "power: Warning volume %d %%, one click as a preview", vol);
 }
 
 #ifdef TG_ANALOG_TEST

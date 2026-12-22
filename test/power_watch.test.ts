@@ -1,5 +1,5 @@
-// The UI side of power saving (power_watch.c) on a clock of its own: IDLE asks the service for the park; only a whole warning with power_save On
-// reaches the power-off; Log, a key in the warning, Off and the test switch's warning never do.
+// The UI side of power saving (power_watch.c) on a clock of its own: Power save's IDLE asks the service for the park; only a whole, heard
+// warning with Power off after set reaches the power-off; a key in the warning, Warning volume 0, Off and the test switch's warning never do.
 // Run: pnpm test (or tsx --test mods/analog/test/power_watch.test.ts)
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
@@ -28,12 +28,12 @@ before(() => {
 });
 after(() => rmSync(BIN, { recursive: true, force: true }));
 
-test("IDLE asks for the park, and the power-off comes only after a whole warning with power_save On", () => {
+test("the settings drive the park and the power-off, which comes only after a whole, heard warning", () => {
   const r = spawnSync(join(BIN, "power_watch_test"), { encoding: "utf8", timeout: 60_000 });
   assert.equal(r.status, 0, `the C test failed:\n${r.stdout ?? ""}${r.stderr ?? ""}`);
 });
 
-test("the power-off asks dji_glasses' own sysmode client for level 5, and without that client nothing", () => {
+test("the power-off asks dji_glasses' own sysmode client for level 6, and without that client nothing", () => {
   const r = spawnSync(join(BIN, "power_off_test"), { encoding: "utf8", timeout: 10_000 });
   assert.equal(r.status, 0, `the C test failed:\n${r.stdout ?? ""}${r.stderr ?? ""}`);
 });

@@ -10,6 +10,9 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
+#define POWER_FAST_PARK_MIN 1
+#define POWER_FAST_OFF_MIN  5
+
 enum {
     POWER_PARK = 1,             /* the picture ends and the radio is held in reset (load.c radio_hold) */
     POWER_DDR = 2,              /* DDR's clock down while parked */
@@ -17,7 +20,7 @@ enum {
     POWER_PANEL = 8,            /* L5: panels off through DJI's backlight control (stock_ui.c) */
     POWER_WARN = 16,            /* the warning before a power-off, played once and then cancelled (warn.h) */
     POWER_NOHOLD = 32,          /* the detector ignores DJI's own busy reasons (a PC on USB): the bench's goggles live there */
-    POWER_FAST = 64,            /* the detector's tiers shortened for the bench: park after 1 min without a lock */
+    POWER_FAST = 64,            /* the bench's tiers: the settings that are on act as park 1 min, power-off 5 min */
     POWER_UNKNOWN = 1 << 30     /* a word nobody knows */
 };
 
