@@ -56,7 +56,7 @@ through core.display's lease, which keeps it from the UI only while the UI shows
 | Recording | the Record button and the shortcut bar, with the goggles' own recorder: every field, 59.94 fps with NTSC and 50 with PAL (29.97 and 25 where DJI's capture is not the one we know), the goggles' UI is in it. The file lasts as long as the flight: the recorder's frame rate is set to the camera's for each recording and given back after, and the frame times of a finished recording are made even |
 | Album | the picture pauses while a video plays and comes back by itself |
 | Flying O4 | ANALOG, a search and a new channel are refused while a connected O4 aircraft is armed, and for 10 s after its link is lost |
-| Sleep | no screensaver and no sleep while analog is on, with a signal or without: switch the goggles off after flying |
+| Sleep | no screensaver and no sleep while analog is on, with a signal or without: switch the goggles off after flying, or set [Power save](#power-save) |
 | Camera view | a double tap on the goggles does nothing while analog is on: DJI's camera view cannot show beside the picture, and switching it off crashed DJI's media service again and again. Analog chosen while the camera view is on closes it first; if it does not close, analog is refused with a message |
 
 O4's link, battery and connection displays are hidden while analog is on.
@@ -79,6 +79,7 @@ In More > tinkerglass > Mods > Analog FPV (or `tg config analog key=value`):
 | `temporal_filter` | on | Mixes still parts of the picture with the frame before, for less grain; how much follows the noise the decoder measures on the sync pulses, and on a weak link it also mends the dots that clicks leave. Applies at once. |
 | `search_on_open` | off | Off by default: opening the channel picker goes straight to the matrix on your last channel without scanning. When on, opening in analog mode searches automatically if the last search is older than 10 minutes or found no video (never while a picture is on air or an O4 aircraft is armed). |
 | `cp_offload` | on | All four antennas: the radio's idle second core (CP, `hook/cp_hook.c`) combines them instead of the goggles, and sends the combined I/Q (31 MB/s instead of 123 MB/s). The goggles still run `channel_filter` and take the phase. Without that core the goggles combine as before. The picture starts again within a second when it changes. |
+| `power_save` | Off | Experimental. `1 min`, `5 min` or `10 min`: unused that long and without a signal lock for as long, the picture ends, the radio is parked and DDR lowered, until a key, a move or putting the goggles on. See [Power save](#power-save). |
 
 Every picture also writes `radio.log` beside `analog.status`: every 10 s the fields, sync, noise, the weak-picture level (`weak`, 0 off), signal, gain and
 the samples lost to the ring and to pauses, the fields with rows that came too late for the panel (clear and noisy
@@ -86,17 +87,34 @@ ones apart), and each break of the stream with how long it was silent.
 
 ### Power save
 
-While an empty `power-want` is in the analog dir, the service parks the radio: the picture ends and the radio is held
-in reset, out of its firmware and off USB, with DJI's radio service still stopped; DDR goes from 4 to 2 GHz
-(`userspace` governor only, one blanked frame each way). Home says Radio parked. When the file goes, the picture comes
-back through the usual radio load. A new channel keeps the park; a search, an armed O4 aircraft and leaving analog end
-it, and leaving analog hands DJI its radio as always. DDR goes back before the picture, on every way out of the
-service, in its crash handler, and after a killed service at the next start in the same boot. The service logs to
-`service.log` (`park:`, `power: ddr:`).
+Analog keeps the goggles awake (DJI's own idle timers would suspend the system under the picture), so on a desk they
+stay at full power. `power_save` parks the radio when nobody uses them. With `Off` (the default) there is no thread,
+no sensor or key read and nothing written. What runs anyway: the service looks for the request file once a round, and
+while analog is on the UI reads DJI's busy flag once a round.
+
+Set, it starts an idle detector ([idle.h](idle.h), [power_watch.c](power_watch.c)) while analog is on. It logs each
+change of its state (active, still, idle) with the reason. Use is a key, a move of the head (attitude from core.hub;
+subscribing starts the MCU's stream), putting the goggles on or taking them off (DJI's proximity sensor, read only), a
+signal lock, an armed O4 aircraft or a recording. A menu, a popup or the console open, DJI busy for a reason of its own
+(a PC on USB, for one) or a key that cannot be read count as use all the while, and so does a lock or a recording: the
+time without use starts when it ends. The goggles step down only off the face by the proximity sensor, or still on a
+desk where the sensor is off; a locked signal while they are worn never steps them down.
+
+Unused for the time set, and without a signal lock for as long, the goggles are parked: the picture ends and the radio
+is held in reset, out of its firmware and off USB, with DJI's radio service still stopped; DDR goes from 4 to 2 GHz
+(`userspace` governor only, one blanked frame each way). Home says Radio parked. Any use ends the park, and the picture
+comes back through the usual radio load. A new channel keeps the park; a search and leaving analog end it, and leaving
+analog hands DJI its radio as always. DDR goes back before the picture, on every way out of the service, in its crash
+handler, and after a killed service at the next start in the same boot.
 
 On the Goggles 3 with noise on the antennas (battery full, the meter on the USB input): 5.92 W with the panels on,
 5.55 W with them off (DJI turns them off when the goggles are off the face), 4.18 W parked and 4.03 W parked with DDR
-at 2 GHz.
+at 2 GHz. On the Goggles N3 (the park never tried) the setting does nothing.
+
+For the bench, over ADB as root: an empty `power-want` in the analog dir parks the radio with DDR lowered while the
+setting is Off, until it is removed (the next UI start removes it too); `/dev/analog-power-nohold` (RAM) makes the
+detector ignore DJI's own busy reasons, so goggles on a PC's USB step down as off it. The service logs to `service.log`
+(`park:`, `power: ddr:`), the entry worker to the tinkerglass log (`power:`).
 
 ### Gain
 
@@ -292,7 +310,7 @@ In the mod's data folder (`analog_dir` in [contract/device.json](https://github.
 | `service.lock`, `list.lock` | service; list, playback | one service; the picture pauses while the second one is held |
 | `flying` | the preload | there while an O4 aircraft is armed: the list and the service leave the radio alone |
 | `files.lock` | whoever changes `analog.cmd` or `analog.conf` | held for the change ([files_lock.h](files_lock.h)) |
-| `power-want` | by hand | there, the service parks the radio ([Power save](#power-save)) |
+| `power-want` | the preload's entry worker | there while the idle detector allows a park ([Power save](#power-save)) |
 | `ddrfreq.saved` | service | while DDR is lowered: the boot and the rate to put back |
 
 In the mod's run folder (`run/analog/`):

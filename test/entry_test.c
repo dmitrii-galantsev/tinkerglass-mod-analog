@@ -25,6 +25,8 @@ int stock_ui_analog(void) { return fake_analog; }
 int stock_ui_flying(void) { return 0; }
 void stock_ui_set(int analog, int connecting, int hud_battery, const char *message) { (void)analog; (void)connecting; (void)hud_battery; (void)message; }
 void stock_ui_refuse_later(const char *why) { (void)why; }
+void power_watch_start(const tg_host *host, const char *analog_dir) { (void)host; (void)analog_dir; }
+void power_watch_step(int analog, const char *status) { (void)analog; (void)status; }
 
 static int toggled[2];
 static void *toggled_self;

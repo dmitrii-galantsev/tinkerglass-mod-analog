@@ -41,6 +41,7 @@
 #include "tg_request.h"
 #include "tg_status.h"
 #include "entry.h"
+#include "power_watch.h"
 #include "record.h"
 #include "see_through.h"
 #include "stock_ui.h"
@@ -486,6 +487,7 @@ static void stock_ui_step(void)
     if (g_coming > 0) g_coming--;
     stock_ui_set(on || g_coming > 0, connecting, battery, msg);
     record_step(on, have ? status : NULL);
+    power_watch_step(on, have ? status : "");
 }
 
 static void home_step(void)
@@ -589,6 +591,7 @@ int analog_entry_start(const tg_host *host)
     snprintf(g_lock, sizeof g_lock, "%s/service.lock", g_dir);      /* view/service.h */
     snprintf(g_radio, sizeof g_radio, "%s/radio", g_dir);
     entry_run_paths(H, g_dir);
+    power_watch_start(H, g_dir);
     char files[200];
     H->path(TG_PATH_KIND_FILES, NULL, files, sizeof files);
     if (TG_PATHS_VIEW_BIN[0] == '/') snprintf(g_view, sizeof g_view, "%s", TG_PATHS_VIEW_BIN);

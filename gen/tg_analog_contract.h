@@ -206,9 +206,11 @@
 #define TG_CLOCK_MOST_PPM 250
 
 #define TG_POWER_REQUEST_FILE "power-want"
+#define TG_POWER_NOHOLD_FILE "/dev/analog-power-nohold"
 #define TG_POWER_DDR_DEVFREQ "/sys/class/devfreq/scmi_dev.3"
 #define TG_POWER_DDR_HZ 2000000000
 #define TG_POWER_DDR_SAVED "ddrfreq.saved"
+#define TG_POWER_SYSMODE_CLIENT 7168
 
 #define TG_PATHS_VIEW_BIN "bin/analog_view"
 
