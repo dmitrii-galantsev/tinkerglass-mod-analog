@@ -177,12 +177,8 @@ void ddr_recover(void)
         unlink(D.saved);
         return;
     }
-    char back[32];
-    const int n = snprintf(back, sizeof back, "%lld\n", old);
-    if (clk_put(D.set, back, (size_t)n) != 0) {
-        note("a killed service left it low; writing %lld back: %s", old, strerror(errno));
-        return;
-    }
-    unlink(D.saved);
-    note("a killed service left it low: back to %lld", old);
+    note("a killed service left it low");
+    D.back_n = (size_t)snprintf(D.back, sizeof D.back, "%lld\n", old);
+    D.down = 1;                         /* a write that fails now is tried again by each ddr_back() */
+    ddr_back();
 }

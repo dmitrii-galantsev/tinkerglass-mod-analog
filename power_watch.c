@@ -380,6 +380,7 @@ static void *buzzer_context(const char *mgr)
     return policy + TG_POWER_BUZZER_CONTEXT;
 }
 
+#define REFUSED "the buzzer refused the note"
 /* Under g_buzzer_mu: one click on this BuzzerManager; NULL when played, else why not */
 static const char *play(const char *mgr, int vol)
 {
@@ -396,14 +397,12 @@ static const char *play(const char *mgr, int vol)
         return "the buzzer is muted";
     }
     if (ctx) {
-        const int rc = B.direct(ctx, WARN_HZ, warn_duty(vol), WARN_NOTE_MS);
-        return rc ? "the buzzer refused the note" : NULL;
+        return B.direct(ctx, WARN_HZ, warn_duty(vol), WARN_NOTE_MS) ? REFUSED : NULL;
     }
     if (H->cfg_get("sounds", "sound", v, sizeof v) > 0 && !strcmp(v, "Off")) {
         return "the Sounds mod is Off";
     }
-    B.play_back((void *)mgr, WARN_HZ, warn_duty(vol), WARN_NOTE_MS);
-    return NULL;
+    return B.play_back((void *)mgr, WARN_HZ, warn_duty(vol), WARN_NOTE_MS) ? REFUSED : NULL;
 }
 
 /* One click of the warning sound at this volume; NULL when played, else why not */
@@ -483,8 +482,8 @@ static void power_off(void)
         return;
     }
     g_off_due = 0;
-    if (!W.played || W.silent) {
-        TG_LOG(H, TG_WARN, "power: no power-off: the warning was not heard whole (%s)", W.silent ? W.silent : "no click");
+    if (W.silent || W.played < 2 * warn_beeps(W.ms)) {          /* fewer: this worker stalled over the end */
+        TG_LOG(H, TG_WARN, "power: no power-off: the warning was not heard whole (%s)", W.silent ? W.silent : "clicks missing");
         return;
     }
     TG_LOG(H, TG_INFO, "power: the warning ran out: switching the goggles off");
@@ -500,13 +499,8 @@ static void ask(int park)
     if (park == last) {
         return;
     }
-    if (!park) {
-        unlink(g_want);
-        TG_LOG(H, TG_INFO, "power: the detector asks the service for nothing");
-        last = park;
-        return;
-    }
-    if (files_replace(g_want, "", 0) != 0) {
+    const int rc = park ? files_replace(g_want, "", 0) : unlink(g_want);
+    if (rc != 0 && (park || errno != ENOENT)) {         /* again in the next round */
         if (!failed) {
             TG_LOG(H, TG_WARN, "power: %s: %s", g_want, strerror(errno));
         }
@@ -514,7 +508,7 @@ static void ask(int park)
         return;
     }
     failed = 0;
-    TG_LOG(H, TG_INFO, "power: the detector asks the service for the park");
+    TG_LOG(H, TG_INFO, "power: the detector asks the service for %s", park ? "the park" : "nothing");
     last = park;
 }
 

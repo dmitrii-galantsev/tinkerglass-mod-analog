@@ -159,9 +159,9 @@ down.
   `power_volume`, played by libapp_util's own `gs_buzzer_playback`, past the Sounds mod's wrapper (contract
   `power.buzzer_*`, 01.00.1600). Where DJI's buzzer is not laid out as known, it goes through `BuzzerManager::playBack`
   and so through the Sounds mod. The duty is a whole percent: 20 and 30 %, 70 and 80 %, 120 and 130 % sound the same.
-  A warning that was not heard whole (volume 0, a muted buzzer, a refused note, no buzzer, or the Sounds mod Off where
-  the note goes through it, at any click) switches nothing off; the next one may. After a power-off DJI refused, no
-  warning comes again until `power_save` or `power_off` changes or analog ends.
+  A warning that was not heard whole (volume 0, a muted buzzer, a refused or missed note, no buzzer, or the Sounds mod
+  Off where the note goes through it, at any click) switches nothing off; the next one may. After a power-off DJI
+  refused, no warning comes again until `power_save` or `power_off` changes or analog ends.
 
 On the Goggles 3 with noise on the antennas (battery full, the meter on the USB input): 5.92 W with the panels on,
 5.55 W with them off (DJI turns them off when the goggles are off the face), 4.18 W parked and 4.03 W parked with DDR

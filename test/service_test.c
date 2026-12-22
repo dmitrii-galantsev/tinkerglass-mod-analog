@@ -803,6 +803,22 @@ static void parked_goggles_leave_for_digital(void) {
     request(0);
 }
 
+static void a_parked_status_names_the_channel_and_is_written(void) {
+    char tmp[128];
+    snprintf(tmp, sizeof tmp, "%s/analog.status.tmp", g_dir);
+    start("set-mode analog band R ch 7 freq 5880\n", "good");
+    CHECK(until("analog.status", "name=R7"));
+    CHECK(mkdir(tmp, 0755) == 0);                       /* the status cannot be written as the park begins */
+    request(1);
+    usleep(100000);
+    CHECK(g_held && !has("analog.status", "state=parked"));
+    CHECK(rmdir(tmp) == 0 && until("analog.status", "state=parked"));
+    file("analog.cmd", "set-mode analog band F ch 8 freq 5880\n");         /* the same frequency by its other name */
+    CHECK(until("analog.status", "channel=F8"));
+    end();
+    request(0);
+}
+
 static void a_radio_whose_load_failed_is_not_parked(void) {
     request(1);
     g_load_fails = 1;                                   /* DJI's service may run after it */
@@ -970,7 +986,7 @@ int main(int argc, char **argv) {
     audience_without_samples_gets_a_fresh_radio(); audience_that_dies_is_a_failure();
     audience_that_hangs_is_restarted(); audience_that_keeps_alive_is_left_alone();
     without_a_park_no_crash_handler(); a_crash_while_parked_puts_ddr_back_and_chains();   /* before this process parks: the handler goes in once */
-    park_and_back(); parked_goggles_leave_for_digital(); a_radio_whose_load_failed_is_not_parked(); a_search_unparks();
+    park_and_back(); parked_goggles_leave_for_digital(); a_parked_status_names_the_channel_and_is_written(); a_radio_whose_load_failed_is_not_parked(); a_search_unparks();
     the_audience_unparks(); a_stop_while_parked_hands_the_radio_back(); an_armed_aircraft_is_never_parked_under();
     a_park_released_with_the_list_open_says_paused(); a_radio_that_cannot_be_held_keeps_its_picture();
     a_park_lowers_ddr_and_puts_it_back(); a_killed_service_s_ddr_goes_back();

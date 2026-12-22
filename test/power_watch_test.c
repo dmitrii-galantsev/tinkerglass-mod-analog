@@ -25,7 +25,7 @@ static int fake_off(const tg_host *h)
 static char g_nohold[96] = "/nonexistent";
 
 /* DJI's buzzer and proximity getters, as the test sets them */
-static int g_buzzer = 1, g_plays, g_duty, g_prox_on, g_prox_away;
+static int g_buzzer = 1, g_plays, g_duty, g_play_rc, g_prox_on, g_prox_away;
 /* libapp_util's own gs_buzzer_playback and a BuzzerManager laid out as on 01.00.1600, when g_direct is set */
 static int g_direct, g_direct_plays, g_direct_duty, g_direct_rc;
 static const void *g_direct_ctx;
@@ -64,7 +64,7 @@ static int fake_play_back(void *mgr, int hz, int duty, int ms)
     (void)ms;
     g_plays++;
     g_duty = duty;
-    return 0;
+    return g_play_rc;
 }
 static int g_prox_reads, g_syms, g_prox_missing, g_prox_syms;
 static int fake_prox_enabled(void)
@@ -186,6 +186,8 @@ static int requested(void)
 
 static float g_yaw;                     /* radians: a turn of the goggles on the desk */
 
+static int g_stalled;                   /* the entry worker makes no round; the attitude thread goes on */
+
 /* `seconds` more on a desk, 100 Hz attitude and a 250 ms round; a key at key_s (0: none) */
 static void desk(double seconds, double key_s)
 {
@@ -197,7 +199,7 @@ static void desk(double seconds, double key_s)
         if (key_s > 0 && g_now - g_t0 == (int64_t)(key_s * 1000)) {
             power_watch_test_key(g_now);
         }
-        if (g_now % 250 == 0) {
+        if (g_now % 250 == 0 && !g_stalled) {
             power_watch_step(1, g_status);
         }
     }
@@ -499,6 +501,12 @@ static void direct(void)
     set(OFF);
     CHECK(count("power: notes go through BuzzerManager::playBack") == 1, "the fallback is said");
     CHECK(g_direct_plays == 0 && g_plays == 1, "another policy: BuzzerManager::playBack instead (%d, %d)", g_direct_plays, g_plays);
+    g_play_rc = -1001;
+    begin("Off", "5 min");
+    desk(310, 0);
+    CHECK(g_offs == 0 && count("not heard whole (the buzzer refused the note)") == 1, "playBack refuses: no power-off (offs %d)", g_offs);
+    end();
+    g_play_rc = 0;
     g_policy.vptr = &g_vtable[2];
     g_direct = 0;
     g_no_playback = 1;                  /* a BuzzerManager without playBack: nothing called */
@@ -508,6 +516,56 @@ static void direct(void)
     CHECK(count("Warning volume 50 %, no preview: no BuzzerManager") == 1, "no playBack: no preview");
     g_no_playback = 0;
     B.looked = 0;
+}
+
+static void stall(double seconds)
+{
+    g_stalled = 1;
+    desk(seconds, 0);
+    g_stalled = 0;
+}
+
+/* The entry worker stalls within the warning: a click a round late still counts, one that never came does not */
+static void late_worker(void)
+{
+    begin("Off", "5 min");
+    desk(250, 0);                       /* 10 s into the warning: a beep's first click */
+    stall(1);                           /* its second one comes late */
+    desk(60, 0);
+    CHECK(g_offs == 1 && count("power: warning beep ") == 20, "a short stall: every click, and off (offs %d)", g_offs);
+    end();
+    begin("Off", "5 min");
+    desk(296.5, 0);
+    stall(5);                           /* until after its end: the last beep never sounds */
+    desk(10, 0);
+    CHECK(g_offs == 0 && count("not heard whole (clicks missing)") == 1, "a stall over the last beep: no power-off (offs %d, clicks %d)",
+          g_offs, count("power: warning beep "));
+    end();
+}
+
+/* A request file that cannot be removed: asked again every round, said once, and gone once it can be */
+static void stuck_request(void)
+{
+    char want[sizeof g_want];
+    begin("1 min", "Off");
+    desk(62, 0);
+    CHECK(requested(), "parked");
+    snprintf(want, sizeof want, "%s", g_want);
+    snprintf(g_want, sizeof g_want, "%s", g_dir);       /* unlink refuses a directory */
+    power_watch_test_key(g_now);
+    desk(2, 0);
+    char failed[96];
+    snprintf(failed, sizeof failed, "power: %s: ", g_dir);
+    CHECK(requested() && count(failed) == 1 && count("asks the service for nothing") == 0, "the removal failed: said once, and not as done");
+    snprintf(g_want, sizeof g_want, "%s", want);
+    desk(1, 0);
+    CHECK(!requested(), "the next round removes it");
+    desk(62, 0);
+    unlink(g_want);                     /* by hand: nothing left to remove */
+    power_watch_test_key(g_now);
+    desk(1, 0);
+    CHECK(count("asks the service for nothing") == 2, "a request file that is gone already is no failure");
+    end();
 }
 
 static void nohold(int on)
@@ -726,6 +784,8 @@ int main(void)
     snprintf(g_nohold, sizeof g_nohold, "%s/nohold", g_dir);
     bench();
     direct();
+    late_worker();
+    stuck_request();
     missing_getters();
 
     char c[96];
