@@ -475,6 +475,9 @@ static void power_off(void)
         return;
     }
     g_off_due = 0;
+    if (__atomic_load_n(&g_volume, __ATOMIC_RELAXED) <= 0) {    /* set after the last click, which played */
+        W.silent = "Warning volume 0";
+    }
     if (W.silent || W.played < 2 * warn_beeps(W.ms)) {          /* fewer: this worker stalled over the end */
         TG_LOG(H, TG_WARN, "power: no power-off: the warning was not heard whole (%s)", W.silent ? W.silent : "clicks missing");
         return;

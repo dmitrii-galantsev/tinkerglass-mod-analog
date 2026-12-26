@@ -431,6 +431,16 @@ static void settings(void)
     desk(100, 0);
     CHECK(g_offs == 0 && count("not heard whole (Warning volume 0)") == 1, "volume 0 within the warning: no power-off (offs %d)", g_offs);
     end();
+
+    /* and after its last click, at 58.25 s of 60 */
+    volume(50);
+    begin("Off", "10 min");
+    desk(599, 0);
+    CHECK(count("click 2 silent") == 0 && count("beep 10/10 click 2") == 1, "every click has played");
+    volume(0);
+    desk(2, 0);
+    CHECK(g_offs == 0 && count("not heard whole (Warning volume 0)") == 1, "volume 0 after the last click: no power-off (offs %d)", g_offs);
+    end();
     /* a setting that changes within the warning ends it */
     volume(50);
     begin(ON);
