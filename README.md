@@ -10,7 +10,7 @@ VTX ))) the goggles' O4 radio ─ receive hook ─USB─► analog_view ─ FM, 
 Status: **an experimental film look and picture calm**, the clean picture for Screen Cast (30 or 60 fps), recording by Back
 twice or at sync lock, and the Audience (with a scan of every channel that puts the live ones on tiles, and a speed pass: a sweep that
 backs off, a dwell cut to what the radio allows, no radio reload on opening, a 3-tile layout), on upstream Analog
-0.8.1 as 0.8.1+tg.30. This combination has not been tested on hardware. Upstream 0.7.0's streaming ran on the goggles on 2026-12-19 on noise only (10 and 20 MHz, 4 to 7 minutes each, 0 radio restarts; no PAL, no transmitter). Recording by itself ran on one Goggles 3 (firmware 01.00.1600) on a flight on 2026-12-19, cable unplugged: it started the recording at sync lock and stopped it when the signal went (the mod's log: "the picture locked" at 23:53:05 UTC, "the signal is gone" at 23:56:40 UTC), and the file is 214.40 s, 12851 frames, 1080p at 59.94 fps. The Audience tiles with a
+0.9.0 as 0.9.0+tg.31. This combination has not been tested on hardware. Upstream 0.7.0's streaming ran on the goggles on 2026-12-19 on noise only (10 and 20 MHz, 4 to 7 minutes each, 0 radio restarts; no PAL, no transmitter). Recording by itself ran on one Goggles 3 (firmware 01.00.1600) on a flight on 2026-12-19, cable unplugged: it started the recording at sync lock and stopped it when the signal went (the mod's log: "the picture locked" at 23:53:05 UTC, "the signal is gone" at 23:56:40 UTC), and the file is 214.40 s, 12851 frames, 1080p at 59.94 fps. The Audience tiles with a
 real picture were seen by the owner on 2026-12-19; every Audience speed number (visits a second, time to find a
 pilot, open and pick times) is from host simulation, not measured on the goggles. Keep `film` and `picture_calm` Off outside bench tests.
 Goggles 3 with firmware 01.00.1600 (build 38460) and [Goggles N3](#goggles-n3) with firmware 01.00.0900 (build 29024).
@@ -338,12 +338,12 @@ the picture; four failures of anything else, and every way out, restart the radi
 **The stock UI.** The preload adds the ANALOG row (below), hides what belongs to O4, and passes the Record button to
 DJI's recorder. After boot the recorder can still be listening to the wireless feed. In analog that leaves the
 timer at `00:00` and creates no file. The worker switches the idle recorder to the display's write-back and
-checks the source before accepting a start. If it changed the source, it restores the wireless feed once analog
-ends and the recorder is idle. During either switch, a press to start recording is ignored until the source
-is confirmed. Press Record again once the switch finishes. Stops still work. If automatic recording is set
-to start with the motors, a trigger during wireless restoration is also skipped. Check the timer and start
-manually if needed. If the worker cannot observe the recorder, DJI keeps control of the source. The saved
-OSD setting stays as it was.
+checks the source before starting an analog recording. An early REC waits up to one second for confirmation.
+A second press or leaving analog cancels it. If the mod changed the source, it tries to restore wireless
+once analog ends and the recorder is idle. It leaves other sources alone and gives up with a warning after
+three failed attempts. DJI handles manual and automatic O4 recording throughout. A recording that starts
+before restoration may include the OSD. The saved OSD setting stays as it was. If the required symbols are
+missing, the mod logs a warning and leaves the source to DJI.
 
 **A question of DJI's, asked once.** While O4's background recorder is idle, DJI's UI keeps asking the media service for
 the last background clip, and the service decodes part of every stored clip each time. In analog that went on for the whole

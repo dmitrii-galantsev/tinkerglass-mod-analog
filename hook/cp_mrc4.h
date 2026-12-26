@@ -191,14 +191,14 @@ typedef struct {
     "smlad   r14, r8,  r7, r14\n\t"             /* yq += i23.wi23 */                        \
     "smuad   r10, r11, r7\n\t"                  /* tmp2 = q23.wi23 */
 
-/* The sum's bits 8 up, clipped to a byte each (the weights carry `up`) */
+/* The sum's bits 8 up, clipped to a byte each (the weights carry `up`).
+ * ssat r14 does not depend on r10, so it runs in the smuad latency shadow instead of a nop. */
 #define CP_MRC4_SAMPLE                                                                      \
     CP_MRC4_DOT                                                                             \
-    "nop\n\t"                                   /* smuad latency */                         \
+    "ssat    r14, #8, r14, asr #8\n\t"          /* independent of r10: hides smuad stall */ \
     "sub     r12, r12, r10\n\t"                 /* yi -= tmp2 */                            \
-    "ssat    r14, #8, r14, asr #8\n\t"                                                     \
-    "ssat    r12, #8, r12, asr #8\n\t"                                                     \
-    "bfi     r12, r14, #8, #8\n\t"                                                         \
+    "ssat    r12, #8, r12, asr #8\n\t"                                                      \
+    "bfi     r12, r14, #8, #8\n\t"                                                          \
     "strh    r12, [r1], #2\n\t"
 
 __attribute__((noinline, naked))
@@ -214,22 +214,38 @@ static void cp_mrc4_asm(const uint32_t *src, uint8_t *dst, uint8_t *end, const c
         "bhs     9f\n\t"
         "cmp     r14, #0\n\t"
         "beq     2f\n\t"
-        /* stride == 4 (20 MHz: 2x unrolled = 1 cache line / iter) */
+        /* stride == 4 (20 MHz: 4x unrolled = 2 cache lines / iter, tail loop for remaining samples) */
         "1:\n\t"
+        "sub     r14, r2,  r1\n\t"
+        "cmp     r14, #8\n\t"
+        "blo     3f\n\t"
         "pld     [r0, #1024]\n\t"
         "ldmia   r0!, {r8, r9, r10, r11}\n\t"
         "shadd8  r8,  r8,  r10\n\t"
         "shadd8  r9,  r9,  r11\n\t"
         CP_MRC4_SAMPLE
+        "ldmia   r0!, {r8, r9, r10, r11}\n\t"
+        "shadd8  r8,  r8,  r10\n\t"
+        "shadd8  r9,  r9,  r11\n\t"
+        CP_MRC4_SAMPLE
+        "pld     [r0, #1024]\n\t"
+        "ldmia   r0!, {r8, r9, r10, r11}\n\t"
+        "shadd8  r8,  r8,  r10\n\t"
+        "shadd8  r9,  r9,  r11\n\t"
+        CP_MRC4_SAMPLE
+        "ldmia   r0!, {r8, r9, r10, r11}\n\t"
+        "shadd8  r8,  r8,  r10\n\t"
+        "shadd8  r9,  r9,  r11\n\t"
+        CP_MRC4_SAMPLE
+        "b       1b\n\t"
+        "3:\n\t"
         "cmp     r1,  r2\n\t"
         "bhs     9f\n\t"
         "ldmia   r0!, {r8, r9, r10, r11}\n\t"
         "shadd8  r8,  r8,  r10\n\t"
         "shadd8  r9,  r9,  r11\n\t"
         CP_MRC4_SAMPLE
-        "cmp     r1,  r2\n\t"
-        "blo     1b\n\t"
-        "b       9f\n\t"
+        "b       3b\n\t"
         /* stride == 2 (10 MHz: 2x unrolled) */
         "2:\n\t"
         "pld     [r0, #512]\n\t"

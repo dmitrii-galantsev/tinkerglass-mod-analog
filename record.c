@@ -24,11 +24,11 @@
 #define _GNU_SOURCE
 #endif
 #include <dirent.h>
+#include <dlfcn.h>
 #include <fcntl.h>
 #include <math.h>
 #include <pthread.h>
 #include <stdio.h>
-#include <stdlib.h>
 #include <string.h>
 #include <sys/stat.h>
 #include <stdint.h>
@@ -202,7 +202,8 @@ static struct {
     int seen;                           /* it was RECORDING */
     int again;                          /* another start of ours came before its files were */
     int64_t t0, t1, real0;              /* monotonic start and stop in ns, t1 0: not stopped by us; start in s */
-    int64_t pending;                    /* a start of ours not yet seen by the worker: when (monotonic ns), 0 none */
+    unsigned dispatching;               /* admitted analog starts still inside setup or DJI */
+    int64_t pending;                    /* a successful start awaiting recorder state, monotonic ns */
     int standard;                       /* RECORD_NTSC, RECORD_PAL or 0, from the worker */
 } F;
 static double g_field;                  /* worker only */
@@ -211,32 +212,21 @@ static const char *g_dcim = TG_RECORD_DCIM;
 
 static int64_t now_ns(clockid_t c) { struct timespec t; clock_gettime(c, &t); return (int64_t)t.tv_sec * 1000000000 + t.tv_nsec; }
 
-/* stream_source_type can still be the wireless feed after boot. With no aircraft it
- * delivers no frames, though startRecord succeeds. Only the worker calls the media
- * service; a press must not wait on a synchronous source change. */
+static int start_pending(void) { return F_GET(F.dispatching) || F_GET(F.pending); }
+
+/* Wireless has no frames in analog. Only the worker switches sources. DJI handles
+ * every digital press, including motor-up, even while restoration is pending. */
 enum { SOURCE_WIRELESS = 0, SOURCE_PANEL = 1 };
 static struct {
     void **instance;
     int (*get)(void *, int *);
     _Bool (*set)(void *, int, _Bool);
-    int ready, restore, fails, pause;
-    int64_t since;                      /* worker: when restoring wireless first failed (monotonic ns), 0 none */
-    int64_t deferred;                   /* when a digital start press was held back for the restore (monotonic ns), 0 none */
+    int ready;                          /* analog starts may use the panel */
+    int64_t until;                      /* one early REC, canceled by another press or leaving analog */
+    int trigger;                        /* under g_rate */
+    int restore, checked, fails, pause, analog;   /* worker only */
 } M;
-/* A pilot must always be able to record: a restore that cannot be confirmed in this time is given up, and a press held
- * back for it is replayed only while it is this fresh */
-#define RESTORE_GIVEUP_MS 5000
-#define REPLAY_MAX_MS 10000
 
-/* A digital press may already be on its way to DJI when the UI goes analog.
- * Take no lock across a stock callback, which can itself pass through a hook. */
-static pthread_mutex_t g_input = PTHREAD_MUTEX_INITIALIZER;
-static unsigned inputs;
-void record_input_begin(void) { pthread_mutex_lock(&g_input); inputs++; pthread_mutex_unlock(&g_input); }
-void record_input_end(void) { pthread_mutex_lock(&g_input); inputs--; pthread_mutex_unlock(&g_input); }
-
-/* Without the instance symbol the worker cannot observe a start or clear F.pending.
- * The button can still use getInstance and leave the choice of source to DJI. */
 static void source_start(void **instance)
 {
     if (!R.instance || !R.state || !R.get || !M.get || !M.set) instance = NULL;
@@ -244,64 +234,92 @@ static void source_start(void **instance)
     if (!instance) TG_LOG(H, TG_WARN, "recording: leaving the stream source to DJI: missing symbols");
 }
 
+/* Like recorder.rate, remember a change across a UI restart on this boot only.
+ * A panel selected by DJI's own OSD setting has no such note. */
+static const char *g_source_note = TG_PATH_ANALOG_DIR "/recorder.source";
+static int source_owed(void)
+{
+    char boot[64], was[64];
+    FILE *f = fopen(g_source_note, "re");
+    if (!f) return 0;
+    boot_id(boot, sizeof boot);
+    const int ours = boot[0] != '?' && fgets(was, sizeof was, f) && !strcmp(was, boot);
+    fclose(f);
+    if (!ours) unlink(g_source_note);
+    return ours;
+}
+
+static void source_done(void)
+{
+    M.restore = M.fails = 0;
+    unlink(g_source_note);
+}
+
+static void panel_ready(void *rm);
+
 static void source_step(int analog, void *rm)
 {
     void **instance = F_GET(M.instance);
     if (!instance) return;
-    if (analog) {
-        M.since = 0;
-        if (F_GET(M.ready)) return;
-        /* stock_ui_set has published analog before this check. A later input
-         * sees that mode, and an earlier one must finish its stock callback. */
-        pthread_mutex_lock(&g_input);
-        const int busy = inputs != 0;
-        pthread_mutex_unlock(&g_input);
-        if (busy) return;
-    } else {
-        /* Close admission under the same lock as the press. A start that saw
-         * ready has now published F.pending. Never hold the lock over Binder. */
-        if (F_GET(M.ready)) {
-            if (pthread_mutex_trylock(&g_rate)) return;    /* a press is still being admitted */
+    if (!M.checked) { M.restore = source_owed(); M.checked = 1; }
+    if (analog != M.analog) { M.analog = analog; M.fails = M.pause = 0; }
+    const int ui = stock_ui_analog();
+    if (!analog || !ui) {
+        /* Close analog admission before inspecting starts already dispatched. */
+        if (F_GET(M.ready) || F_GET(M.until)) {
+            pthread_mutex_lock(&g_rate);
             F_SET(M.ready, 0);
+            F_SET(M.until, 0);
             pthread_mutex_unlock(&g_rate);
         }
-        if (!F_GET(M.restore)) { M.fails = M.pause = 0; M.since = 0; return; }
-        if (M.since && now_ns(CLOCK_MONOTONIC) - M.since > RESTORE_GIVEUP_MS * 1000000LL) {
-            TG_LOG(H, TG_WARN, "recording: cannot restore the wireless source in %d s; leaving it to DJI", RESTORE_GIVEUP_MS / 1000);
-            F_SET(M.restore, 0); F_SET(M.deferred, 0);
-            M.fails = M.pause = 0; M.since = 0;
-            return;
-        }
+        if (analog || !M.restore) return;
     }
+    if (analog != ui || F_GET(M.ready)) return;
     if (M.pause > 0) { M.pause--; return; }
     void *ms = *instance;
-    if (!ms || F_GET(F.pending) || state_of(rm) != IDLE) { if (!analog) M.since = 0; return; }
+    if (!rm) return;
+    if (start_pending() || state_of(rm) != IDLE) { F_SET(M.until, 0); return; }
+    if (!ms) return;
 
     const int want = analog ? SOURCE_PANEL : SOURCE_WIRELESS;
     int from, actual;
-    if (M.get(ms, &from) || (from != SOURCE_WIRELESS && from != SOURCE_PANEL)) goto retry;
+    if (M.get(ms, &from)) goto retry;
+    if (!analog && from != SOURCE_PANEL) { source_done(); return; }
+    if (analog && from != SOURCE_PANEL && from != SOURCE_WIRELESS) goto retry;
     if (from != want) {
-        /* A notification can fail after the source changed. Remember the original
-         * before writing, check the actual source and leave DJI's OSD setting alone. */
-        if (analog) F_SET(M.restore, 1);
+        if (state_of(rm) != IDLE) { F_SET(M.until, 0); return; }
+        if (analog != stock_ui_analog()) return;
+        if (analog && !M.restore) {
+            char boot[64];
+            boot_id(boot, sizeof boot);
+            if (boot[0] == '?' || files_replace(g_source_note, boot, strlen(boot)))
+                TG_LOG(H, TG_WARN, "recording: cannot save the source for a UI restart");
+            M.restore = 1;
+        }
+        /* Read back even after a failed notification. Never save the OSD setting. */
         M.set(ms, want, 0);
-        if (M.get(ms, &actual) || actual != want) goto retry;
+        if (M.get(ms, &actual)) goto retry;
+        if (!analog && actual != SOURCE_PANEL && actual != want) { source_done(); return; }
+        if (actual != want) {
+            if (analog) { M.restore = 0; unlink(g_source_note); }
+            goto retry;
+        }
         TG_LOG(H, TG_INFO, "recording: stream source %d -> %d", from, want);
     }
-    if (!analog) F_SET(M.restore, 0);
-    M.fails = 0; M.since = 0;
-    F_SET(M.ready, analog);
+    M.fails = 0;
+    if (analog) panel_ready(rm);
+    else source_done();
     return;
 
 retry:
-    if (!analog) {          /* tried every round until given up: a pause would be a pilot who cannot record */
-        if (!M.since) M.since = now_ns(CLOCK_MONOTONIC);
+    if (++M.fails < RATE_TRIES) return;
+    if (!analog) {
+        TG_LOG(H, TG_WARN, "recording: giving up wireless restoration after %d attempts", M.fails);
+        source_done();
         return;
     }
-    if (++M.fails >= RATE_TRIES) {
-        TG_LOG(H, TG_WARN, "recording: cannot confirm stream source %d; again in %d s", want, RATE_PAUSE / 4);
-        M.fails = 0; M.pause = RATE_PAUSE;
-    }
+    TG_LOG(H, TG_WARN, "recording: cannot confirm panel source; again in %d s", RATE_PAUSE / 4);
+    M.fails = 0; M.pause = RATE_PAUSE;
 }
 
 double record_period(double wall, unsigned frames, double field)
@@ -339,7 +357,7 @@ int record_auto(record_auto_t *a, int on, int running, int viewing, int link, in
     return 1;
 }
 
-static int state(void) { return R.get ? R.state(R.get()) : IDLE; }
+static int state(void) { return R.get ? state_of(R.get()) : IDLE; }
 int record_runs(void) { int s = state(); return s == STARTING || s == RECORDING; }
 
 /* The worker gives DJI's rate back while the recorder is idle and no start of ours waits; the press thread sets the
@@ -353,7 +371,8 @@ static void rate_step(void *rm)
     pthread_mutex_lock(&g_rate);
     const int64_t pending = F_GET(F.pending);
     if (pending && pending == before && (s != IDLE || now_ns(CLOCK_MONOTONIC) - pending > TG_RECORD_SETTLE_MS * 1000000LL)) F_SET(F.pending, 0);
-    if (!rate_change(rm, 0, 0, s == IDLE, F_GET(F.pending) != 0)) P.fails = 0;
+    if (s == IDLE && !start_pending()) F_SET(g_ours, 0);   /* DJI ended it without a press */
+    if (!rate_change(rm, 0, 0, s == IDLE, start_pending())) P.fails = 0;
     else if (++P.fails >= RATE_TRIES) {         /* each call is read back first: one that did not take counts */
         TG_LOG(H, TG_WARN, "recording: the frame rate does not change; again in %d s", RATE_PAUSE / 4);
         P.fails = 0; P.pause = RATE_PAUSE;
@@ -369,7 +388,7 @@ static void capture_step(void *rm, int analog)
     const int s = state_of(rm);         /* before the lock, as in rate_step */
     pthread_mutex_lock(&g_rate);
     if (g_full_pause > 0) g_full_pause--;
-    else if (g_full && (!analog || (s == IDLE && !F_GET(F.pending)))) {
+    else if (g_full && (!analog || (s == IDLE && !start_pending()))) {
         const int r = capture_full(0);
         if (r == CAPTURE_LATER) g_full_pause = RATE_PAUSE;
         else F_SET(g_full, 0);
@@ -379,47 +398,79 @@ static void capture_step(void *rm, int analog)
     pthread_mutex_unlock(&g_rate);
 }
 
-/* *did: the recorder's answer, 0 done; left alone when nothing was asked of it. 0: not ours */
-static int press(int trigger, int long_press, int *did)
+/* Under g_rate, before handing an analog start to DJI. */
+static void prepare_start(void *rm)
 {
-    if (!R.get) return 0;
-    if (!stock_ui_analog()) {
-        /* The UI can already be digital while the worker is still restoring
-         * wireless. Leave stops and mode changes to DJI throughout. */
-        if (!F_GET(M.restore) || long_press || trigger == BY_MOTOR_OFF) return 0;
-        const int s = state_of(manager());
-        if (trigger == BY_MOTOR_UP) return 1;
-        if (s == STARTING || s == RECORDING) return 0;
-        F_SET(M.deferred, now_ns(CLOCK_MONOTONIC));     /* held back, not lost: record_step replays it */
-        return 1;
-    }
-    int s = state(), want = s == STOPPING ? -1 : record_wanted(trigger, long_press, record_runs());
-    if (want < 0) return 1;
-    if (want) {
-        pthread_mutex_lock(&g_rate);
-        if (F_GET(M.instance) && !F_GET(M.ready)) {
-            pthread_mutex_unlock(&g_rate);
-            TG_LOG(H, TG_WARN, "recording: waiting for the panel source");
-            return 1;
-        }
-        if (R.instance) F_SET(F.pending, now_ns(CLOCK_MONOTONIC));
-        const int standard = F_GET(F.standard);
-        P.known = 0;                    /* DJI's changes with the O4 stream */
-        rate_change(R.get(), 1, standard, 1, 1);
-        capture_start(R.get(), standard);
-        pthread_mutex_unlock(&g_rate);
-    }
-    int r = want ? R.start(R.get()) : R.stop(R.get());
-    *did = r;
-    if (r && want) F_SET(F.pending, 0);
-    if (r == 0) g_ours = want;
+    __atomic_add_fetch(&F.dispatching, 1, __ATOMIC_ACQ_REL);
+    const int standard = F_GET(F.standard);
+    P.known = 0;                    /* DJI's changes with the O4 stream */
+    rate_change(rm, 1, standard, 1, 1);
+    capture_start(rm, standard);
+}
+
+static int dispatch_record(void *rm, int trigger, int s, int want)
+{
+    int r = want ? R.start(rm) : R.stop(rm);
+    if (r == 0) F_SET(g_ours, want);
     /* a start that never began recording is replaced; one whose files wait for their times is not */
     if (r == 0 && want && (!F_GET(F.armed) || (!F_GET(F.seen) && !F_GET(F.t1)))) {
         F_SET(F.again, 0); F_SET(F.seen, 0); F_SET(F.t1, 0); F_SET(F.t0, now_ns(CLOCK_MONOTONIC)); F_SET(F.real0, now_ns(CLOCK_REALTIME) / 1000000000);
         F_SET(F.armed, 1);
     } else if (r == 0 && want) F_SET(F.again, 1);
     else if (r == 0) F_SET(F.t1, now_ns(CLOCK_MONOTONIC));
+    if (want) {
+        /* Only successful starts need a settle timeout. A failure cannot clear a
+         * concurrent start, and no timeout can expire before dispatch. */
+        pthread_mutex_lock(&g_rate);
+        if (!r && R.instance) F_SET(F.pending, now_ns(CLOCK_MONOTONIC));
+        __atomic_sub_fetch(&F.dispatching, 1, __ATOMIC_ACQ_REL);
+        pthread_mutex_unlock(&g_rate);
+    }
     TG_LOG(H, r ? TG_WARN : TG_INFO, "recording: %s (trigger %d, was %d): %d", want ? "start" : "stop", trigger, s, r);
+    return r;
+}
+
+/* Deliver a fresh press as a start, never as a toggle that could stop a later recording. */
+static void panel_ready(void *rm)
+{
+    const int idle = state_of(rm) == IDLE;
+    pthread_mutex_lock(&g_rate);
+    const int trigger = M.trigger;
+    const int start = F_GET(M.until) > now_ns(CLOCK_MONOTONIC) && idle && !start_pending() && stock_ui_analog();
+    F_SET(M.until, 0);
+    F_SET(M.ready, 1);
+    if (start) prepare_start(rm);
+    pthread_mutex_unlock(&g_rate);
+    if (start) dispatch_record(rm, trigger, IDLE, 1);
+}
+
+/* *did: the recorder's answer, 0 done, or held or canceled here; left alone when the press does nothing. 0: not ours */
+static int press(int trigger, int long_press, int *did)
+{
+    if (!R.get || !stock_ui_analog()) return 0;
+    void *rm = R.get();
+    const int s = state_of(rm);
+    const int want = s == STOPPING ? -1 : record_wanted(trigger, long_press, s == STARTING || s == RECORDING);
+    if (want < 0 || !rm) return 1;
+    if (want) {
+        pthread_mutex_lock(&g_rate);
+        if (!stock_ui_analog()) { pthread_mutex_unlock(&g_rate); return 0; }
+        /* DJI's "Camera View Recording" can be turned off during analog: the worker switches again, then starts */
+        void **instance = F_GET(M.instance);
+        int from;
+        if (instance && *instance && F_GET(M.ready) && s == IDLE && !M.get(*instance, &from) && from == SOURCE_WIRELESS) F_SET(M.ready, 0);
+        if (instance && !F_GET(M.ready)) {
+            const int64_t now = now_ns(CLOCK_MONOTONIC);
+            M.trigger = trigger;
+            F_SET(M.until, F_GET(M.until) > now ? 0 : now + 1000000000LL);
+            pthread_mutex_unlock(&g_rate);
+            *did = 0;
+            return 1;
+        }
+        prepare_start(rm);
+        pthread_mutex_unlock(&g_rate);
+    } else F_SET(M.until, 0);
+    *did = dispatch_record(rm, trigger, s, want);
     return 1;
 }
 
@@ -432,25 +483,19 @@ int record_press(int trigger, int long_press)
 }
 
 /* WANT_STOP and WANT_START are auto recording's own, ASKED_* what the request file said */
-enum { WANT_STOP, WANT_START, WANT_OTHER, ASKED_STOP, ASKED_START, REPLAY_START };
+enum { WANT_STOP, WANT_START, WANT_OTHER, ASKED_STOP, ASKED_START };
 
 /* UI thread, as DJI's own buttons start and stop theirs */
 static void apply_want(void *arg)
 {
     const int want = (int)(intptr_t)arg;
     int did = 0;
-    if (want == REPLAY_START) {         /* a digital press held back for the restore: DJI's own start, on its thread */
-        if (stock_ui_analog() || record_runs()) return;
-        const int r = R.start(R.get());
-        TG_LOG(H, r ? TG_WARN : TG_INFO, "recording: the held press starts after the restore: %d", r);
-        return;
-    }
     if (want == WANT_OTHER) { record_press(RECORD_BY_QUICK_BAR, 0); return; }
-    if (want == ASKED_START || want == ASKED_STOP) {        /* whatever auto_rec says */
-        if (record_runs() != (want == ASKED_START)) press(RECORD_BY_QUICK_BAR, 0, &did);
-        return;
-    }
-    if (record_runs() == want || (want == WANT_START && !F_GET(g_auto_on))) return;      /* turned off meanwhile */
+    if (want == WANT_START && !F_GET(g_auto_on)) return;       /* turned off meanwhile */
+    const int start = want == WANT_START || want == ASKED_START;
+    /* A held press starts by itself, and another one would cancel it */
+    if (F_GET(M.until) > now_ns(CLOCK_MONOTONIC)) { if (!start) F_SET(M.until, 0); return; }
+    if (record_runs() == start) return;
     press(RECORD_BY_QUICK_BAR, 0, &did);
     if (did && want == WANT_STOP) F_SET(g_stop_failed, 1);
 }
@@ -508,9 +553,7 @@ void _ZN11GlassCoolie27handleRecordCaptureKeyEventEbh(void *self, _Bool long_pre
 {
     static void (*real)(void *, _Bool, unsigned char);
     if (!real) real = (void (*)(void *, _Bool, unsigned char))tg_sym_next("_ZN11GlassCoolie27handleRecordCaptureKeyEventEbh", NULL);
-    record_input_begin();
     if (!record_press(trigger, long_press) && real) real(self, long_press, trigger);
-    record_input_end();
 }
 
 static int is_file(const char *dir, const char *name)
@@ -541,7 +584,7 @@ static void newest(char last[64])
     if (top) closedir(top);
 }
 
-static int quiet(void *rm) { return !F_GET(F.armed) && !F_GET(F.pending) && state_of(rm) == IDLE; }
+static int quiet(void *rm) { return !F_GET(F.armed) && !start_pending() && state_of(rm) == IDLE; }
 static void newest_step(void *rm, int analog)
 {
     static int wait;                    /* now and then: the card may be another one */
@@ -633,38 +676,26 @@ static void retime_step(void *rm)
     }
 }
 
-/* A digital start press held back while the source was restored goes to DJI once the restore is confirmed; not when it
- * was given up (source_step cleared it), analog came back, or it has gone stale */
-static void replay_step(int analog)
-{
-    const int64_t at = F_GET(M.deferred);
-    if (!at) return;
-    if (analog || now_ns(CLOCK_MONOTONIC) - at > REPLAY_MAX_MS * 1000000LL) { F_SET(M.deferred, 0); return; }
-    if (F_GET(M.restore)) return;
-    if (stock_ui_post(apply_want, (void *)(intptr_t)REPLAY_START) >= 0) F_SET(M.deferred, 0);
-}
-
 void record_step(int analog, const char *status, int auto_on, int ask)
 {
+    /* Retire our stop before any source calls can let a subsequent O4 clip start. */
+    if (!analog && __atomic_exchange_n(&g_ours, 0, __ATOMIC_ACQ_REL) && record_runs()) {
+        const int r = R.stop(R.get());
+        if (r == 0) F_SET(F.t1, now_ns(CLOCK_MONOTONIC));
+        TG_LOG(H, TG_INFO, "recording: stopped with analog: %d", r);
+    }
+    void *rm = manager();
     const char *standard = status ? strstr(status, "\nstandard=") : NULL;
     const int pal = standard && !strncmp(standard, "\nstandard=PAL\n", 14);
     if (standard) g_field = pal ? REC_FIELD_PAL : REC_FIELD_NTSC;
     if (!g_field) g_field = REC_FIELD_NTSC;
     F_SET(F.standard, analog && standard ? (pal ? RECORD_PAL : RECORD_NTSC) : 0);
     auto_step(analog, status, auto_on, ask);        /* after the standard: a start it posts reads it */
-    void *rm = manager();
     if (rm) rate_step(rm);
     capture_step(rm, analog);
     if (rm && F_GET(F.armed)) retime_step(rm);
     newest_step(rm, analog);
     source_step(analog, rm);
-    replay_step(analog);
-    if (analog || !g_ours) return;
-    g_ours = 0;
-    if (!record_runs()) return;
-    const int r = R.stop(R.get());
-    if (r == 0) F_SET(F.t1, now_ns(CLOCK_MONOTONIC));
-    TG_LOG(H, TG_INFO, "recording: stopped with analog: %d", r);
 }
 
 void record_start(const tg_host *host)

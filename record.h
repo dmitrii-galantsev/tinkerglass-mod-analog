@@ -8,9 +8,6 @@
 
 void record_start(const tg_host *host);         /* after the build check */
 int record_runs(void);                          /* any thread */
-/* Bracket the whole invocation, including a call through to DJI. */
-void record_input_begin(void);
-void record_input_end(void);
 int record_press(int trigger, int long_press);  /* any thread, including the return to digital; 0: pass to DJI */
 #define RECORD_BY_QUICK_BAR 1
 /* What the request file asks: nothing, the other of what the recorder does (Back twice), a start, a stop */
