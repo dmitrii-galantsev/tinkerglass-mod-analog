@@ -151,14 +151,15 @@ down.
   radio service still stopped; DDR goes from 4 to 2 GHz (`userspace` governor only, one blanked frame each way). Home
   says Radio parked. A parked radio hears nothing, so the park also waits for the same time without a lock. Any use
   ends it, and the picture comes back through the usual radio load. A new channel keeps the park; a search, the
-  Audience and leaving analog end it, and leaving analog hands DJI its radio as always. DDR goes back before the
-  picture, on every way out of the service, in its crash handler, and after a killed service at the next start in the
-  same boot.
+  Audience and leaving analog end it, and leaving analog hands DJI its radio as always. The service puts DDR back
+  before the picture, on every way out, in its crash handler, and after a killed service at the next start in the same
+  boot. That is best effort: when the write fails the picture comes back all the same, and the running service tries
+  again every round.
 - **Power off** (`power_off`): system power level 6 through `libsysmode_util.so`, on the UI's own sysmode client (host
   id 0x1c00), the level DJI's power key asks for. The warning is DJI's button click note (2730 Hz, 50 ms) at
   `power_volume`, played by libapp_util's own `gs_buzzer_playback`, past the Sounds mod's wrapper (contract
-  `power.buzzer_*`, 01.00.1600). Where DJI's buzzer is not laid out as known, it goes through `BuzzerManager::playBack`
-  and so through the Sounds mod. The duty is a whole percent: 20 and 30 %, 70 and 80 %, 120 and 130 % sound the same.
+  `power.buzzer_*`, 01.00.1600; the mod starts on no other build). Where DJI's buzzer is not laid out as known, it
+  goes through `BuzzerManager::playBack` and so through the Sounds mod. The duty is a whole percent: 20 and 30 %, 70 and 80 %, 120 and 130 % sound the same.
   A warning that was not heard whole (volume 0, a muted buzzer, a refused or missed note, no buzzer, or the Sounds mod
   Off where the note goes through it, at any click) switches nothing off; the next one may. After a power-off DJI
   refused, no warning comes again until `power_save` or `power_off` changes or analog ends.

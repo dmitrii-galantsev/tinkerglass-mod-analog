@@ -21,10 +21,19 @@ before(() => {
     "-I", join(DIR, "../../../device/sdk"),
     "-o", join(BIN, "aircraft_switch_test"), join(DIR, "aircraft_switch_test.c"),
   ]);
+  execFileSync("cc", [
+    "-O1", "-Wall", "-Wextra", "-Werror", "-std=gnu11", "-I", join(DIR, "../../../device/sdk"),
+    "-o", join(BIN, "build_gate_test"), join(DIR, "build_gate_test.c"), "-lpthread", "-ldl",
+  ]);
 });
 after(() => rmSync(BIN, { recursive: true, force: true }));
 
 test("build gate, the ANALOG row, the press, and every refusal", () => {
   const r = spawnSync(join(BIN, "aircraft_switch_test"), { encoding: "utf8" });
+  assert.equal(r.status, 0, `the C test failed:\n${r.stdout ?? ""}${r.stderr ?? ""}`);
+});
+
+test("on another firmware build the mod starts nothing", () => {
+  const r = spawnSync(join(BIN, "build_gate_test"), { encoding: "utf8", timeout: 10_000 });
   assert.equal(r.status, 0, `the C test failed:\n${r.stdout ?? ""}${r.stderr ?? ""}`);
 });

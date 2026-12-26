@@ -365,7 +365,8 @@ static void buzzer_look(void)
     B.policy_vt = POWER_WATCH_AU_SYM("_ZTV21SoundWithBuzzerPolicy");
 }
 
-/* The context gs_buzzer_playback takes, NULL where the policy object is not the known one */
+/* The context gs_buzzer_playback takes, NULL where the policy object is not the known one. Its offsets hold for one
+ * build; on any other, tg_mod_init (aircraft_switch.c, build_ok) starts nothing and no note is ever played. */
 static void *buzzer_context(const char *mgr)
 {
     if (!B.direct || !B.policy_vt) {

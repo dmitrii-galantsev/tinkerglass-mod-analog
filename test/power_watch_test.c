@@ -630,6 +630,8 @@ int main(void)
     char stale[128];
     snprintf(stale, sizeof stale, "%s/%s", g_dir, TG_POWER_REQUEST_FILE);
     touch(stale);
+    tg_mod_changed(TG_CHANGED_CONFIG);
+    CHECK(!B.looked, "a notice before the start (never on an unknown build) does not look for the buzzer");
     power_watch_start(&host, g_dir);
     CHECK(!requested(), "a request a dead UI left is gone at the start");
     CHECK(g_plays == 0 && count("preview") == 0, "no preview click at the start");
