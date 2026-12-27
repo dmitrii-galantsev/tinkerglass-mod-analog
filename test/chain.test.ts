@@ -1,6 +1,7 @@
 // The cleaner and the decoder as view.c chains them (channel filter and phase, offset, noise steps, the decoder in pieces):
 // the goggles' NEON build gives the plain C build's phase bytes and fields, on synthetic NTSC and PAL, clean, with clicks,
-// strong and weak, in frames of odd sizes, with each click filter and without the channel filter.
+// strong and weak, in frames of odd sizes, with each click filter, without the channel filter and with the carrier
+// follower.
 // Run: pnpm test (or tsx --test mods/analog/test/chain.test.ts)
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
@@ -15,7 +16,7 @@ const { after, before, test } = linuxC;
 const DIR = resolve(dirname(fileURLToPath(import.meta.url)));
 const BIN = tmpDir("tg-chain-");
 const IN = join(BIN, "in");
-const SRC = [join(DIR, "chain_test.c"), ...["iqlp.c", "offset.c", "fm_cvbs_demod.c"].map((f) => join(DIR, "../view", f))];
+const SRC = [join(DIR, "chain_test.c"), ...["iqlp.c", "follow.c", "offset.c", "fm_cvbs_demod.c"].map((f) => join(DIR, "../view", f))];
 // No fused multiply-adds: the decoder's float code then rounds alike on both machines
 const FLAGS = ["-Wall", "-Wextra", "-std=gnu11", "-DCVBS_OUT_YUV", "-ffp-contract=off"];
 const STREAMS = ["ntsc", "pal"].flatMap((s) => ["phase", "clicks", "strong", "weak"].map((k) => `${s}_${k}`));
@@ -23,7 +24,7 @@ const RUNS: [string, string[]][] = STREAMS.flatMap((s): [string, string[]][] => 
   [s, []],
   [s, ["-z"]],
   ...(s.endsWith("clicks") ? [[s, ["-k", "1", "-z"]], [s, ["-k", "0"]]] as [string, string[]][] : []),
-  ...(s.endsWith("strong") || s.endsWith("weak") ? [[s, ["-L", "0", "-z"]], [s, ["-p", "1"]], [s, ["-p", "1", "-L", "0"]], [s, ["-p", "2"]], [s, ["-p", "2", "-z"]], [s, ["-p", "2", "-L", "0"]]] as [string, string[]][] : []),
+  ...(s.endsWith("strong") || s.endsWith("weak") ? [[s, ["-L", "0", "-z"]], [s, ["-p", "1"]], [s, ["-p", "1", "-L", "0"]], [s, ["-p", "2"]], [s, ["-p", "2", "-z"]], [s, ["-p", "2", "-L", "0"]], [s, ["-F", "-z"]], [s, ["-F", "-p", "2"]]] as [string, string[]][] : []),
 ]);
 
 function run(bin: string[], stream: string, opts: string[]): string {
@@ -55,7 +56,7 @@ test("the plain chain decodes the synthetic streams: standard, lines, colour whe
 const IQ = STREAMS.filter((s) => s.endsWith("strong") || s.endsWith("weak"));
 test("a frame cleaned in pieces gives the same bytes as one cleaned whole", () => {
   for (const s of IQ) {
-    for (const opts of [[], ["-z"], ["-L", "0"]]) {
+    for (const opts of [[], ["-z"], ["-L", "0"], ["-F"], ["-F", "-z"]]) {
       assert.equal(run([join(BIN, "chain_test")], s, [...opts, "-p", "1"]), run([join(BIN, "chain_test")], s, opts), `${s} ${opts.join(" ")}`);
     }
   }

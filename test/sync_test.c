@@ -23,6 +23,7 @@ static double urand(void) { rs ^= rs << 13; rs ^= rs >> 7; rs ^= rs << 17; retur
 
 static double vi_late;                          /* us the vertical interval's pulses come late */
 static double sag;                              /* the level's swing over a field, in sync heights (AC coupling) */
+static int broads = 6;                          /* the broad pulses of a field sync */
 static int bright;                              /* the right edge of the picture is white from line 100 to 170 */
 
 /* frequency in radians a sample: blanking -0.65, sync 0.45 below, picture up to 1.1 above (as measured on our recordings) */
@@ -32,7 +33,7 @@ static double picture(double n) {
     const long j = ((hl % 1050) + 1050) % 1050, fj = j % 525;
     double x = (2 * t - (double)hl) * PL / 2 / US;                 /* us into the half line */
     if (fj < 18 && (x -= vi_late) < 0) return -0.65;
-    const int eq = fj < 6 || (fj >= 12 && fj < 18), broad = fj >= 6 && fj < 12, start = j % 2 == 0, normal = fj >= 18;
+    const int eq = fj < 6 || (fj >= 6 + broads && fj < 18), broad = fj >= 6 && fj < 6 + broads, start = j % 2 == 0, normal = fj >= 18;
     if ((eq && x < 2.3) || (broad && x < 27.1) || (normal && start && x < 4.7)) return -0.65 - 0.45;
     const double lx = start ? x : x + PL / 2 / US;
     if (bright && normal && fj >= 200 && fj < 340 && lx > 45 && lx < 62.0) return 0.45;
@@ -308,6 +309,20 @@ static void false_field_syncs(void) {
     }
 }
 
+/* A camera whose field sync has not the standard six broad pulses: the picture stays where it was locked */
+static void other_broads(void) {
+    static const char *const what[] = { "four broad pulses", "five broad pulses", "six broad pulses", "seven broad pulses" };
+    for (broads = 4; broads <= 7; broads++) {
+        memset(&d, 0, sizeof d);
+        fm_cvbs_init(&d, (uint32_t)FS, 1);
+        fed = 0; phase = 0; n0 = 400.3; rs = 88172645463325252ull;
+        run((long)(0.25 * FS), 0);
+        calibrate();
+        steady(300, what[broads - 4]);
+    }
+    broads = 6;
+}
+
 /* The camera's fields move by whole lines, its lines stay: the other phase is still taken, and soon */
 static void fields_move(void) {
     for (int lines = 30; lines <= 230; lines += 50) {
@@ -375,9 +390,97 @@ static void levels_after_snow(void) {
     CHECK(fabs(after - before) < 4, "the picture after the snow at its level: %.1f, before %.1f", after, before);
 }
 
+/* A weak camera: `field` half lines a field, `broad` broad pulses with as many equalizing ones on either side, a carrier
+ * `cn` dB over the noise of the whole band. `extra` half lines are at the sync tip that are no field sync, from `extra_at`. */
+static int half_lines_in, weak_broad, weak_extra;
+static double weak_pl, extra_at[2];
+static double weak_picture(double n) {
+    const double t = 2 * (n - n0) / weak_pl;
+    const long hl = (long)floor(t), fj = ((hl % half_lines_in) + half_lines_in) % half_lines_in;
+    const double x = (t - (double)hl) * weak_pl / 2 / US, lx = hl % 2 == 0 ? x : x + weak_pl / 2 / US;
+    for (int k = 0; k < 2; k++)
+        if (weak_extra && (double)hl >= extra_at[k] && (double)hl < extra_at[k] + weak_extra) return x < 27.1 ? -1.1 : -0.65;
+    if (fj < 3 * weak_broad) return x < (fj / weak_broad == 1 ? 27.1 : 2.3) ? -1.1 : -0.65;
+    if (lx < 4.7) return -1.1;
+    return fj >= 42 && lx > 10.9 && lx < 62.0 ? -0.65 + 1.1 * (((int)((lx - 10.9) / 6.4) & 1) ? 0.1 : 0.8) : -0.65;
+}
+
+static void weak_run(double ms, double cn) {
+    static uint8_t ph[2048];
+    static float g[1 << 16];                    /* drawn once and taken from at random, for the time it saves */
+    if (g[0] == 0) for (int i = 0; i < 1 << 16; i++) g[i] = (float)(sqrt(-2 * log(urand() + 1e-300)) * cos(2 * M_PI * urand()));
+    const float s = (float)sqrt(0.5 * pow(10, -cn / 10));
+    for (long n = (long)(ms * FS / 1000); n > 0; n -= 2048) {
+        for (int i = 0; i < 2048; i++) {
+            phase = fmod(phase + weak_picture((double)(fed + i)), 2 * M_PI);
+            urand();
+            const float re = cosf((float)phase) + s * g[rs >> 48], im = sinf((float)phase) + s * g[(rs >> 32) & 0xffff];
+            ph[i] = (uint8_t)(lrintf(atan2f(im, re) * (float)(128 / M_PI)) & 255);
+        }
+        fm_cvbs_process_phase8(&d, ph, 2048);
+        fed += 2048;
+    }
+}
+
+/* Half lines from the camera's field sync to where the decoder has it; field_sync() finds one half a half line in */
+static double weak_off(void) {
+    const double line = (double)(fed - d.ph_pend_n - d.vb_len) + d.line_start;
+    const double at = 2 * (line + (d.vs_frac - (float)d.cur_line) * d.p_est - n0) / weak_pl - weak_broad - 0.5;
+    return at - half_lines_in * floor(at / half_lines_in + 0.5);
+}
+
+static void weak_start(int field, int pal) {
+    memset(&d, 0, sizeof d);
+    fm_cvbs_init(&d, (uint32_t)FS, 1);
+    d.steady_black = 1;
+    fed = 0; phase = 0; n0 = 400.3 + 100 * PL; rs = 88172645463325252ull;
+    half_lines_in = field; weak_broad = pal ? 5 : 6; weak_extra = 0;
+    weak_pl = pal ? FS / 15625.0 : PL;
+}
+
+/* The fields of a signal too weak for field_sync(): found, and where the camera has them, interlaced or not. Half lines at the
+ * sync tip that are no field sync (too many, or not where the camera's are) move nothing, and fields that did move are followed. */
+static void weak_fields(void) {
+    static const struct { int field, pal; const char *name; } cam[] = {
+        {525, 0, "NTSC"}, {524, 0, "NTSC, 262 lines"}, {526, 0, "NTSC, 263 lines"}, {625, 1, "PAL"}, {624, 1, "PAL, 312 lines"},
+    };
+    for (unsigned c = 0; c < sizeof cam / sizeof *cam; c++) {
+        weak_start(cam[c].field, cam[c].pal);
+        weak_run(60, 20);                   /* the levels, the standard, the line lock */
+        d.v_locked = d.v_have = 0;
+        n0 += 77 * weak_pl;
+        weak_run(170, 1.5);
+        int off = 0, n = 0;
+        for (; n < 60; n++) {
+            weak_run(2, 1.5);
+            off += !d.v_locked || fabs(weak_off()) > 0.6;
+        }
+        printf("weak %-16s %2d of %d looks off, %.1f lines a field, %.2f half lines off\n", cam[c].name, off, n, d.v_len, weak_off());
+        CHECK(off == 0 && fabs(2 * d.v_len - cam[c].field) < 0.1, "%s in noise: the fields are off in %d of %d looks", cam[c].name, off, n);
+    }
+    for (int len = 6; len <= 12; len += 6) {
+        weak_start(525, 0);
+        weak_run(100, 20);
+        weak_run(60, 1.5);
+        weak_extra = len;
+        extra_at[0] = floor(2 * ((double)fed - n0) / PL / 525 + 1) * 525 + 300;
+        extra_at[1] = extra_at[0] + 525;
+        int off = 0;
+        for (int k = 0; k < 50; k++) { weak_run(2, 1.5); off += !d.v_locked || fabs(weak_off()) > 0.6; }
+        CHECK(off == 0, "%d half lines at the sync tip in two pictures: the fields are off in %d of 50 looks", len, off);
+    }
+    weak_start(525, 0);
+    weak_run(100, 20);
+    weak_run(60, 1.5);
+    n0 += 90 * PL;
+    weak_run(100, 1.5);
+    CHECK(d.v_locked && fabs(weak_off()) < 0.6, "the fields moved in noise, and are not followed: %.1f half lines off", weak_off());
+}
+
 int main(void) {
     scenario(1);
     false_field_syncs();
+    other_broads();
     fields_move();
     fields_known();
     loose_vertical_interval();
@@ -387,6 +490,7 @@ int main(void) {
     period_after_noise();
     field_edge_gaps();
     levels_after_snow();
+    weak_fields();
     scenario(0);                        /* the old decoder: runs through, its errors are not judged */
     if (fails) return 1;
     puts("sync: ok");

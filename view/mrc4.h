@@ -1,15 +1,14 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 /* Four antennas into one phase stream (IQP_FMT_IQ8X4 frames: each sample [I0 Q0 I1 Q1 I2 Q2 I3 Q3] as int8, as the
- * radio's dump engine writes them for three or four antennas). Maximal ratio combining: antenna k is weighed by
- * conj(c_k) / sqrt(p_r), c_k the correlation of k with the strongest antenna r, p_r its power; that turns each onto r
- * and weighs it by its amplitude (the receivers' noise is about equal). */
+ * radio's dump engine writes them for three or four antennas), with the weights of hook/cp_mrc4.h. */
 #ifndef ANALOG_MRC4_H
 #define ANALOG_MRC4_H
 #include <stdint.h>
+#include "../hook/cp_mrc4.h"
 
 typedef struct {
-    float cr[4], ci[4], p[4];   /* sums, smoothed over frames */
-    int have, ref;
+    cp_mrc4_t w;
+    float p[4];                 /* each antenna's power, for the HUD */
     int dc;                     /* the samples' bias, -dc/4 in I and Q (the dump's >> 4, and at 20 MHz the averaging, round down) */
 } mrc4_t;
 

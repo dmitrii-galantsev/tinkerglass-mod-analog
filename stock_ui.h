@@ -23,6 +23,8 @@ void stock_ui_start(const tg_host *host);
 void stock_ui_set(int analog, int connecting, int hud_battery, const char *message);
 /* Any thread */
 int stock_ui_analog(void);
+/* Any thread: runs fn on the UI thread; -1: not now */
+int stock_ui_post(void (*fn)(void *), void *arg);
 /* until: how long a lost link still counts. A short gap must not open the way, a lost aircraft not close it for good. */
 static inline int stock_ui_is_flying(int connected, int motors, int64_t now_ms, int64_t *until)
 {
@@ -42,6 +44,15 @@ void stock_ui_refuse_later(const char *why);
 void stock_ui_row(int row);
 /* UI thread: a new ResourcesBitmap with the ANALOG tile's picture, or NULL */
 void *stock_ui_icon(void);
+/* Any thread: the UI has the aircraft type from the radio's stock service; 1 also where this UI cannot tell,
+ * 0 while its symbols are still being looked up (that waits for libew_gls.so, up to 40 s) */
+int stock_ui_type_known(void);
+static inline int stock_ui_type_ready(int looked_up, int can_tell, int known)
+{
+    return looked_up && (!can_tell || known);
+}
+/* aircraft_switch.c: the UI's symbols will never be looked up */
+void stock_ui_no_lookup(void);
 /* aircraft_switch.c: an aircraft was chosen. 1 = the entry worker will see it */
 int request_digital(void);
 

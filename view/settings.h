@@ -8,17 +8,18 @@
 
 #include "fm_cvbs_demod.h"
 
-enum { PIC_SHAPE_43 = 0, PIC_SHAPE_169 = 1, PIC_SHAPE_2X = 2 };
+enum { PIC_SHAPE_43 = 0, PIC_SHAPE_169 = 1, PIC_SHAPE_2X = 2, PIC_SHAPE_SMALL = 3 };
 enum { FILM_OFF = 0, FILM_SOFT = 1, FILM_STRONG = 2, FILM_SKY = 3 };    /* fm_cvbs_demod.h's CVBS_FILM_* */
 
 typedef struct {
     int wide;           /* bandwidth: 20 MHz instead of 10 */
-    int shape;          /* picture_shape: PIC_SHAPE_43 (1440x1080), PIC_SHAPE_169 (1920x1080), PIC_SHAPE_2X (1280x960) */
+    int shape;          /* picture_shape: PIC_SHAPE_43 (1440x1080), PIC_SHAPE_169 (1920x1080), PIC_SHAPE_2X (1280x960), PIC_SHAPE_SMALL (1024x768) */
     int film;           /* FILM_*: the film look of the pixel pack; FILM_OFF leaves it alone */
     int brightness, contrast, saturation, hue;  /* the sliders, in fm_cvbs_demod's cvbs_tune_t units */
     int combine;        /* antennas: 0 the best one, 1 the best two combined, 2 all four combined */
     int click_filter;   /* fm_cvbs_demod's CVBS_CLICK_*: off, single samples (despike), phase impulses */
     int channel_filter; /* four antennas: a low-pass on the combined I/Q before its phase (iqlp.h) */
+    int weak_recovery;  /* four antennas at 20 MHz: follow the carrier at a weak signal (follow.h) */
     int steady_black;   /* each line takes the smoothed blanking level (fm_cvbs_demod's steady_black) */
     int weak_picture;   /* the decoder's bandwidth follows the noise (fm_cvbs_demod's weak_field; no_weak when off) */
     int temporal;       /* mix still parts of the picture with the frame before (field_calm) */
@@ -32,6 +33,6 @@ typedef struct {
 
 /* Defaults for what the file does not say, or when there is no file */
 void settings_read(const char *path, analog_settings_t *s);
-void settings_apply(const analog_settings_t *s, int *despike, int *steady, int *calm, int *lowpass, int *flywheel, int *hold,
+void settings_apply(const analog_settings_t *s, int *despike, int *steady, int *calm, int *lowpass, int *follow, int *flywheel, int *hold,
                     int *picture, int *chroma_lp, int *film, cvbs_tune_t *tune);
 #endif

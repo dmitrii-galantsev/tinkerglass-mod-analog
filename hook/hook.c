@@ -151,6 +151,8 @@ static uint8_t  g_stream_buf[65536] __attribute__((aligned(32)));     /* the CP 
 #else
 static uint8_t  g_stream_buf[65536];
 #endif
+_Static_assert(sizeof g_stream_buf == IQP_PACKED_BYTES, "packed frame buffer");
+_Static_assert(sizeof(struct iqp_frame_hdr) + IQP_FRAME_MAX == IQP_PACKED_BYTES, "phase frame capacity");
 static uint32_t g_usb_wide;
 /* test: the two-antenna frame on this task's own stack, when the firmware gave it one in DTCM (stores in a cycle,
  * nothing taken from the 8 KiB D-cache, the driver's copy 3.5 x cheaper from there) */
@@ -1192,24 +1194,15 @@ COLD static int cp_wait_job(uint32_t seq)
     return 1;
 }
 
-/* Decode the common arguments of the two packed commands */
-COLD static void pk_args(uint32_t *ant_mask, uint32_t *n, uint32_t flags, uint32_t *fmt, uint32_t *stride)
+/* Decode the packed request and return the complete transfer size. */
+COLD static uint32_t pk_args(uint32_t *ant_mask, uint32_t *n, uint32_t flags, uint32_t *fmt, uint32_t *stride)
 {
     if (*ant_mask == 0u) *ant_mask = 0x04u;
-    if (*n == 0u) *n = 32752u;
-    if (*n > IQP_FRAME_MAX) *n = IQP_FRAME_MAX;
-    {
-        *fmt = ((TG_ANTS_COUNT == 4) && (flags & IQP_F_FOUR) && *ant_mask == TG_ANTS_MASK) ? IQP_FMT_IQ8X4 :
-               ((flags & IQP_F_COMBINE) && *ant_mask == TG_ANTS_MASK) ? IQP_FMT_PH8X2 : IQP_FMT_PHASE8;
-        if (*fmt == IQP_FMT_IQ8X4 && *n > 3966u) *n = 3966u;
-        const uint32_t bpp = (*fmt == IQP_FMT_IQ8X4) ? 8u : *fmt == IQP_FMT_PH8X2 ? 2u : 1u;
-        const uint32_t pre = (*fmt == IQP_FMT_PH8X2) ? IQP_PH8X2_PRELUDE : 0u;
-        uint32_t total = (*n * bpp + pre + (uint32_t)sizeof(struct iqp_frame_hdr)) & ~1023u;
-        if (total < 1024u) total = 1024u;
-        *n = (total - pre - (uint32_t)sizeof(struct iqp_frame_hdr)) / bpp;
-    }
+    *fmt = ((TG_ANTS_COUNT == 4) && (flags & IQP_F_FOUR) && *ant_mask == TG_ANTS_MASK) ? IQP_FMT_IQ8X4 :
+           ((flags & IQP_F_COMBINE) && *ant_mask == TG_ANTS_MASK) ? IQP_FMT_PH8X2 : IQP_FMT_PHASE8;
     *stride = (flags >> 12) & 15u;
     if (*stride != 1u && *stride != 4u) *stride = 2u;
+    return iqp_packed_frame(*fmt, n);
 }
 
 COLD static uint32_t pk_ring_len(uint32_t flags)
@@ -1853,7 +1846,7 @@ COLD static void run_iq_stream_packed(void *dev, uint32_t a0, uint32_t a1, uint3
     const uint32_t base = get_live_dump_base();
     uint32_t frames = a0 & 0xffffu, ant_mask = a1 & 0xffu;
     uint32_t fmt, stride;
-    pk_args(&ant_mask, &n, flags, &fmt, &stride);
+    const uint32_t frame_bytes = pk_args(&ant_mask, &n, flags, &fmt, &stride);
 #if PK_N3
     if (!g_usb_wide) g_usb_wide = usb_pool_widen_n3(dev);
 #endif
@@ -1861,8 +1854,6 @@ COLD static void run_iq_stream_packed(void *dev, uint32_t a0, uint32_t a1, uint3
     uint32_t cached;
     uint8_t *const buf0 = pk_buffers(flags, &cached);
     const uint32_t need = n * 4u * stride;                          /* ring bytes per frame */
-    const uint32_t frame_bytes = (fmt == IQP_FMT_IQ8X4 ? n * 8u : fmt == IQP_FMT_PH8X2 ? n * 2u + IQP_PH8X2_PRELUDE : n) +
-                                 (uint32_t)sizeof(struct iqp_frame_hdr);
     uint8_t *const buf_base = (g_pk_fast && (flags & (IQP_F_COMBINE | IQP_F_FOUR)) && frame_bytes <= PK_FAST_LEN) ? g_pk_fast : buf0;
     const uint32_t buf_cached = (cached && buf_base == (uint8_t *)(uintptr_t)PK_OUT_CACHED) ? 1u : 0u;
 

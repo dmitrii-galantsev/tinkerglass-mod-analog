@@ -30,6 +30,12 @@ static ino_t inode(const char *p) {
 #define ANTS(m) (TG_ANTS_HUD_SWAP ? ((m) & 5u) << 1 | ((m) & 10u) >> 1 : (unsigned)(m))
 #define POWER(r0, r1, a2, a3) { [0 ^ TG_ANTS_HUD_SWAP] = r0, [1 ^ TG_ANTS_HUD_SWAP] = r1, [2 ^ TG_ANTS_HUD_SWAP] = a2, [3 ^ TG_ANTS_HUD_SWAP] = a3 }
 
+/* until the HUD's thread, last in line for a core, has taken it: 2 s at most */
+static int tone_comes(uint32_t w) {
+    for (int i = 0; i < 400 && hud_tone() != w; i++) usleep(5000);
+    return hud_tone() == w;
+}
+
 static g3h_cache_t cache;
 static void still(hud_in_t *in) { *in = (hud_in_t){ .ants = ANTS(4), .channel = "R6" }; }
 
@@ -273,9 +279,10 @@ int main(void) {
     /* a stop does not wait for the HUD's next look, 200 ms away */
     char run_dir[] = "/tmp/tg-hud-run-XXXXXX";
     if (!mkdtemp(run_dir)) abort();
-    char disp_dir[300];
+    char disp_dir[300], analog_dir[300];
     snprintf(disp_dir, sizeof disp_dir, "%s/display", run_dir);
-    if (mkdir(disp_dir, 0755) < 0 || setenv("TG_RUN_ROOT", run_dir, 1) < 0) abort();
+    snprintf(analog_dir, sizeof analog_dir, "%s/analog", run_dir);
+    if (mkdir(disp_dir, 0755) < 0 || mkdir(analog_dir, 0755) < 0 || setenv("TG_RUN_ROOT", run_dir, 1) < 0) abort();
     struct timespec a, b;
     R.lock = open("/dev/null", O_RDWR); R.sample = still; R.config = ""; R.quit = eventfd(0, 0);
     if (R.lock < 0 || R.quit < 0 || pthread_create(&R.th, NULL, run, NULL) != 0) {
@@ -287,9 +294,28 @@ int main(void) {
     }
     R.on = 1;
     usleep(50000);
+    /* the adjuster's settings come through while the thread waits for its next look; what is not one changes nothing */
+    {
+        const int out = dgram_open();
+        const uint32_t w = tone_pack((tone_set_t){ 2, -3, 4 }), other = 0x01020304u;
+        CHECK(hud_tone() == 0);
+        int sent = 0;
+        for (int i = 0; i < 400 && !(sent = dgram_send(out, TONE_SOCKET, &w, sizeof w)); i++) usleep(5000);     /* it may not listen yet */
+        CHECK(sent && tone_comes(w));
+        /* a good one is not lost among others that come with it */
+        const uint32_t w2 = tone_pack((tone_set_t){ -1, 0, 0 });
+        const uint32_t longer[3] = { tone_pack((tone_set_t){ 9, 9, 9 }), 0, 0 };     /* begins as a good one: cut to its length it would be one */
+        CHECK(dgram_send(out, TONE_SOCKET, &w2, sizeof w2));
+        CHECK(dgram_send(out, TONE_SOCKET, &other, sizeof other) && dgram_send(out, TONE_SOCKET, "x", 1) && dgram_send(out, TONE_SOCKET, longer, sizeof longer));
+        CHECK(tone_comes(w2));
+        usleep(50000);
+        CHECK(hud_tone() == w2);
+        close(out);
+    }
     clock_gettime(CLOCK_MONOTONIC, &a); hud_stop(); clock_gettime(CLOCK_MONOTONIC, &b);
     CHECK((b.tv_sec - a.tv_sec) * 1000 + (b.tv_nsec - a.tv_nsec) / 1000000 < 100);
     rmdir(disp_dir);
+    CHECK(rmdir(analog_dir) == 0);               /* the socket went with the thread */
     rmdir(run_dir);
 
     if (fails) return 1;

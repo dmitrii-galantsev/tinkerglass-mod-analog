@@ -19,7 +19,7 @@ before(() => {
 });
 after(() => rmSync(BIN, { recursive: true, force: true }));
 
-test("cp_mrc4: +6 dB 4-antenna gain, weak-antenna immunity, exact bytes at stride 4, no wrap at full scale, nothing lost to rounding a weak signal", () => {
+test("cp_mrc4: +6 dB 4-antenna gain, weak-antenna immunity, exact bytes at stride 4, no wrap at full scale, nothing lost to rounding a weak signal, each antenna by its own noise, nothing lost after a burst", () => {
   const r = spawnSync(join(BIN, "cp_mrc4_test"), { encoding: "utf8" });
   assert.equal(r.status, 0, `the C test failed:\n${r.stdout ?? ""}${r.stderr ?? ""}`);
 });

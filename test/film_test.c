@@ -13,9 +13,9 @@
 
 /* Film Off: the synthetic signal below decoded by upstream 76e1005 (C build). */
 #define OFF_SUM  0x5769043eu
-/* Off, Colour, Colour + edges: 8dcda59 with only c48da07's line sync change in fm_cvbs_demod.c,
- * picture_tuning=On and neutral sliders (C build). */
-static const uint32_t CALM_SUM[3] = { 0x5e7c91b0u, 0xcf20669cu, 0x9a430e3cu };
+/* Off as upstream 21d409b gives it; Colour and Colour + edges on the same decoder (C build). They moved with its
+ * 7bcaaa7. */
+static const uint32_t CALM_SUM[3] = { 0x38aa5c8bu, 0x1c044e96u, 0x65958cbeu };
 /* film_pixels() over the random lines of kernel() */
 #define LINE_SUM 0x7ff3ec63u
 /* The fitted Soft and Strong (film_fit[]): the flat look designed as candidate G, gain 0.82 around 0.40, knees 0.06 and
@@ -133,10 +133,11 @@ static uint32_t calm_fields(const char *text) {
     static field_t f;
     static uint8_t buf[4096];
     const analog_settings_t s = conf(text);
-    int lowpass = 0;
+    int lowpass = 0, follow = 0;
     fm_cvbs_init(&d, 15360000, 1);
-    settings_apply(&s, &d.despike, &d.steady_black, &g_calm, &lowpass, &d.flywheel, &g_hold_lost, &g_picture_calm, &d.chroma_lp,
+    settings_apply(&s, &d.despike, &d.steady_black, &g_calm, &lowpass, &follow, &d.flywheel, &g_hold_lost, &g_picture_calm, &d.chroma_lp,
                    &d.film, &d.tune);
+    d.late_core = g_calm;
     memset(&m, 0, sizeof m);
     double phase = 0;
     uint32_t sum = 2166136261u;
@@ -155,6 +156,8 @@ static uint32_t calm_fields(const char *text) {
         memcpy(f.noise, d.line_noise, sizeof f.noise);
         memcpy(f.tip, d.tip_noise, sizeof f.tip);
         memcpy(f.click, d.click, sizeof f.click);
+        memcpy(f.colour, d.line_colour, sizeof f.colour);
+        memcpy(f.core, d.line_core, sizeof f.core);
         for (int l = 0; l < f.h; l += 8) field_calm(&m, &f, l, l + 8 < f.h ? l + 8 : f.h);
         if (field >= WARM) sum = fnv(fnv(sum, &f.y[0][0], sizeof f.y), &f.c[0][0][0], sizeof f.c);
         field++;
@@ -174,6 +177,38 @@ static void calm_kept(void) {
         printf("picture_calm %s fields %08x\n", mode[i], a);
         CHECK(a == CALM_SUM[i] && b == CALM_SUM[i], "picture_calm %s fields %08x and %08x, before %08x", mode[i], a, b, CALM_SUM[i]);
     }
+}
+
+/* A weak signal's colour comes with its noise still in (line_colour): every picture_calm takes the faint part out */
+static void weak_calm(void) {
+    static calm_t m;
+    static field_t f;
+    for (int mode = PICTURE_CALM_OFF; mode <= PICTURE_CALM_EDGES; mode++) {
+        g_picture_calm = mode;
+        memset(&m, 0, sizeof m);
+        long left = 0;
+        for (int field = 0; field < FIELDS; field++) {
+            f.h = 240;
+            f.lower = field & 1;
+            memset(f.y, 120, sizeof f.y);
+            memset(f.noise, 0, sizeof f.noise);
+            memset(f.tip, 40, sizeof f.tip);
+            memset(f.colour, 24, sizeof f.colour);
+            memset(f.core, 8, sizeof f.core);
+            for (int p = 0; p < 2; p++)
+                for (int l = 0; l < f.h; l++)
+                    for (int x = 0; x < FIELD_W / 2; x++) f.c[p][l][x] = (uint8_t)rnd(122, 134);
+            for (int l = 0; l < f.h; l += 8) field_calm(&m, &f, l, l + 8);
+            if (field < WARM) continue;
+            for (int p = 0; p < 2; p++)
+                for (int l = 0; l < f.h; l++)
+                    for (int x = 0; x < FIELD_W / 2; x++) left += abs(f.c[p][l][x] - 128);
+        }
+        const double mean = (double)left / ((FIELDS - WARM) * 2 * 240 * (FIELD_W / 2));
+        printf("weak colour, picture_calm %d: %.2f codes left\n", mode, mean);
+        CHECK(mean < 1.0, "picture_calm %d leaves %.2f codes of colour noise", mode, mean);
+    }
+    g_picture_calm = PICTURE_CALM_OFF;
 }
 
 /* ---- One line through pixels_line(): pixel x reads luma sample x at gain 1 (Q6 in, Q6 out), group g colour g ---- */
@@ -615,6 +650,7 @@ int main(int argc, char **argv) {
     tone_range();
     decoded();
     calm_kept();
+    weak_calm();
     puts(fails ? "FAIL" : "film: ok");
     return fails != 0;
 }

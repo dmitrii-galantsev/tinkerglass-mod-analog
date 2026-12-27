@@ -10,6 +10,10 @@ void record_start(const tg_host *host);         /* after the build check */
 int record_runs(void);                          /* any thread */
 int record_press(int trigger, int long_press);  /* any thread, while analog; 0: not ours */
 #define RECORD_BY_QUICK_BAR 1
+/* Entry worker, before record_step: another mod asks for a recording to run or not to. The last one counts; it is
+ * carried out on the UI thread as soon as the recorder can, and dropped when analog is off */
+enum { REC_ASK_NONE, REC_ASK_START, REC_ASK_STOP };
+void record_request(int ask);
 /* Entry worker, every round: what runs when analog ends is stopped, and a recording of ours that is over gets its frame
  * times; `status`: analog.status while analog is on, else NULL */
 void record_step(int analog, const char *status);

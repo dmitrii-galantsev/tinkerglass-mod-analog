@@ -91,6 +91,36 @@ In noise the line's own levels cost a little of what the calmer loop gained. Wit
 | Sway down the field, against a straight line | 2.3, 2.9 | 1.9, 2.3 | 0.6, 0.9 |
 | Lines of the picture more than 1 pixel off sideways | 3.4 %, 4.4 % | 2.0 %, 2.4 % | 0.5 %, 1.0 % |
 
+## The fields of a weak signal (2026-12-23)
+
+A field sync is found when the signal stays under the slicer's level for 13 us in one go. Under about 5 dB C/N noise
+seldom leaves that: on three recordings with the transmitter at -85 to -89 dBm the lines were locked, but the fields
+never, and the picture crept down and jumped back. With `weak_recovery` on there was no such trouble.
+
+`half_line_field()` looks at the mean of every half line instead (5.5 to 26 us into it): six in a row at the sync tip
+(PAL five) with blanking on either side are a field sync. Two of them one to three fields apart lock the fields, two
+more that agree move a lock. What `field_sync()` finds counts as before. The idea of telling the field sync by its half
+lines is fpvDROID's (Auburn); written anew here.
+
+Fields more than one line off in height, of all and of the second half of each recording (0.6 s, from a cold start),
+offline:
+
+| | without `weak_recovery`, before | after | with it, before | after |
+|---|---|---|---|---|
+| The three recordings (106 fields) | 68, 43 | 22, 4 | 1, 0 | 1, 0 |
+| All 26 recordings and mixes with noise (about 930 fields) | 312, 141 | 234, 90 | 41, 1 | 38, 0 |
+
+On the three recordings the lock came for good after 0.25 to 0.39 s: until then the lines' own lock was taken anew
+several times, and each time the fields' with it. Keeping the fields through that was tried and gained nothing
+(230 of the 234 left). Without `weak_recovery` nothing changes at 0 dB and below, where the lines do not lock either. A clean
+signal's fields lock one field earlier; after that the pictures are the same but for rounding.
+
+On the goggles (G3): the three recordings replayed there give the same picture as on the PC and the same fields at the
+wrong height; the decoder's CPU time does not differ measurably (0.52 against 0.53 s for 0.6 s of signal, with
+`weak_recovery` 0.64 against 0.61, single runs scatter by 0.1). Live at -42 to -44 dB nothing changed. Flown three times with
+`weak_recovery` on ([FOLLOW.md](FOLLOW.md)); without it not yet seen live at a weak signal. `test/sync_test.c` has the cases:
+NTSC and PAL, interlaced or not, at 1.5 dB over the whole band; half lines at the sync tip in the picture; fields that move.
+
 ## Lost lines
 
 `hold_lost_lines`: a line whose noise runs from end to end (`line_noise` 15) shows the frame before's, up to two frames

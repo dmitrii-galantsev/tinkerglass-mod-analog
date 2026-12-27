@@ -61,12 +61,13 @@ settings open over an O4 picture.
 | Tile | |
 |---|---|
 | Search | OK: a new search of the band, then the channel list. With a picture on air it asks for a second OK (`OK?`), as the list does: a search takes the picture away for about 13 s (9 s at 10 MHz) |
+| Picture | OK: [brightness, contrast and colour](#brightness-contrast-and-colour) |
 | Band | Up/Down: the band letter |
 | Channel | Up/Down: the channel number |
 | Frequency | what band and channel give; **OK TO TUNE** over it while they are not tuned yet |
 | Signal | the picture's level, bars from its sync, NTSC or PAL; green with a picture, amber with a carrier only |
 
-Left/Right move between Search, Band and Channel. Up/Down only choose; a choice not yet tuned shows in
+Left/Right move between Search, Picture, Band and Channel. Up/Down only choose; a choice not yet tuned shows in
 amber. OK on Band or Channel tunes it; Back closes without tuning, and so does 10 s without a key. Only
 channels the radio takes (5470 to 5969 MHz) are offered: band X, L1-4, D1-3, U1-7 and H8 are skipped.
 In DJI's menus and panels the joystick stays theirs: the picture's process (`view/quickkey.c`) claims the key
@@ -86,6 +87,28 @@ through core.display's lease, which keeps it from the UI only while the UI shows
 
 O4's link, battery and connection displays are hidden while analog is on.
 
+### Brightness, contrast and colour
+
+The quick bar's **Picture** opens a page over the live picture ([adjust.c](adjust.c)): the camera, brightness, contrast and
+colour from -10 to +10, and Reset. Each of four cameras keeps its own values; the goggles cannot tell cameras apart, so the pilot
+chooses. The values are the analog picture's: O4 is not touched. They add to the [settings](#settings)' `film` and sliders, which
+are one set for every camera and work earlier, in the decoder.
+
+- Brightness: 5 codes of 255 a step. Contrast: 5 % a step about the middle grey, 0.5 to 1.5. Colour: none at -10, about 1.9 times
+  at +10.
+- They are applied to the decoder's 640-pixel lines ([view/picture.c](view/picture.c), `field_tone`), after the filters, which go by
+  the noise in the decoder's own levels, and before the picture is scaled. With all three at 0 nothing is done and the picture is the
+  same bit for bit.
+- The flight controller's OSD is in the picture and changes with it. The levels its text is found by move along; where white is
+  driven to its end, more of the picture can pass for text.
+- A change goes to the viewer as a datagram and holds from the next field after the viewer has taken it. `picture.conf` is written
+  1.5 s after the last change or when the bar closes, and read when a picture starts.
+- DJI's recorder records the panel, so recordings have it too.
+
+Tested in a fork on this mod's v0.7.0, on one Goggles 3 with an NTSC camera: on the bench and in the flights of 2026-12-23 with
+brightness -2, contrast +3 and colour +1. What it costs in time on the goggles is not measured. On this version only host tests have
+run. Not tried on a Goggles N3 or with a PAL camera.
+
 ### Settings
 
 In More > tinkerglass > Mods > Analog FPV (or `tg config analog key=value`):
@@ -93,7 +116,7 @@ In More > tinkerglass > Mods > Analog FPV (or `tg config analog key=value`):
 On the goggles the mod page has a row per group: **Picture** (`film` and `picture_calm`, its row
 showing how many are on), **Reception HUD** (`hud_side`, `hud_vpos`, `hud_size`, its row showing the side),
 **Audience** (`audience_channels`, `audience_tiles`, `audience_dwell`, `audience_colour`),
-**Signal filters** (`click_filter`, `channel_filter`, `steady_black`, `weak_picture`,
+**Signal filters** (`click_filter`, `channel_filter`, `weak_recovery`, `steady_black`, `weak_picture`,
 `sync_flywheel`, `hold_lost_lines`, `temporal_filter`, `search_on_open`, `cp_offload`, its row
 showing how many are active), **Power save** (`power_save`, `power_off`, `power_wear`, `power_volume`); `auto_rec`,
 `bandwidth`, `antennas` and `picture_shape` stay on the mod's own page.
@@ -108,13 +131,14 @@ before 0.7.0+tg.22 apply again if they are in range.
 | `brightness`, `contrast`, `saturation`, `hue` | 0, 100 %, 100 %, 0° | Sliders on top of any `film`, applied live. Profile and sliders are folded into one table and one matrix, so their time does not depend on the values; with `film=Off` and neutral sliders the step is skipped and the picture is stock, bit for bit. They work after the 8-bit pack and cannot bring back clipped detail. Closest to the Skyzone recordings from `film=Off`: brightness 10, contrast 90, hue 5 (mean RGB error 5.6 of 255 against 4.4 for `Skyzone` and 10.2 untouched, on 17 frames of the first recording that were not used for the fit). |
 | `bandwidth` | 20 MHz | 20 MHz has less grain and stronger colour on a weak link; 10 MHz leaves the radio more spare time. The picture starts again within a second when it changes. |
 | `antennas` | All four | All four antennas combined on the goggles, the best two, or the best one alone. The picture starts again within a second when it changes. |
-| `picture_shape` | 4:3 | `16:9` fills the whole panel (1920x1080), for a camera that sends 16:9: in an analog signal it looks squeezed in 4:3 (1440x1080). `Native 2x` centres 1280x960 with doubled pixels across and exact 2x NTSC height (4:3 on PAL), keeping the OSD crisp. The signal does not say which it is. The picture starts again a second or two after it changes. |
+| `picture_shape` | 4:3 | `16:9` fills the whole panel (1920x1080), for a camera that sends 16:9: in an analog signal it looks squeezed in 4:3 (1440x1080). `Native 2x` centres 1280x960 with doubled pixels across and exact 2x NTSC height (4:3 on PAL), keeping the OSD crisp. `Small` centres 1024x768, 4:3 and 29 % smaller each way, with the flight controller's OSD in it and in recordings too; its upper rows wait longer for the panel (calculated: up to 4 ms with NTSC, 5 ms with PAL), which runs down a lower picture faster than the camera sends it. The signal does not say which it is. The picture starts again a second or two after it changes. |
 | `click_filter` | Phase impulses | White and black dots of a weak signal. `Single samples`: a sample of frequency far outside both neighbours is replaced by their mean. `Phase impulses`: a sample of phase thrown off and back goes midway (about 2.5 dB better on recordings, see [FM-CLICKS.md](FM-CLICKS.md)). `Off`. A `1` or `0` saved before these choices counts as the default. Applies at once. |
 | `channel_filter` | on | All four antennas: a 6 MHz low-pass on the combined signal before its phase is taken. Applies at once. |
+| `weak_recovery` | off | All four antennas at 20 MHz: on a weak link the receiver follows the carrier and takes the phase in a band a third as wide: far fewer dots and torn lines at the edge of range, a strong signal unchanged. [FOLLOW.md](FOLLOW.md). Applies at once. |
 | `steady_black` | on | Each line takes the black level and the sync height learnt from clean lines instead of its own back porch's: fewer bright and dark stripes on a weak link and no dark band after a Wi-Fi burst. Applies at once. |
 | `weak_picture` | on | On a weak link the decoder narrows its bandwidth as the noise grows (below): much less grain and colour confetti, softer detail and paler colour on small things. A strong picture is decoded exactly as with it off. Applies at once. |
-| `sync_flywheel` | on | Line and field syncs are taken only near where the camera's timing puts them, and missed ones are replaced by that prediction: at the edge of range the picture stays noisy but tears and jumps by rows or fields far less often (none in the bench test at -86 dB). Another timing (a camera or transmitter restarted) is taken after a few pulses agree on it. Off: any sync pulse is taken, as before. Measurements in [SYNC.md](SYNC.md). Applies at once. |
-| `hold_lost_lines` | on | Lines with nothing of the picture left (the signal gone for a moment) show the frame before's, up to two frames in a row; a weak picture is still shown as it is. Applies at once. |
+| `sync_flywheel` | on | Line and field syncs are taken only near where the camera's timing puts them, and missed ones are replaced by that prediction: at the edge of range the picture stays noisy but tears and jumps by rows or fields far less often (none in the bench test at -86 dB). Another timing (a camera or transmitter restarted) is taken after a few pulses agree on it. A weak signal's fields are found by the mean of their half lines, so the picture no longer creeps up or down. Off: any sync pulse is taken, as before. Measurements in [SYNC.md](SYNC.md). Applies at once. |
+| `hold_lost_lines` | on | Lines with nothing of the picture left (the signal gone for a moment, or a Wi-Fi beacon over it; the latter is seen with `steady_black` on) show the frame before's, up to two frames in a row; a weak picture is still shown as it is. Applies at once. |
 | `temporal_filter` | on | Mixes still parts of the picture with the frame before, for less grain; how much follows the noise the decoder measures on the sync pulses, and on a weak link it also mends the dots that clicks leave. Applies at once. |
 | `picture_calm` | Off | Experimental. `Colour`: a narrower colour filter, colour mixed with the frame before where luma stands still, and colour faded below Y 64. On recordings of a clean link, colour noise drops by about half, and in dark areas by about 60%. `Colour + edges` also takes off the bright and dark line that a camera's sharpening puts on either side of a horizontal edge, which the scaler stretches into bands. Thin lines and OSD text stay. `Off` is the picture as before, bit for bit. Applies from the next field. |
 | `audience_channels` | Live | The channels of the Audience. `Live`: it sweeps Raceband and Boscam A, B, E and Fatshark (one channel per frequency, your own channel and the last search's hits first) and puts the ones with a picture on the tiles, your own first; it keeps sweeping between looks at the tiles (one visit in 3 while a tile is free, one in 7 when none is), a tile without a picture for 3 s goes to the next live channel or away, and empty channels are not visited between sweeps, so the live tiles refresh faster. At most 8 tiles: `Detected` (hits of the last search and your own channel; Raceband when there are none), or `Raceband`, `Fatshark`, `Boscam A`, `Boscam B`, `Boscam E`. Read when the Audience opens. |
@@ -266,8 +290,8 @@ antenna to the same mode, with its filter shifted to keep the delay, before it c
 With all four (the default) the radio's dump engine itself writes 8-bit I/Q of all four antennas into the bytes a pair
 of 16-bit ones takes (it does so for a mask of three or four antennas). When `cp_offload` is on (default), `view/load.c`
 also loads a volatile companion image ([hook/cp_hook.c](hook/cp_hook.c)) into free ITCM of the radio's idle 624 MHz CP
-Cortex-M7 core (after verifying the stock FreeRTOS Idle instruction word). CP computes the 4-antenna MRC weights and DC
-bias and combines in a Thumb-2 DSP loop ([hook/cp_mrc4.h](hook/cp_mrc4.h)). It sends the combined I/Q, 8 bits each, and not
+Cortex-M7 core (after verifying the stock FreeRTOS Idle instruction word). CP computes the four weights, each antenna by
+its own signal over its own noise ([WEIGHTS.md](WEIGHTS.md)), and the DC bias, and combines in a Thumb-2 DSP loop ([hook/cp_mrc4.h](hook/cp_mrc4.h)). It sends the combined I/Q, 8 bits each, and not
 its phase: `channel_filter` only helps before the phase is taken, and its 7 taps fit on the goggles but not in the CP's
 budget. A weak signal is a step or two of those 8 bits, so the sum is sent up to 8 times finer, by the last frame's peak
 (`cp_up`): whole steps would cost it 1 to 2 dB (simulated).
@@ -352,6 +376,13 @@ three failed attempts. DJI handles manual and automatic O4 recording throughout.
 before restoration may include the OSD. The saved OSD setting stays as it was. If the required symbols are
 missing, the mod logs a warning and leaves the source to DJI.
 
+**Recording from another mod.** A mod starts or stops a recording by putting a file `rec-toggle` with `on` or `off` in it,
+without a newline, into `/data/tinkerglass/data/analog`: written under another name there, then renamed. Both say what is
+wanted, so asking twice changes nothing, and the last one counts. Analog looks four times a second. An `on` that comes while
+the recorder stops or its source is switched starts as soon as that is done, unless an `off` comes first. What was asked
+before the UI started or while analog is off is dropped, and any other content is ignored. The
+[ELRS Backpack](https://github.com/FLORIANSV35/tinkerglass-mod-backpack) mod records from the radio this way.
+
 **A question of DJI's, asked once.** While O4's background recorder is idle, DJI's UI keeps asking the media service for
 the last background clip, and the service decodes part of every stored clip each time. In analog that went on for the whole
 flight. The preload keeps the first answer while analog runs ([clip_poll.c](clip_poll.c)); measured on the bench with eight
@@ -362,12 +393,39 @@ A weak burst can still carry reliable colour: the decoder checks whether its pha
 **A weak picture gets less bandwidth.** FM noise grows with frequency, so at full bandwidth a weak picture is mostly grain
 and colour confetti. The decoder measures the noise on every sync pulse; once a field's median passes about CNR 16 the
 detail lift after the line comb turns into a gentle low-pass, colour is smoothed across and down the lines and faint
-colour (noise on grey) is taken out, more as the noise grows. NTSC colour then switches on and off from the burst averaged
-over lines instead of line by line, which removes grey bands. A strong picture is decoded bit for bit as before. The cost
+colour (noise on grey) is taken out, more as the noise grows. A strong picture is decoded bit for bit as before. The cost
 is softer detail, paler and slightly spread colour on small things, and a few lines of colour shift downwards, all only on
 a weak link. Measured offline on flight footage through a simulated link and on captures at the edge of range: luma error
 -2 to -5 dB, colour noise -5 to -12 dB from CNR 12 down to 2; not yet in flight, not with a PAL camera, not at the
 10 MHz bandwidth. `weak_picture` off keeps the full bandwidth at any noise.
+
+**Weak NTSC colour is averaged first, then cleaned.** Taking faint colour out of every field on its own took most of the
+true colour with it. With `temporal_filter` on it is now left in, mixed with the frame before (up to 3/4 of it where the
+picture stands still, nothing where it moves), and only what is then still as faint as the noise is taken out. A colourful
+scene with noise recorded off the air added, against the known picture (offline, 2026-12-23; dB over the weakest):
+
+| | 0 | 2 | 4 | 6 | 9 | 12 |
+|---|---|---|---|---|---|---|
+| Colour kept, before → after, % | 13 → 27 | 13 → 31 | 17 → 37 | 39 → 49 | 51 → 56 | 65 → 61 |
+| Colour error, codes rms | 6.6 → 6.0 | 6.6 → 5.7 | 6.4 → 5.4 | 5.8 → 5.2 | 5.1 → 4.7 | 4.8 → 4.4 |
+| Pixels with a wrong colour, % | 0.3 → 1.6 | 0.1 → 1.1 | 0.1 → 1.0 | 3.4 → 3.0 | 2.5 → 2.1 | 4.9 → 1.3 |
+
+The error is no larger either with the picture moving 12 and 40 pixels a frame, or in a second, nearly grey scene. The price:
+a little false colour at the weakest signal, brightness 0.1 codes less exact, and about 0.65 ms a field on the G3 (1 % of
+its processor), all only on a weak link; a strong picture is the same to the pixel. PAL is as before. Flown
+three times (2026-12-23, [FOLLOW.md](FOLLOW.md)); colour was not measured there.
+
+**A weak NTSC picture keeps its hue.** The hue comes from a short burst at the start of each line. On a weak link a
+burst is off by tens of degrees, and with the mean of two of them the picture had bands of green and purple. Now a small
+Kalman filter, one step a line, follows the burst's phase over many lines, together with the slow drift between the
+camera's crystal and the goggles' and the sway that reflections cause, and trusts each burst by its line's noise. It
+predicts over missing lines and finds another camera, usually within two fields. The same filter decides whether there
+is colour at all and how strong, which replaces switching it line by line: no false colour on snow or from a camera
+without colour. PAL keeps its own reference, and a strong picture is decoded bit for bit as before. Offline only, 2026-12-22: on captures
+at the edge of range the hue's reference is 5 to 10 degrees off (rms) instead of 21 to 33; on simulated flights 8-line
+rows with a wrong hue fell from 12.3 to 6.6 % at CNR 2 and from 1.1 to 0.5 % at CNR 6. On those captures the picture
+itself changes little, as the scene is nearly grey and noise rules what is left of its colour. Flown three times since
+(2026-12-23, [FOLLOW.md](FOLLOW.md)); the hue was not measured there. Part of `weak_picture`.
 
 ## Files
 
@@ -379,6 +437,7 @@ In the mod's data folder (`analog_dir` in [contract/device.json](https://github.
 | `analog.conf` | UI, channel list, audience (on a pick), service | `key=value`, atomic: `mode`, the remembered channel, `scan_bands` (1: a first search only of the common bands) |
 | `analog.status` | service, picture | `state`, `link`, `video`, `noise`, `sync`, `lines` (% of lines whose sync came on time; from 50 there is a `link`, and after two seconds `video`, also where the transmitter measures as noisy), `signal_db`, `channel`, `freq_mhz`, `standard` |
 | `scan-results.txt` | search | `band ch freq nf level est_dbm hit` |
+| `picture.conf` | the quick bar | `camera` (1 to 4, the one in use) and brightness, contrast, colour for each ([tone.h](tone.h)) |
 | `radio-clock` | picture | how far the radio's clock is off the goggles', in ppm |
 | `radio` | service | the boot in which the radio is ours; without a running service the UI starts one to clean up |
 | `analog-enter`, `menu.cmd`, `analog-leave` | the preload | a press in Select Aircraft, on its way to the entry worker |
@@ -392,6 +451,7 @@ In the mod's run folder (`run/analog/`):
 
 | File | Who writes | What |
 |---|---|---|
+| `picture.sock` | the viewer | the quick bar sends brightness, contrast and colour here as they change |
 | `status` | the preload's entry worker | Home's row, card, LIVE line and pill ([docs/mods.md](https://github.com/tinkerglass-org/tinkerglass/blob/main/docs/mods.md), Home): off (grey, the remembered channel), starting or searching (amber), a search done, the list open or the radio parked (blue), a picture (green: channel, standard, signal), no video (amber), the service gave up (red) |
 | `service.log` | a separate collector until the service and its children close their pipes, even if the service dies first | what they print, stamped `[seconds.millis]` of the monotonic clock when the collector reads it; emptied at 256 KiB; the console's Logs shows it as Analog |
 | `service-dji.log` | the same collector | DJI library lines (`DUSS<nn> :<module>:`), stamped the same way; emptied at 64 KiB; read with `tg dev shell` (contract `service_log`). If opening or writing this file fails, those lines go to `service.log` instead. |
@@ -543,6 +603,7 @@ The order does not mean roles; everyone here made the mod better.
 - [TamairNV](https://github.com/TamairNV) (Tamer Vassib): the first port to the Goggles N3, which the one here began from
 - [wrexik](https://github.com/wrexik) (Kryštof Šebek): N3 gain and scan slot work, tests for both goggles
 - [FelipeCris](https://github.com/FelipeCris): proposed automatic colour control, PAL line averaging and the strided input in OpenDJI PR 6; written anew here
+- Auburn: following NTSC's colour burst over lines with a Kalman filter, finding a weak signal's fields by their half lines, and averaging weak colour before faint colour is taken out: ideas from fpvDROID by Auburn, written anew here
 
 Thank you also to everyone who tested the mod, reported problems and shared ideas.
 

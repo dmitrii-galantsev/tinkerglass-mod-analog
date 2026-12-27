@@ -11,6 +11,12 @@ const { test } = linuxC;
 const DIR = resolve(dirname(fileURLToPath(import.meta.url)));
 const BIN = tmpDir("tg-combine-");
 
+test("packed USB frames fit the 64 KiB output buffer for every sample count and format", () => {
+  const bin = join(BIN, "packed_frame_test");
+  execFileSync("cc", ["-O2", "-Wall", "-Wextra", "-Werror", "-std=gnu11", "-o", bin, join(DIR, "packed_frame_test.c")], { stdio: "inherit" });
+  execFileSync(bin, [], { stdio: "inherit" });
+});
+
 test("two antennas combined on the goggles: 3 dB with equal ones, nothing lost without the second", () => {
   const bin = join(BIN, "pair_test");
   execFileSync("cc", ["-O2", "-Wall", "-Wextra", "-std=gnu11", "-o", bin, join(DIR, "pair_test.c"), join(DIR, "../view/pair.c"), "-lm"], { stdio: "inherit" });

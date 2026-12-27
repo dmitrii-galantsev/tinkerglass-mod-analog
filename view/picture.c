@@ -59,6 +59,7 @@ static int g_width = PIC_W, g_height = PIC_H;
 _Static_assert(PIC_WIDE == 3 * FIELD_W && FIELD_W / 2 % 16 == 0, "across3");
 /* Native 2x is two pixels for one: exact horizontal pixel doubling */
 _Static_assert(PIC_2X_W == 2 * FIELD_W && FIELD_W / 2 % 16 == 0, "across2");
+_Static_assert(PIC_SMALL_W / 2 % GROUP == 0 && PIC_SMALL_W <= PIC_W, "the tables hold Small");
 static taps_t g_third[2];               /* a third before the pixel, a third after it */
 
 void picture_init(int width, int height) {
@@ -66,8 +67,9 @@ void picture_init(int width, int height) {
     g_height = height;
     g_third[0] = cubic(2 / 3.0);
     g_third[1] = cubic(1 / 3.0);
-    build_groups(&g_luma, PIC_W, FIELD_W);
-    build_groups(&g_chroma, PIC_W / 2, FIELD_W / 2);
+    const int by_table = width == PIC_SMALL_W ? PIC_SMALL_W : PIC_W;     /* the other widths do without the tables */
+    build_groups(&g_luma, by_table, FIELD_W);
+    build_groups(&g_chroma, by_table / 2, FIELD_W / 2);
 }
 
 static void pad(uint8_t *line, const uint8_t *src, int in) {
@@ -194,6 +196,7 @@ static void across3(const uint8_t *src, int in, uint8_t *dst) {
 #define OSD_SURE  16
 
 PER_WIDTH void find_text(scaler_t *s, int l, int width) {
+    const uint8_t white = s->osd_white, black = s->osd_black;
     const uint8_t *p = s->across[l % RING];
     uint8_t *text = s->text[l];
     unsigned n = 0;
@@ -208,10 +211,10 @@ PER_WIDTH void find_text(scaler_t *s, int l, int width) {
         const uint8x16_t h4 = vpmaxq_u8(vpmaxq_u8(vpmaxq_u8(x[0], x[1]), vpmaxq_u8(x[2], x[3])), vpmaxq_u8(vpmaxq_u8(x[4], x[5]), vpmaxq_u8(x[6], x[7])));
         const uint8x16_t l4 = vpminq_u8(vpminq_u8(vpminq_u8(x[0], x[1]), vpminq_u8(x[2], x[3])), vpminq_u8(vpminq_u8(x[4], x[5]), vpminq_u8(x[6], x[7])));
         const uint8x8_t hi = vpmax_u8(vget_low_u8(h4), vget_high_u8(h4)), lo = vpmin_u8(vget_low_u8(l4), vget_high_u8(l4));
-        const uint8x8_t t = vand_u8(vcge_u8(hi, vdup_n_u8(OSD_WHITE)), vcle_u8(lo, vdup_n_u8(OSD_BLACK)));
+        const uint8x8_t t = vand_u8(vcge_u8(hi, vdup_n_u8(white)), vcle_u8(lo, vdup_n_u8(black)));
         vst1_u8(text + b, vand_u8(t, vdup_n_u8(1)));
         if (vget_lane_u64(vreinterpret_u64_u8(t), 0)) {
-            const uint8x16_t w = vdupq_n_u8(OSD_WHITE);
+            const uint8x16_t w = vdupq_n_u8(white);
             uint8x16_t c[8];
             for (int i = 0; i < 8; i++) c[i] = vcgeq_u8(x[i], w);       /* -1 each, summed mod 256 */
             const uint8x16_t c4 = vpaddq_u8(vpaddq_u8(vpaddq_u8(c[0], c[1]), vpaddq_u8(c[2], c[3])), vpaddq_u8(vpaddq_u8(c[4], c[5]), vpaddq_u8(c[6], c[7])));
@@ -225,9 +228,9 @@ PER_WIDTH void find_text(scaler_t *s, int l, int width) {
         for (int x = 0; x < OSD_BLOCK; x++) {
             hi = p[x] > hi ? p[x] : hi;
             lo = p[x] < lo ? p[x] : lo;
-            c = (uint8_t)(c + (p[x] >= OSD_WHITE));
+            c = (uint8_t)(c + (p[x] >= white));
         }
-        text[b] = hi >= OSD_WHITE && lo <= OSD_BLACK;
+        text[b] = hi >= white && lo <= black;
         n += text[b] ? c : 0;
     }
     s->white[0][l] = (uint16_t)n;
@@ -235,6 +238,7 @@ PER_WIDTH void find_text(scaler_t *s, int l, int width) {
 
 /* Native 2x: scan source pixels directly in 8-px blocks (= 16 doubled output px) without writing s->across */
 static void find_text_2x(scaler_t *s, const field_t *f, int l) {
+    const uint8_t white = s->osd_white, black = s->osd_black;
     const uint8_t *p = f->y[l];
     uint8_t *text = s->text[l];
     unsigned n = 0;
@@ -247,10 +251,10 @@ static void find_text_2x(scaler_t *s, const field_t *f, int l) {
                                       vpmax_u8(vpmax_u8(x[4], x[5]), vpmax_u8(x[6], x[7])));
         const uint8x8_t l4 = vpmin_u8(vpmin_u8(vpmin_u8(x[0], x[1]), vpmin_u8(x[2], x[3])),
                                       vpmin_u8(vpmin_u8(x[4], x[5]), vpmin_u8(x[6], x[7])));
-        const uint8x8_t t = vand_u8(vcge_u8(h4, vdup_n_u8(OSD_WHITE)), vcle_u8(l4, vdup_n_u8(OSD_BLACK)));
+        const uint8x8_t t = vand_u8(vcge_u8(h4, vdup_n_u8(white)), vcle_u8(l4, vdup_n_u8(black)));
         vst1_u8(text + b, vand_u8(t, vdup_n_u8(1)));
         if (vget_lane_u64(vreinterpret_u64_u8(t), 0)) {
-            const uint8x8_t w = vdup_n_u8(OSD_WHITE);
+            const uint8x8_t w = vdup_n_u8(white);
             uint8x8_t c[8];
             for (int i = 0; i < 8; i++) c[i] = vcge_u8(x[i], w);
             const uint8x8_t c4 = vpadd_u8(vpadd_u8(vpadd_u8(c[0], c[1]), vpadd_u8(c[2], c[3])),
@@ -265,9 +269,9 @@ static void find_text_2x(scaler_t *s, const field_t *f, int l) {
         for (int x = 0; x < OSD_BLOCK / 2; x++) {
             hi = p[x] > hi ? p[x] : hi;
             lo = p[x] < lo ? p[x] : lo;
-            c = (uint8_t)(c + (p[x] >= OSD_WHITE));
+            c = (uint8_t)(c + (p[x] >= white));
         }
-        text[b] = hi >= OSD_WHITE && lo <= OSD_BLACK;
+        text[b] = hi >= white && lo <= black;
         n += text[b] ? 2u * c : 0;
     }
     s->white[0][l] = (uint16_t)n;
@@ -292,6 +296,8 @@ void picture_begin(scaler_t *s, const field_t *f) {
     if (s->taps_h != f->h || s->taps_out_h != g_height) build_taps(s, f->h, g_height);
     s->h = f->h;
     s->lower = f->lower;
+    s->osd_white = OSD_WHITE;
+    s->osd_black = OSD_BLACK;
 }
 
 /* Field line l across into its place in the ring */
@@ -301,8 +307,8 @@ PER_WIDTH void line_across(scaler_t *s, const field_t *f, int l, int width) {
         across3(f->y[l], FIELD_W, s->across[i]);
         for (int p = 0; p < 2; p++) across3(f->c[p][l], FIELD_W / 2, s->across_c[p][i]);
     } else {
-        across(f->y[l], FIELD_W, s->across[i], &g_luma, PIC_W / GROUP);
-        across2(f->c[0][l], f->c[1][l], FIELD_W / 2, s->across_c[0][i], s->across_c[1][i], &g_chroma, PIC_W / 2 / GROUP);
+        across(f->y[l], FIELD_W, s->across[i], &g_luma, width / GROUP);
+        across2(f->c[0][l], f->c[1][l], FIELD_W / 2, s->across_c[0][i], s->across_c[1][i], &g_chroma, width / 2 / GROUP);
     }
     s->ring[i] = (int16_t)l;
 }
@@ -315,10 +321,10 @@ PER_WIDTH void lines_across(scaler_t *s, const field_t *f, int line0, int line1,
             l++;
             continue;
         }
-        across2(f->y[l], f->y[l + 1], FIELD_W, s->across[l % RING], s->across[(l + 1) % RING], &g_luma, PIC_W / GROUP);
+        across2(f->y[l], f->y[l + 1], FIELD_W, s->across[l % RING], s->across[(l + 1) % RING], &g_luma, width / GROUP);
         for (const int e = l + 2; l < e; l++) {
             const int i = l % RING;
-            across2(f->c[0][l], f->c[1][l], FIELD_W / 2, s->across_c[0][i], s->across_c[1][i], &g_chroma, PIC_W / 2 / GROUP);
+            across2(f->c[0][l], f->c[1][l], FIELD_W / 2, s->across_c[0][i], s->across_c[1][i], &g_chroma, width / 2 / GROUP);
             s->ring[i] = (int16_t)l;
             find_text(s, l, width);
         }
@@ -326,11 +332,12 @@ PER_WIDTH void lines_across(scaler_t *s, const field_t *f, int line0, int line1,
 }
 ONE_WIDTH void across_43(scaler_t *s, const field_t *f, int line0, int line1) { lines_across(s, f, line0, line1, PIC_W); }
 ONE_WIDTH void across_169(scaler_t *s, const field_t *f, int line0, int line1) { lines_across(s, f, line0, line1, PIC_WIDE); }
+ONE_WIDTH void across_small(scaler_t *s, const field_t *f, int line0, int line1) { lines_across(s, f, line0, line1, PIC_SMALL_W); }
 ONE_WIDTH void across_2x(scaler_t *s, const field_t *f, int line0, int line1) {
     for (int l = line0; l < line1; l++) find_text_2x(s, f, l);
 }
 void picture_across(scaler_t *s, const field_t *f, int line0, int line1) {
-    (g_width == PIC_WIDE ? across_169 : g_width == PIC_2X_W ? across_2x : across_43)(s, f, line0, line1);
+    (g_width == PIC_WIDE ? across_169 : g_width == PIC_2X_W ? across_2x : g_width == PIC_SMALL_W ? across_small : across_43)(s, f, line0, line1);
 }
 
 /* Where an output row lies among the field's lines: the two fields sit half a field line apart. */
@@ -399,7 +406,9 @@ PER_WIDTH taps_t ring_taps(const scaler_t *s, const field_t *f, const row_tap_t 
 /* The lines rows [row0, row1) need, made again if they are not in the ring any more (a chunk of more than RING - 3 lines
  * across, or rows that wait for many lines). Before the loops over the rows: a call there would cost them registers. */
 #define PIECE_ROWS 32                   /* at most 13 lines (PAL: 8.5 lines, the filter's 3 more, the text's 1) */
+#define PIECE_ROWS_SMALL 24             /* its rows are further apart in the field */
 _Static_assert(PIECE_ROWS * FIELD_H / PIC_H + 5 <= RING, "the ring holds a piece's lines");
+_Static_assert(PIECE_ROWS_SMALL * FIELD_H / PIC_SMALL_H + 5 <= RING, "the ring holds a piece's lines in Small");
 static __attribute__((noinline)) void ring_lines(scaler_t *s, const field_t *f, int row0, int row1, int width) {
     const int lower = f->lower != 0, text = s->osd > 0;
     int lo = s->luma[lower][row0].line, hi = s->luma[lower][row1 - 1].line;
@@ -412,6 +421,7 @@ static __attribute__((noinline)) void ring_lines(scaler_t *s, const field_t *f, 
     for (int l = lo; l <= hi; l++)
         if (s->ring[l % RING] != l) {
             if (width == PIC_WIDE) line_across(s, f, l, PIC_WIDE);
+            else if (width == PIC_SMALL_W) line_across(s, f, l, PIC_SMALL_W);
             else line_across(s, f, l, PIC_W);
         }
 }
@@ -587,8 +597,9 @@ PER_WIDTH void rows_down(const scaler_t *s, const field_t *f, uint8_t *y, uint8_
 }
 
 PER_WIDTH void pieces_down(scaler_t *s, const field_t *f, uint8_t *y, uint8_t *uv, int stride, int row0, int row1, int width) {
+    const int piece = width == PIC_SMALL_W ? PIECE_ROWS_SMALL : PIECE_ROWS;
     for (int a = row0, b; a < row1; a = b) {
-        b = a + PIECE_ROWS < row1 ? a + PIECE_ROWS : row1;
+        b = a + piece < row1 ? a + piece : row1;
         ring_lines(s, f, a, b, width);
         rows_down(s, f, y, uv, stride, a, b, width);
     }
@@ -598,6 +609,9 @@ ONE_WIDTH void down_43(scaler_t *s, const field_t *f, uint8_t *y, uint8_t *uv, i
 }
 ONE_WIDTH void down_169(scaler_t *s, const field_t *f, uint8_t *y, uint8_t *uv, int stride, int row0, int row1) {
     pieces_down(s, f, y, uv, stride, row0, row1, PIC_WIDE);
+}
+ONE_WIDTH void down_small(scaler_t *s, const field_t *f, uint8_t *y, uint8_t *uv, int stride, int row0, int row1) {
+    pieces_down(s, f, y, uv, stride, row0, row1, PIC_SMALL_W);
 }
 ONE_WIDTH void down_2x(scaler_t *s, const field_t *f, uint8_t *y, uint8_t *uv, int stride, int row0, int row1) {
 #define ROWS_MAX_2X 4
@@ -662,7 +676,7 @@ ONE_WIDTH void down_2x(scaler_t *s, const field_t *f, uint8_t *y, uint8_t *uv, i
 #undef ROWS_MAX_2X
 }
 void picture_down(scaler_t *s, const field_t *f, uint8_t *y, uint8_t *uv, int stride, int row0, int row1) {
-    (g_width == PIC_WIDE ? down_169 : g_width == PIC_2X_W ? down_2x : down_43)(s, f, y, uv, stride, row0, row1);
+    (g_width == PIC_WIDE ? down_169 : g_width == PIC_2X_W ? down_2x : g_width == PIC_SMALL_W ? down_small : down_43)(s, f, y, uv, stride, row0, row1);
 }
 
 /* Full-range RGB to Rec.709 video range. */
@@ -697,6 +711,50 @@ void field_lines_from_argb(field_t *f, const uint32_t *argb, int line0, int line
             cb[x / 2] = (uint8_t)(128 + ((112 * b - 86 * g - 26 * r + 128) >> 8));
             cr[x / 2] = (uint8_t)(128 + ((112 * r - 102 * g - 10 * b + 128) >> 8));
         }
+    }
+}
+
+/* tone_luma and tone_chroma over a line, eight pixels at a time in 16 bits: y c and all of the luma's sum stay under
+ * 65536. The compiler's own vectors, so that a PC runs the same code (test/tone_test.c: every set and level) */
+typedef uint8_t u8x8 __attribute__((vector_size(8)));
+typedef int8_t s8x8 __attribute__((vector_size(8)));
+typedef uint16_t u16x8 __attribute__((vector_size(16)));
+typedef int16_t s16x8 __attribute__((vector_size(16)));
+_Static_assert(FIELD_W / 2 % 8 == 0, "tone");
+static void tone_line(uint8_t *y, int n, int gain, int k) {
+    const u16x8 c = (u16x8){ 0 } + (uint16_t)gain, add = (u16x8){ 0 } + (uint16_t)k, least = (u16x8){ 0 } + (uint16_t)(k < 0 ? -k : 0), top = (u16x8){ 0 } + 255;
+    for (int x = 0; x < n; x += 8) {
+        u8x8 p;
+        memcpy(&p, y + x, 8);
+        u16x8 v = __builtin_convertvector(p, u16x8) * c;
+        const u16x8 over = (u16x8)(v > least);
+        v = (((v & over) | (least & ~over)) + add) >> 7;
+        const u16x8 high = (u16x8)(v > top);
+        p = __builtin_convertvector((v & ~high) | (top & high), u8x8);
+        memcpy(y + x, &p, 8);
+    }
+}
+static void tone_colour(uint8_t *c, int n, int gain) {
+    const s16x8 g = (s16x8){ 0 } + (int16_t)gain, low = (s16x8){ 0 } - 128, top = (s16x8){ 0 } + 127;
+    const u8x8 mid = (u8x8){ 0 } + 128;
+    for (int x = 0; x < n; x += 8) {
+        u8x8 p;
+        memcpy(&p, c + x, 8);
+        s16x8 v = (__builtin_convertvector((s8x8)(p ^ mid), s16x8) * g + 32) >> 6;
+        const s16x8 under = (s16x8)(v < low), over = (s16x8)(v > top);
+        v = (v & ~(under | over)) | (low & under) | (top & over);
+        p = (u8x8)__builtin_convertvector(v, s8x8) ^ mid;
+        memcpy(c + x, &p, 8);
+    }
+}
+
+void field_tone(scaler_t *s, const tone_t *t, field_t *f, int line0, int line1) {
+    if (!t->on) return;
+    s->osd_white = tone_luma(t, OSD_WHITE);
+    s->osd_black = tone_luma(t, OSD_BLACK);
+    for (int l = line0; l < line1; l++) {
+        if (t->c != 128 || t->k != 64) tone_line(f->y[l], FIELD_W, t->c, t->k);
+        if (t->s != 64) for (int p = 0; p < 2; p++) tone_colour(f->c[p][l], FIELD_W / 2, t->s);
     }
 }
 
@@ -809,12 +867,87 @@ static void spark_line(calm_t *m, field_t *f, int k, int l) {
             if (V <= mx(mx(A, P), mx(U, D)) + SPARK_T && V >= mn(mn(A, P), mn(U, D)) - SPARK_T) continue;
             y[x] = (uint8_t)((mx(mn(A, P), mn(U, D)) + mn(mx(A, P), mx(U, D)) + 1) >> 1);
             if (x & 1) continue;
-            for (int c = 0; c < 2; c++) {       /* the colour the same way, if it stands out too */
-                const int cx = x >> 1, cA = f->c[c][l - 1][cx], cP = m->c[k][c][l][cx], cU = m->c[!k][c][k ? l : l - 1][cx], cD = m->c[!k][c][k ? l + 1 : l][cx], cV = f->c[c][l][cx];
+            /* the colour the same way, if it stands out too. The line before's is the one kept of it: the field's own is the
+             * same, but may have been through field_tone by now */
+            for (int c = 0; c < 2; c++) {
+                const int cx = x >> 1, cA = m->c[k][c][l - 1][cx], cP = m->c[k][c][l][cx], cU = m->c[!k][c][k ? l : l - 1][cx], cD = m->c[!k][c][k ? l + 1 : l][cx], cV = f->c[c][l][cx];
                 if (cV > mx(mx(cA, cP), mx(cU, cD)) + SPARK_T / 2 || cV < mn(mn(cA, cP), mn(cU, cD)) - SPARK_T / 2)
                     f->c[c][l][cx] = (uint8_t)((mx(mn(cA, cP), mn(cU, cD)) + mn(mx(cA, cP), mx(cU, cD)) + 1) >> 1);
             }
         }
+    }
+}
+
+/* ---- colour of a weak signal ----
+ * Cored field by field, before it was averaged, faint colour went with the noise: under -85 dBm 1/8 of the colour was left.
+ * So the decoder leaves it in, here it is mixed with the frame before, up to 3/4 of it, and what is then still as faint as
+ * the noise is taken out: little where the mixing was full, as much as the decoder did where something moves. Both by how
+ * far the mean difference over 17 pixels (Cb and Cr, the larger) is from the noise. (Averaging first is what fpvDROID's
+ * colour does, by Auburn; this is another, simpler filter.) */
+#define COLOUR_KEEP 24576       /* 3/4, Q15 */
+enum { COLOUR_MIXED, COLOUR_ALONE, COLOUR_HELD };       /* with the frame before; the new line only; the frame before's */
+static uint8_t g_recip[64];     /* by strength / 2: 1020 / strength */
+static void calm_colour(uint8_t *u, uint8_t *v, uint8_t *ou, uint8_t *ov, int spread, int core, int mode) {
+    enum { N = FIELD_W / 2, E = 16 };
+    /* 1.2 x 0.7 x the noise that mixing 3/4 leaves (0.38), in 1/16 codes; 1.05 x core */
+    const int lo = spread * 81 >> 6, hi = core * 269 >> 4, far = 17 * spread, k = 32768 / far;
+    int16_t d[2][E + N + E], s[2][E + N + E];
+    if (!g_recip[63]) for (int i = 63; i >= 0; i--) g_recip[i] = (uint8_t)(i < 2 ? 255 : 1020 / (2 * i + 1));
+    if (mode == COLOUR_HELD) { memcpy(u, ou, N); memcpy(v, ov, N); }
+    if (mode == COLOUR_ALONE) { memcpy(ou, u, N); memcpy(ov, v, N); }
+    uint8_t *px[2] = { u, v }, *old[2] = { ou, ov };
+    for (int p = 0; p < 2; p++) {
+        int16_t *e = d[p] + E, *t = s[p];
+        for (int x = 0; x < N; x++) e[x] = (int16_t)(old[p][x] - px[p][x]);
+        for (int x = 0; x < E; x++) { d[p][x] = e[0]; e[N + x] = e[N - 1]; }
+        /* sums of 2, 4, 8 and 16 to the right, each from the one before, and the 17th (the compiler makes vectors of it) */
+        for (int x = 0; x < N + 2 * E - 1; x++) t[x] = (int16_t)(d[p][x] + d[p][x + 1]);
+        for (int x = 0; x < N + 2 * E - 3; x++) t[x] = (int16_t)(t[x] + t[x + 2]);
+        for (int x = 0; x < N + 2 * E - 7; x++) t[x] = (int16_t)(t[x] + t[x + 4]);
+        for (int x = E - 8; x < N + E - 8; x++) t[x] = (int16_t)(t[x] + t[x + 8] + d[p][x + 16]);
+    }
+    int x = 0;
+#ifdef __ARM_NEON
+    const uint16x8_t lim = vdupq_n_u16((uint16_t)far);
+    const uint8x16x4_t recip = vld1q_u8_x4(g_recip);
+    const uint8x8_t half = vdup_n_u8(128);
+    for (; x < N; x += 16) {
+        uint8x8_t c_[2], su[2], sv[2];
+        int16x8_t a[2][2];
+        for (int j = 0; j < 2; j++) {
+            const int i = x + 8 * j;
+            const uint16x8_t m = vreinterpretq_u16_s16(vmaxq_s16(vabsq_s16(vld1q_s16(s[0] + E - 8 + i)), vabsq_s16(vld1q_s16(s[1] + E - 8 + i))));
+            uint16x8_t w = vmulq_n_u16(vsubq_u16(lim, vminq_u16(m, lim)), (uint16_t)k);        /* 0 .. 32768 */
+            if (mode == COLOUR_ALONE) w = vdupq_n_u16(0); else if (mode == COLOUR_HELD) w = vdupq_n_u16(32767);
+            const int16x8_t q = vreinterpretq_s16_u16(vminq_u16(w, vdupq_n_u16(32767))), by = vqrdmulhq_n_s16(q, COLOUR_KEEP);
+            const uint8x8_t un = vqmovun_s16(vreinterpretq_s16_u16(vaddw_u8(vreinterpretq_u16_s16(vqrdmulhq_s16(vld1q_s16(d[0] + E + i), by)), vld1_u8(u + i))));
+            const uint8x8_t vn = vqmovun_s16(vreinterpretq_s16_u16(vaddw_u8(vreinterpretq_u16_s16(vqrdmulhq_s16(vld1q_s16(d[1] + E + i), by)), vld1_u8(v + i))));
+            su[j] = un; sv[j] = vn;
+            a[0][j] = vreinterpretq_s16_u16(vsubl_u8(un, half)); a[1][j] = vreinterpretq_s16_u16(vsubl_u8(vn, half));
+            c_[j] = vqmovun_s16(vaddq_s16(vdupq_n_s16((int16_t)hi), vqrdmulhq_n_s16(q, (int16_t)(lo - hi))));
+        }
+        vst1q_u8(ou + x, vcombine_u8(su[0], su[1])); vst1q_u8(ov + x, vcombine_u8(sv[0], sv[1]));
+        const uint8x16_t au = vabdq_u8(vcombine_u8(su[0], su[1]), vdupq_n_u8(128)), av = vabdq_u8(vcombine_u8(sv[0], sv[1]), vdupq_n_u8(128)), n_ = vminq_u8(au, av);
+        const uint8x16_t st = vaddq_u8(vmaxq_u8(au, av), vaddq_u8(vshrq_n_u8(n_, 2), vshrq_n_u8(n_, 3)));
+        const uint8x16_t r = vqtbl4q_u8(recip, vminq_u8(vshrq_n_u8(st, 1), vdupq_n_u8(63)));
+        for (int j = 0; j < 2; j++) {
+            const uint16x8_t off = vshrq_n_u16(vmull_u8(j ? vget_high_u8(r) : vget_low_u8(r), c_[j]), 6);
+            const int16x8_t g = vreinterpretq_s16_u16(vqsubq_u16(vdupq_n_u16(256), off));
+            vst1_u8(u + x + 8 * j, vqmovun_s16(vaddq_s16(vrshrq_n_s16(vmulq_s16(a[0][j], g), 8), vdupq_n_s16(128))));
+            vst1_u8(v + x + 8 * j, vqmovun_s16(vaddq_s16(vrshrq_n_s16(vmulq_s16(a[1][j], g), 8), vdupq_n_s16(128))));
+        }
+    }
+#endif
+    for (; x < N; x++) {
+        const int mu = s[0][E - 8 + x], mv = s[1][E - 8 + x], au = mu < 0 ? -mu : mu, av = mv < 0 ? -mv : mv, m = au > av ? au : av;
+        int w = mode == COLOUR_ALONE ? 0 : mode == COLOUR_HELD ? 32767 : (far - (m < far ? m : far)) * k;
+        w = w > 32767 ? 32767 : w;
+        const int by = (2 * w * COLOUR_KEEP + 32768) >> 16;
+        const int un = u[x] + ((2 * d[0][E + x] * by + 32768) >> 16), vn = v[x] + ((2 * d[1][E + x] * by + 32768) >> 16);
+        ou[x] = (uint8_t)un; ov[x] = (uint8_t)vn;
+        const int a = un - 128, b = vn - 128, p = a < 0 ? -a : a, q = b < 0 ? -b : b, n = p < q ? p : q, st = (p < q ? q : p) + (n >> 2) + (n >> 3);
+        const int c = hi + ((2 * w * (lo - hi) + 32768) >> 16), off = g_recip[st >> 1 > 63 ? 63 : st >> 1] * (c > 255 ? 255 : c) >> 6, g = off > 256 ? 0 : 256 - off;
+        u[x] = (uint8_t)(128 + ((a * g + 128) >> 8)); v[x] = (uint8_t)(128 + ((b * g + 128) >> 8));
     }
 }
 
@@ -1013,28 +1146,34 @@ int field_calm(calm_t *m, field_t *f, int line0, int line1) {
         if ((torn || after) && m->held[k][l] < HOLD_MAX && (m->torn < BURST_LINES * 256 || (lost_ok && f->noise[l] >= LOST_NOISE))) {
             m->held[k][l]++;
             memcpy(f->y[l], m->y[k][l], FIELD_W);
-            for (int p = 0; p < 2; p++) memcpy(f->c[p][l], m->c[k][p][l], FIELD_W / 2);
+            if (m->colour[k][l]) calm_colour(f->c[0][l], f->c[1][l], m->c[k][0][l], m->c[k][1][l], m->colour[k][l], m->core[k][l], COLOUR_HELD);
+            else for (int p = 0; p < 2; p++) memcpy(f->c[p][l], m->c[k][p][l], FIELD_W / 2);
         } else {
             if (!torn) m->held[k][l] = 0;
+            m->colour[k][l] = f->colour[l]; m->core[k][l] = f->core[l];
             if (!on) {
                 memcpy(m->y[k][l], f->y[l], FIELD_W);
-                for (int p = 0; p < 2; p++) memcpy(m->c[k][p][l], f->c[p][l], FIELD_W / 2);
+                if (f->colour[l]) calm_colour(f->c[0][l], f->c[1][l], m->c[k][0][l], m->c[k][1][l], f->colour[l], f->core[l], COLOUR_ALONE);
+                else for (int p = 0; p < 2; p++) memcpy(m->c[k][p][l], f->c[p][l], FIELD_W / 2);
             } else {
                 spark_line(m, f, k, l);
                 int r = m->run * CALM_NOISE * 2 / 100;          /* run is x4 codes; reach8 = 8 x reach */
                 r = r < CALM_REACH * 8 ? CALM_REACH * 8 : r > CALM_REACH_MAX * 8 ? CALM_REACH_MAX * 8 : r;
                 if (mode == PICTURE_CALM_OFF) {
                     calm(f->y[l], m->y[k][l], FIELD_W, r);
-                    /* colour: twice as far above the clean reach (colour noise is the worst of a weak picture, and
-                     * colour lag the least seen), the same with a clean picture */
-                    for (int p = 0; p < 2; p++) calm(f->c[p][l], m->c[k][p][l], FIELD_W / 2, 2 * r - CALM_REACH * 8);
+                    /* colour: twice as far above the clean reach (colour noise is the worst of a weak picture, and colour
+                     * lag the least seen), the same with a clean picture */
+                    if (f->colour[l]) calm_colour(f->c[0][l], f->c[1][l], m->c[k][0][l], m->c[k][1][l], f->colour[l], f->core[l], COLOUR_MIXED);
+                    else for (int p = 0; p < 2; p++) calm(f->c[p][l], m->c[k][p][l], FIELD_W / 2, 2 * r - CALM_REACH * 8);
                 } else {
                     int16_t e[FIELD_W + 8];
                     for (int i = 0; i < FIELD_W; i++) e[i + 4] = (int16_t)(m->y[k][l][i] - f->y[l][i]);
                     for (int i = 0; i < 4; i++) { e[i] = e[4]; e[FIELD_W + 4 + i] = e[FIELD_W + 3]; }
                     calm(f->y[l], m->y[k][l], FIELD_W, r);
-                    /* colour moves with luma: luma's reach, which follows the noise */
-                    for (int p = 0; p < 2; p++) calm_chroma(f->c[p][l], m->c[k][p][l], e + 4, FIELD_W / 2, r);
+                    /* a weak signal's faint colour is still in and only calm_colour takes it out; else colour moves with
+                     * luma: luma's reach, which follows the noise */
+                    if (f->colour[l]) calm_colour(f->c[0][l], f->c[1][l], m->c[k][0][l], m->c[k][1][l], f->colour[l], f->core[l], COLOUR_MIXED);
+                    else for (int p = 0; p < 2; p++) calm_chroma(f->c[p][l], m->c[k][p][l], e + 4, FIELD_W / 2, r);
                 }
             }
         }

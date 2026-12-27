@@ -51,7 +51,7 @@
     "restarts the goggles' O4 radio with a small receive program in its RAM while analog is on, and with DJI's firmware afterwards",
     "switches off the goggles' 2.4 GHz link to DJI's remotes while analog is on (Goggles 3)",
     "adds an ANALOG row to the stock Select Aircraft menu",
-    "records what the goggles show with their own recorder while analog is on",
+    "records what the goggles show with their own recorder while analog is on, also when another mod asks for it",
     "sets DJI's recorder to the camera's frame rate for each analog recording and gives it back after, and rewrites the frame times of its own analog recordings on the SD card in place",
     "changes one instruction in the memory of DJI's media service during an analog recording, so that it records every field (60 or 50 a second), and puts it back after",
     "hides the O4 link, what the OSD shows of an aircraft and the connection messages while analog is on",
@@ -61,7 +61,7 @@
     "answers DJI's repeated question for the last O4 background clip from memory while analog is on, which saves CPU",
     "ignores the double tap for DJI's camera view while analog is on, and closes the view before analog starts",
     "adds an Analog FPV page to the tinkerglass console's Mods, the channel list first, and a row on its Home",
-    "takes the joystick pushed up over the analog picture for a quick bar of band, channel, frequency and signal",
+    "takes the joystick pushed up over the analog picture for a quick bar of band, channel, frequency and signal, and of the picture's brightness, contrast and colour, kept for four cameras in the mod's data (picture.conf)",
     "shows a reception HUD of antennas, signal bars and channel over the analog picture, through core.display's overlay card",
     "on request (a file in /mnt/tg-analog-iq), copies up to 3 s of the receive stream the picture decodes to RAM, and optionally to TINKERGLASS/IQ on the SD card, for offline work",
     "adds an Audience page that takes the radio from the picture to hop over several analog channels, receive only, one at a time, and shows a snapshot of each; it publishes that mosaic to Screen Cast"
@@ -101,7 +101,8 @@
       },
       "quickbar": {
         "src": [
-          "quickbar.c"
+          "quickbar.c",
+          "adjust.c"
         ],
         "use": [
           "ui"
@@ -140,6 +141,7 @@
       "cp_hook.bin": {
         "src": "hook/cp_hook.c",
         "ld": "hook/cp_hook.ld",
+        "cflags": ["-Wframe-larger-than=160"],
         "max": 6912
       }
     }
@@ -175,10 +177,11 @@
       "options": [
         "4:3",
         "16:9",
-        "Native 2x"
+        "Native 2x",
+        "Small"
       ],
       "live": true,
-      "help": "4:3 fills 1440x1080; 16:9 fills the whole width for a wide camera. Native 2x centres 1280x960 with doubled pixels across and exact 2x NTSC height (4:3 on PAL), keeping the OSD crisp. The picture starts again a second or two later."
+      "help": "4:3 fills 1440x1080; 16:9 fills the whole width for a wide camera. Native 2x centres 1280x960 with doubled pixels across and exact 2x NTSC height (4:3 on PAL), keeping the OSD crisp. Small centres 1024x768, 4:3 and 29 % smaller each way, the flight controller's OSD with it. The picture starts again a second or two later."
     },
     "film": {
       "type": "enum",
@@ -318,6 +321,14 @@
       "default": true,
       "live": true,
       "help": "All four antennas: a 6 MHz low-pass on the combined signal before its phase is taken. On recordings of a weak link about 1 dB less noise, the finest detail a little softer. Applies at once."
+    },
+    "weak_recovery": {
+      "type": "bool",
+      "label": "Weak signal recovery",
+      "section": "signal",
+      "default": false,
+      "live": true,
+      "help": "All four antennas at 20 MHz: on a weak link the goggles follow the carrier and take the phase in a band a third as wide. On recordings fewer white and black dots and torn lines, the more the weaker the signal. Flown three times with an NTSC camera. A strong signal is unchanged. Applies at once."
     },
     "steady_black": {
       "type": "bool",

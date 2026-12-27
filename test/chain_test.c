@@ -2,7 +2,8 @@
 /* The cleaner and the decoder as view.c chains them for four antennas combined on CP (IQP_FMT_IQ8_MRC4): channel filter
  * and phase, offset, antenna join, then noise steps and the decoder in pieces, the fields as field_grow copies them.
  *   chain_test gen <dir>                 synthetic streams (NTSC and PAL, colour, clean, noisy, weak, with an offset)
- *   chain_test run <file> [-k click] [-z] [-L 0] [-p 1|2]   one line: hashes of the phase bytes and of the fields
+ *   chain_test run <file> [-k click] [-z] [-L 0] [-F] [-p 1|2]   one line: hashes of the phase bytes and of the fields
+ *     -F: weak_recovery on (follow.c)
  *     -p: the cleaner hands a frame on in pieces: 1 the phase in parts of any size, then the offset measured, then the
  *     pieces (the same bytes as without -p), 2 with it measured after the frame once it is known (view.c's order)
  * The same program built as plain C (-DCVBS_NO_NEON) and for aarch64 (NEON) must print the same lines (chain.test.ts). */
@@ -13,6 +14,7 @@
 #include <string.h>
 #include "../view/iq_pack.h"
 #include "../view/iqlp.h"
+#include "../view/follow.h"
 #include "../view/offset.h"
 #include "../view/antenna.h"
 #include "../view/video.h"
@@ -123,7 +125,7 @@ static void field_end(void) {
 
 static int piece_end(int from, int n) { return n - from > (int)PIECE + 16 ? from + (int)PIECE : n; }
 
-static int run(const char *path, int despike, int odd, int lowpass, int pieces) {
+static int run(const char *path, int despike, int odd, int lowpass, int follow, int pieces) {
     FILE *f = fopen(path, "rb");
     if (!f) { perror(path); return 1; }
     fseek(f, 0, SEEK_END);
@@ -152,6 +154,8 @@ static int run(const char *path, int despike, int odd, int lowpass, int pieces) 
     static iqlp_t lp;
     iqp_build_phase_lut(lut);
     iqlp_reset(&lp);
+    static follow_t fl;
+    follow_reset(&fl);
     antenna_join_t join = { 0 };
     for (int a = 0; a < 4; a++) offset_forget(a);
     fm_cvbs_init(&D, (uint32_t)FS, 1);
@@ -162,6 +166,7 @@ static int run(const char *path, int despike, int odd, int lowpass, int pieces) 
         if (n > total - at) n = (int)(total - at);
         for (int k = 1; k < n; k++) if (up[at + k] != up[at]) n = k;       /* a frame has one `up` */
         const uint8_t *p = s + at;
+        D.hidden_noise = (float)follow_noise(&fl) * (float)(2 * M_PI / 65536);
         if (iq && pieces) {
             iqlp_load8(&lp, (const int8_t *)(s + 2 * at), n, up[at]);
             const int first = pieces == 1 || !offset_known(0);
@@ -172,7 +177,8 @@ static int run(const char *path, int despike, int odd, int lowpass, int pieces) 
                 for (int a = done, b, i = 0; a < to; a = b) {
                     b = pieces == 1 && to - a > parts[i % 6] ? a + parts[i % 6] : to;
                     i++;
-                    if (lowpass) iqlp_phase_part(&lp, a, b, lut, raw); else iqlp_bare_part(&lp, a, b, lut, raw);
+                    if (follow) follow_part(&fl, &lp, a, b, lowpass, lut, raw);
+                    else if (lowpass) iqlp_phase_part(&lp, a, b, lut, raw); else iqlp_bare_part(&lp, a, b, lut, raw);
                 }
                 if (first) offset_measure(raw, n, 0, 1, d);
                 for (int a = done, b; a < to; a = b) {          /* with the offset known, a piece at a time all the same */
@@ -181,12 +187,13 @@ static int run(const char *path, int despike, int odd, int lowpass, int pieces) 
                     antenna_join(&join, ph + a, b - a, (int)(j / 50 % 2), 1);
                 }
             }
-            if (lowpass) iqlp_kept(&lp, n);
+            if (follow) follow_kept(&fl, &lp, n); else if (lowpass) iqlp_kept(&lp, n);
             if (!first) offset_measure(raw, n, 0, 1, d);
             p = ph;
         } else if (iq) {
             iqlp_load8(&lp, (const int8_t *)(s + 2 * at), n, up[at]);
-            if (lowpass) iqlp_phase(&lp, n, lut, ph); else iqlp_bare(&lp, n, lut, ph);
+            if (follow) { follow_part(&fl, &lp, 0, n, lowpass, lut, ph); follow_kept(&fl, &lp, n); }
+            else if (lowpass) iqlp_phase(&lp, n, lut, ph); else iqlp_bare(&lp, n, lut, ph);
             float d[2];
             offset_remove(ph, n, 0, 1, d);
             antenna_join(&join, ph, n, (int)(j / 50 % 2), 1);    /* now and then another antenna: its turn */
@@ -220,13 +227,14 @@ int main(int argc, char **argv) {
         }
         return 0;
     }
-    if (argc < 3 || strcmp(argv[1], "run")) { fprintf(stderr, "usage: chain_test gen <dir> | run <file> [-k click] [-z] [-L 0] [-p 1|2]\n"); return 2; }
-    int despike = CVBS_CLICK_IMPULSES, odd = 0, lowpass = 1, pieces = 0;
+    if (argc < 3 || strcmp(argv[1], "run")) { fprintf(stderr, "usage: chain_test gen <dir> | run <file> [-k click] [-z] [-L 0] [-F] [-p 1|2]\n"); return 2; }
+    int despike = CVBS_CLICK_IMPULSES, odd = 0, lowpass = 1, follow = 0, pieces = 0;
     for (int i = 3; i < argc; i++) {
         if (!strcmp(argv[i], "-k") && i + 1 < argc) despike = atoi(argv[++i]);
         else if (!strcmp(argv[i], "-z")) odd = 1;
         else if (!strcmp(argv[i], "-L") && i + 1 < argc) lowpass = atoi(argv[++i]);
+        else if (!strcmp(argv[i], "-F")) follow = 1;
         else if (!strcmp(argv[i], "-p") && i + 1 < argc) pieces = atoi(argv[++i]);
     }
-    return run(argv[2], despike, odd, lowpass, pieces);
+    return run(argv[2], despike, odd, lowpass, follow, pieces);
 }

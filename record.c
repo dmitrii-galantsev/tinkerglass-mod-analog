@@ -322,8 +322,11 @@ retry:
 double record_period(double wall, unsigned frames, double field)
 {
     if (frames < TG_RECORD_MIN_FRAMES || !(field > 0) || !(wall > 0)) return 0;
-    for (int k = 1; k <= 4; k++)        /* min_frames keeps two whole numbers further apart than the slack */
-        if (fabs(wall - frames * k * field) * 1e3 <= TG_RECORD_SLACK_MS) return k * field;
+    const double drift = wall * TG_RECORD_DRIFT_PPM / 1e3;      /* ms: single frames get lost all along */
+    for (int k = 1; k <= 4; k++) {      /* min_frames keeps two whole numbers further apart than both slacks */
+        const double late = (wall - frames * k * field) * 1e3;
+        if (late <= TG_RECORD_SLACK_MS + drift && late >= -(TG_RECORD_EARLY_MS + drift)) return k * field;
+    }
     return 0;
 }
 
@@ -385,7 +388,8 @@ static void prepare_start(void *rm)
     capture_start(rm, standard);
 }
 
-static void dispatch_record(void *rm, int trigger, int s, int want)
+/* The recorder's answer, 0: done */
+static int dispatch_record(void *rm, int trigger, int s, int want)
 {
     int r = want ? R.start(rm) : R.stop(rm);
     if (r == 0) F_SET(g_ours, want);
@@ -404,6 +408,7 @@ static void dispatch_record(void *rm, int trigger, int s, int want)
         pthread_mutex_unlock(&g_rate);
     }
     TG_LOG(H, r ? TG_WARN : TG_INFO, "recording: %s (trigger %d, was %d): %d", want ? "start" : "stop", trigger, s, r);
+    return r;
 }
 
 /* Deliver a fresh press as a start, never as a toggle that could stop a later recording. */
@@ -420,6 +425,19 @@ static void panel_ready(void *rm)
     if (start) dispatch_record(rm, trigger, IDLE, 1);
 }
 
+/* Under g_rate: 1 while a start has to wait for the worker to switch the source. DJI's "Camera View Recording" can be
+ * turned off during analog: then it switches again */
+static int source_waits(int s)
+{
+    void **instance = F_GET(M.instance);
+    int from;
+    if (instance && *instance && F_GET(M.ready) && s == IDLE && !M.get(*instance, &from) && from == SOURCE_WIRELESS) F_SET(M.ready, 0);
+    return instance && !F_GET(M.ready);
+}
+
+/* What another mod asked for, REC_ASK_*, until it is done, a newer one or a press replaces it, or analog ends */
+static int g_ask, g_ask_posted;
+
 int record_press(int trigger, int long_press)
 {
     if (!R.get || !stock_ui_analog()) return 0;
@@ -427,14 +445,11 @@ int record_press(int trigger, int long_press)
     const int s = state_of(rm);
     const int want = s == STOPPING ? -1 : record_wanted(trigger, long_press, s == STARTING || s == RECORDING);
     if (want < 0 || !rm) return 1;
+    F_SET(g_ask, REC_ASK_NONE);         /* the pilot's is newer */
     if (want) {
         pthread_mutex_lock(&g_rate);
         if (!stock_ui_analog()) { pthread_mutex_unlock(&g_rate); return 0; }
-        /* DJI's "Camera View Recording" can be turned off during analog: the worker switches again, then starts */
-        void **instance = F_GET(M.instance);
-        int from;
-        if (instance && *instance && F_GET(M.ready) && s == IDLE && !M.get(*instance, &from) && from == SOURCE_WIRELESS) F_SET(M.ready, 0);
-        if (instance && !F_GET(M.ready)) {
+        if (source_waits(s)) {
             const int64_t now = now_ns(CLOCK_MONOTONIC);
             M.trigger = trigger;
             F_SET(M.until, F_GET(M.until) > now ? 0 : now + 1000000000LL);
@@ -446,6 +461,55 @@ int record_press(int trigger, int long_press)
     } else F_SET(M.until, 0);
     dispatch_record(rm, trigger, s, want);
     return 1;
+}
+
+/* 1: done, 0: again next round. Never a toggle: the recorder may change between the look and the call */
+static int ask_done(int ask)
+{
+    if (!R.get || !stock_ui_analog()) return 1;
+    void *rm = R.get();
+    if (!rm) return 1;
+    const int starting = start_pending();       /* before the state: a start that is over by then shows in it */
+    const int s = state_of(rm), runs = s == STARTING || s == RECORDING;
+    if (runs == (ask == REC_ASK_START)) return runs || s != IDLE || !starting;     /* a start not shown yet: stopped when it is */
+    if (ask == REC_ASK_START) {
+        pthread_mutex_lock(&g_rate);
+        const int wait = s == STOPPING || start_pending() || !stock_ui_analog() || source_waits(s);
+        if (!wait) prepare_start(rm);
+        pthread_mutex_unlock(&g_rate);
+        if (wait) return 0;
+    }
+    /* a refused stop is tried again: who asked does not know of it, and the recording would go on */
+    return !dispatch_record(rm, BY_QUICK_BAR, s, ask == REC_ASK_START) || ask == REC_ASK_START;
+}
+
+/* UI thread, as DJI's own buttons */
+static void ask_apply(void *arg)
+{
+    (void)arg;
+    F_SET(g_ask_posted, 0);
+    int ask = F_GET(g_ask);
+    if (ask != REC_ASK_NONE && ask_done(ask))           /* a newer one that came meanwhile stays */
+        __atomic_compare_exchange_n(&g_ask, &ask, REC_ASK_NONE, 0, __ATOMIC_ACQ_REL, __ATOMIC_RELAXED);
+}
+
+void record_request(int ask)
+{
+    if (ask == REC_ASK_NONE) return;
+    if (ask == REC_ASK_STOP) {          /* a press held for the source: before source_step can start it */
+        pthread_mutex_lock(&g_rate);
+        F_SET(M.until, 0);
+        pthread_mutex_unlock(&g_rate);
+    }
+    F_SET(g_ask, ask);
+    if (H) TG_LOG(H, TG_INFO, "recording: another mod asks for a %s", ask == REC_ASK_START ? "start" : "stop");
+}
+
+static void ask_step(int analog)
+{
+    if (!analog) F_SET(g_ask, REC_ASK_NONE);
+    if (F_GET(g_ask) == REC_ASK_NONE || __atomic_exchange_n(&g_ask_posted, 1, __ATOMIC_ACQ_REL)) return;
+    if (stock_ui_post(ask_apply, NULL) < 0) F_SET(g_ask_posted, 0);     /* again next round */
 }
 
 /* GlassCoolie::handleRecordCaptureKeyEvent(bool, unsigned char) */
@@ -596,6 +660,7 @@ void record_step(int analog, const char *status)
     if (rm && F_GET(F.armed)) retime_step(rm);
     newest_step(rm, analog);
     source_step(analog, rm);
+    ask_step(analog);
 }
 
 void record_start(const tg_host *host)

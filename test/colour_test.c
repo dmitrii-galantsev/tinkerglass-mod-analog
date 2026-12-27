@@ -15,7 +15,7 @@ static int pal;
 #define Y0      8
 #define Y1      232
 #define WEAK_SIGMA 0.25   /* rad: weak level about 42, CNR 7 */
-#define WEAK_SUM   0x72c7a8eau
+#define WEAK_SUM   0x99d6f94bu
 
 static fm_cvbs_demod_t d;
 static uint32_t rng = 0x2468ace1u;
@@ -208,7 +208,8 @@ static void weak_kernel(void) {
     for (int k = 0; k < 3 * 2 * 4; k++) {
         w.wk_across = 2 << (k % 3);
         w.wk_down = 1 + (k / 3) % 2;
-        w.wk_core = (k / 6) * 4 + 1;
+        const int cn = 208 - 5 * (k % 4);   /* also ends that are no whole vector */
+        weak_gain(&w, (k / 6) * 4 + 1);
         for (int line = 0; line < 6; line++) {
             w.line_ctr = (uint32_t)(k * 8 + line);
             for (int i = 0; i < 208; i++) {
@@ -218,8 +219,8 @@ static void weak_kernel(void) {
                 b[i] = (int16_t)(big ? (rng & 2 ? 32767 : -32768) : (int)((rng >> 12) & 4095) - 2048);
                 g[i] = 0;
             }
-            weak_chroma(&w, 208, r, g, b);
-            for (int i = 0; i < 208; i++) { sum = (sum ^ (uint16_t)r[i]) * 16777619u; sum = (sum ^ (uint16_t)g[i]) * 16777619u; sum = (sum ^ (uint16_t)b[i]) * 16777619u; }
+            weak_chroma(&w, cn, 0, r, g, b);
+            for (int i = 0; i < cn; i++) { sum = (sum ^ (uint16_t)r[i]) * 16777619u; sum = (sum ^ (uint16_t)g[i]) * 16777619u; sum = (sum ^ (uint16_t)b[i]) * 16777619u; }
         }
     }
     printf("weak colour stage checksum %08x (%s)\n", sum, CVBS_NEON ? "NEON" : "C");

@@ -83,6 +83,39 @@ typedef struct {
     uint8_t slope, rest[256];
 } cvbs_grade_t;
 
+/* NTSC colour reference followed over lines. 0 (A/B tests only): on a weak signal as on a strong one, the mean of two
+ * lines' bursts. */
+#ifndef CVBS_BURST_REF
+#define CVBS_BURST_REF 1
+#endif
+
+typedef struct {
+    int      known;            /* 0 nothing, 1 the drift, 2 the phase too */
+    uint32_t line;             /* line_ctr of the last burst */
+    /* Kalman filter, in the frame of the free-running oscillator */
+    float    c, s;             /* e^{j (phase + sway)}: where this line's burst was expected */
+    float    step;             /* rad: what it said, still to be turned */
+    float    drift, sway;      /* rad a line, rad */
+    float    p00, p01, p02, p11, p12, p22;  /* covariance of phase, drift, sway */
+    float    ia;               /* 1 / the burst's amplitude (in spans) */
+    float    tip;              /* smoothed sync-tip noise */
+    float    along;            /* the bursts' share along the reference, over some 16 lines */
+    float    gain;             /* colour strength, 0..1 */
+    int      on;               /* there is a burst, and the reference is on it */
+    /* The sums over 8 lines, and what they say without the filter (burst_block()) */
+    uint32_t s0;               /* first line of the present sum; its lines, and those that count */
+    int      n, good;
+    float    sr, si, sz;       /* sums: the burst, and its part along the reference */
+    uint32_t b0;               /* the last sum's first line, mean and whether it followed the one before */
+    float    br, bi;
+    int      run;
+    int      blocks, pairs;    /* sums taken into the means below (to 16, on a clean signal 4) */
+    float    turn_r, turn_i;   /* mean of sum x conj(the sum before): 8 lines' drift, and the amplitude squared */
+    float    turn;             /* ... as rad a line */
+    float    power, mr, mi, mz;  /* means of |sum|^2, of the sums turned along with `turn`, of the part along the reference */
+    int      lost, off;        /* sums in a row that contradict the filter's phase, its drift */
+} cvbs_burst_ref_t;
+
 typedef struct {
     /* Configuration */
     uint32_t sample_rate_hz;   /* e.g. 15360000 or 7680000 */
@@ -137,6 +170,12 @@ typedef struct {
     int      out_h;            /* 240 for NTSC, 288 for PAL */
     uint8_t  line_noise[288];  /* per line drawn: its longest stretch of noise, in 64 samples (4.2 us) */
     uint8_t  click[CVBS_OUT_H_MAX][CVBS_OUT_W / 8];  /* per line drawn: pixels within 2 of a step over a quarter turn, a bit each */
+    int      lost_run;         /* lines in a row with under half a sync pulse */
+    int      late_core;         /* set by the user: faint colour of a weak signal is left in, and line_colour says how noisy it is */
+    uint8_t  line_colour[CVBS_OUT_H_MAX];        /* per line drawn: its colour's spread by noise, in 1/4 codes; 0: nothing to take out */
+    uint8_t  line_core[CVBS_OUT_H_MAX];          /*   and the codes to take off where it is not averaged */
+    uint8_t  wk_spread, wk_core;
+    uint8_t  line_lost[CVBS_OUT_H_MAX];          /* 1: nothing of the transmitter in this line, its sync pulse is not there (a strong Wi-Fi frame) */
     uint8_t  tip_noise[CVBS_OUT_H_MAX];  /* per line drawn: the sync tip's noise in luma codes, x4 (the picture's noise, for field_calm) */
 
     /* Telemetry / lock diagnostics */
@@ -214,15 +253,21 @@ typedef struct {
     uint16_t wk_hist[64];      /* this field's tip_noise, in steps of 4 */
     uint16_t wk_n;
     int      wk;               /* the last field's median tip_noise while narrowing, 0: the strong-signal path */
-    int      wk_across, wk_down, wk_core, wk_tip, wk_lv;
+    int      wk_across, wk_down, wk_tip, wk_lv;
+    uint8_t  wk_gain[64];                       /* colour coring: gain, 255 = all, by the colour's strength in steps of 2 codes */
+    float    hidden_noise;     /* noise that was taken out before the phase (follow.h), rms rad a sample: counts as the tips' own here */
     int      no_weak;          /* weak_picture off: the strong-signal path at any noise */
     int16_t  wk_acc[2][CVBS_CHROMA_MAX];        /* colour mean down the lines: R and B offsets */
     uint32_t wk_acc_line;
     int      wk_acc_ok;
+#if CVBS_BURST_REF
+    cvbs_burst_ref_t br;       /* NTSC: the burst's phase followed over lines (burst_ref()) */
+#else
     float    kb_r, kb_i, kb_amp;                /* NTSC burst smoothed over lines, in the LO frame */
     float    kb_pr, kb_pi, kb_wr, kb_wi;        /* ... the last line's burst, and the mean turn from line to line */
     uint32_t kb_line;
     int      kb_on;
+#endif
     int16_t  comb_prev[2][2][CVBS_LINE_MAX];    /* chroma of the last even and odd line, burst phase removed */
     uint32_t comb_line[2];
     int      comb_valid[2];
@@ -277,6 +322,14 @@ typedef struct {
     float    v_len;             /* lines from one field sync to the next */
     int      v_cand;            /* field syncs in a row outside the window, a field apart */
     double   v_cand_at;         /*   ... where the last one was (line_ctr + fraction) */
+    /* the field sync of a weak signal, by its half lines (half_line_field) */
+    float    vh[16];            /* how far under blanking the last half lines are, in sync heights, by half line & 15 */
+    uint32_t vh_line;           /* the line they end with */
+    int      vh_n;              /* so many of them, one after the other */
+    float    vw_best;           /* the likeliest field sync of the last few half lines: how likely, */
+    uint32_t vw_at;             /*   and its first half line (2 * line_ctr + half) */
+    uint32_t vw_last;           /* the last one found */
+    int      vw_hits;           /* found a field apart in a row, and not where the lock has them */
     int      fly_mode;          /* the flywheel setting the state above was built with */
     float    vs_frac;           /* where in its line the last V-sync was detected (0..1 of a line) */
 } fm_cvbs_demod_t;

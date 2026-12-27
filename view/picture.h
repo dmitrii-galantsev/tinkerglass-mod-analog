@@ -4,6 +4,7 @@
 #ifndef ANALOG_PICTURE_H
 #define ANALOG_PICTURE_H
 #include <stdint.h>
+#include "../tone.h"
 
 #define FIELD_W  640
 #define FIELD_H  288            /* PAL; NTSC has 240 lines */
@@ -12,6 +13,8 @@
 #define PIC_2X_W 1280           /* Native 2x: exact 2x width (640 -> 1280), 4:3 */
 #define PIC_H    1080
 #define PIC_2X_H 960            /* Native 2x: exact 2x NTSC height (480 -> 960), centred */
+#define PIC_SMALL_W 1024        /* Small: 4:3 at 71 % of the full size, centred; whole groups of 16 in the colours too */
+#define PIC_SMALL_H 768
 
 /* One field as the decoder drew it, before scaling. */
 typedef struct {
@@ -23,6 +26,7 @@ typedef struct {
     uint8_t click[FIELD_H][FIELD_W / 8];    /* per line, the decoder's click marks, a bit a pixel */
     uint8_t y[FIELD_H][FIELD_W];
     uint8_t c[2][FIELD_H][FIELD_W / 2];     /* Cb, Cr */
+    uint8_t colour[FIELD_H], core[FIELD_H]; /* per line, the decoder's line_colour and line_core */
 } field_t;
 
 /* Which field is it? The decoder measures where in a line the vertical sync began: at the start
@@ -32,7 +36,7 @@ typedef struct {
 typedef struct { int alternating, constant; unsigned n; } parity_t;
 int parity_next(parity_t *p, float vsync_line_fraction);
 
-/* The picture's size for this run, e.g. PIC_W x PIC_H, PIC_WIDE x PIC_H, or PIC_2X_W x PIC_2X_H; before anything else here */
+/* The picture's size for this run, e.g. PIC_W x PIC_H, PIC_WIDE x PIC_H, PIC_2X_W x PIC_2X_H or PIC_SMALL_W x PIC_SMALL_H; before anything else here */
 void picture_init(int width, int height);
 /* Lines [line0, line1) of the decoder's picture (f->h is set) */
 void field_lines_from_argb(field_t *f, const uint32_t *argb, int line0, int line1);
@@ -43,7 +47,8 @@ void field_lines_from_argb(field_t *f, const uint32_t *argb, int line0, int line
  * Lines torn by a short burst (Wi-Fi: 5 to 15 lines) are replaced by those of one frame ago, as long as the
  * picture around them is clean and not more than HOLD_MAX times in a row: what comes in from a weak
  * transmitter is shown as it is, never held. With g_hold_lost, lines with nothing of the picture left (the signal gone) are
- * held too, however many, up to HOLD_MAX times. */
+ * held too, however many, up to HOLD_MAX times.
+ * A weak signal's colour (field->colour) is averaged further, and only then is the faint part taken out that is noise. */
 #define BURST_BEGIN 5           /* line_noise; bright spots and text stay below */
 #define BURST_GOES_ON 3
 #define BURST_LINES 32          /* torn lines, of the last few hundred, that are still bursts */
@@ -63,6 +68,7 @@ typedef struct {
     uint8_t click[2][FIELD_H][FIELD_W / 8];         /* the last field's click marks, by field->lower */
     uint8_t held[2][FIELD_H];           /* times in a row; HOLD_MAX also while there is nothing to hold */
     uint8_t y[2][FIELD_H][FIELD_W], c[2][2][FIELD_H][FIELD_W / 2];      /* by field->lower */
+    uint8_t colour[2][FIELD_H], core[2][FIELD_H];   /* the field's, of the lines in c: not 0, it still has its faint colour */
 } calm_t;
 /* With g_picture_calm, also less colour noise (chroma mixed where luma stands still, colour faded in the dark) and,
  * with edges, the camera's single-line overshoot taken off horizontal edges: a line is final once the two below it
@@ -89,10 +95,15 @@ typedef struct {
     uint8_t text[FIELD_H][PIC_WIDE / OSD_BLOCK];
     uint16_t white[2][FIELD_H];             /* per line: this field's and the one before */
     int h, lower, osd;                      /* osd > 0: the rule applies */
+    uint8_t osd_white, osd_black;           /* OSD_WHITE and OSD_BLACK, as field_tone leaves them */
     int taps_h, taps_out_h;                 /* field and picture heights the tables below are for */
     row_tap_t luma[2][PIC_H], text_taps[2][PIC_H], chroma[2][PIC_H / 2];  /* by lower */
     int16_t need[2][2][PIC_H / 2];          /* [lower][osd > 0][row / 2]: picture_ready's lowest line */
 } scaler_t;                                 /* one per thread of use */
+/* Brightness, contrast and colour (../tone.h) of the field's lines, after field_calm, which goes by the
+ * noise in the decoder's own codes and keeps its lines as they were, and before picture_across. After picture_begin, once
+ * for each line. */
+void field_tone(scaler_t *s, const tone_t *t, field_t *f, int line0, int line1);
 /* Before the field's first line */
 void picture_begin(scaler_t *s, const field_t *f);
 /* First across for the field's lines, then down for the picture's rows [row0, row1) (even numbers)

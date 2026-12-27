@@ -528,6 +528,9 @@ static int take_frame(unsigned bytes) {
         } else copy_uncached(f->u.bytes, p, IQP_SMALL_BYTES);
     } else if (read_exact(f->u.bytes, bytes) < 0) return -1;
     if (f->u.h.magic != IQP_MAGIC || f->u.h.n + sizeof f->u.h > bytes) return -1;
+    const unsigned fmt = f->u.h.fmt & IQP_FMT_MASK;
+    if (R.small && (fmt != IQP_FMT_IQ8_MRC4 || f->u.h.n != IQP_SMALL_N)) return -1;
+    if (!R.small && !iqp_payload_fits(fmt, f->u.h.n, bytes)) return -1;
     if (R.epoch_wait && --R.epoch_wait == 0) { R.epoch++; R.gain_in = R.gain_now; }
     f->led = (R.first.a[3] & IQP_F_FAST_GAIN) && f->u.h.shift >= IQP_GAIN_LEAST;
     if (f->led) {

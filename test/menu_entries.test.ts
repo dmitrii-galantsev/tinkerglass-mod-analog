@@ -54,7 +54,7 @@ test("the settings keep flat keys and gain section metadata and glyphs", () => {
   assert.equal(manifest.sections?.signal?.label, "Signal filters");
   assert.equal(manifest.sections?.signal?.glyph, "settings");
   assert.equal(manifest.sections?.signal?.count, true);
-  for (const key of ["click_filter", "channel_filter", "steady_black", "weak_picture", "sync_flywheel",
+  for (const key of ["click_filter", "channel_filter", "weak_recovery", "steady_black", "weak_picture", "sync_flywheel",
     "hold_lost_lines", "temporal_filter", "search_on_open", "cp_offload"])
     assert.equal(manifest.config?.[key]?.section, "signal", key);
   for (const key of ["auto_rec", "bandwidth", "antennas", "picture_shape"])

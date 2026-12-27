@@ -49,7 +49,8 @@
 #define IQP_FMT_ANT(f)   (((f) >> 4) & 3u)   /* in a frame header's fmt: which antenna, with ant mask 0x0f */
 #define IQP_FMT_PAUSE    0x80u   /* in a frame header's fmt: `lost` holds a receiver pause */
 #define IQP_LUT_SIZE     8192u         /* 7 + 7 bit phase table, the half with Q >= 0 */
-#define IQP_FRAME_MAX    65520u        /* most samples in one frame (header + payload <= 64 KiB) */
+#define IQP_FRAME_MAX    65520u        /* most samples in a one-byte phase frame */
+#define IQP_PACKED_BYTES 65536u        /* complete packed frame including its header and any prelude */
 #define IQP_SHIFT_MAX_PHASE8  9u    /* bits [15:9]: the largest shift that stays inside 16 bits */
 #define IQP_SHIFT_MAX_IQ44    12u   /* bits [15:12] */
 
@@ -350,6 +351,37 @@ static inline uint32_t iqp_shadd16(uint32_t x, uint32_t y)
  * header's shift. Each antenna has its own shift: their levels differ. */
 #define IQP_PH8X2_PRELUDE    4u
 #define IQP_PH8X2_PAIR       1u
+
+/* A pause may shorten the payload without shrinking the USB transfer. */
+static inline int iqp_payload_fits(uint32_t fmt, uint16_t n, uint32_t bytes)
+{
+    uint32_t payload;
+    switch (fmt) {
+    case IQP_FMT_IQ8X4: payload = 8u * n; break;
+    case IQP_FMT_PH8X2: payload = IQP_PH8X2_PRELUDE + 2u * n; break;
+    case IQP_FMT_IQ44:
+    case IQP_FMT_PHASE8: payload = n; break;
+    default: return 0;
+    }
+    return bytes <= IQP_PACKED_BYTES && sizeof(struct iqp_frame_hdr) + payload <= bytes;
+}
+
+/* Whole-frame USB transfers, excluding the fixed-size CP pieces. Clamp before
+ * multiplying a request by its sample width. The two-phase prelude also shares
+ * the 64 KiB buffer. Four-antenna raw IQ retains the tighter 31 KiB USB limit. */
+static inline uint32_t iqp_packed_frame(uint32_t fmt, uint32_t *samples)
+{
+    const uint32_t paired = fmt == IQP_FMT_PH8X2, four = fmt == IQP_FMT_IQ8X4;
+    const uint32_t bpp = four ? 8u : paired ? 2u : 1u;
+    const uint32_t overhead = (uint32_t)sizeof(struct iqp_frame_hdr) + (paired ? IQP_PH8X2_PRELUDE : 0u);
+    const uint32_t limit = four ? 3966u : paired ? (IQP_PACKED_BYTES - overhead) / 2u : IQP_FRAME_MAX;
+    uint32_t n = *samples ? *samples : 32752u;
+    if (n > limit) n = limit;
+    uint32_t bytes = (n * bpp + overhead) & ~1023u;
+    if (bytes < 1024u) bytes = 1024u;
+    *samples = (bytes - overhead) / bpp;
+    return bytes;
+}
 
 /* The packer's loops for IQP_FMT_PH8X2 frames, until d reaches end: one sample a turn, [phase a, phase b] as a halfword,
  * a's and b's chains side by side. ST 2: a ring sample [a b] (bw=4); ST 4: two of them, averaged (bw=5). In assembly for

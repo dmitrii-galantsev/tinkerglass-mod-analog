@@ -5,13 +5,14 @@
  *
  *   Search    OK: a new search of the band and the channel list (channels.c), as the list's own Search;
  *             while a picture is on air it needs a second OK within CONFIRM_MS, as in the list
+ *   Picture   OK: brightness, contrast and colour, a page in the bar's place (adjust.c)
  *   Band      Up/Down: the band letter
  *   Channel   Up/Down: the channel number
  *   ---
  *   Frequency what band and channel give (shown only); "OK TO TUNE" over it while they are not tuned
  *   Signal    the picture's level, its sync and NTSC/PAL, from analog.status (shown only)
  *
- * Left/Right move between the first three. Up/Down only choose: nothing is tuned until OK on Band or
+ * Left/Right move between the first four. Up/Down only choose: nothing is tuned until OK on Band or
  * Channel. Only channels the radio takes (RADIO_MIN..RADIO_MAX, as view/service.c) are offered: a
  * band without any is skipped, and so is a channel outside it. Back closes without tuning; so does
  * IDLE_MS without a key. Everything goes through
@@ -32,6 +33,7 @@
 #include <unistd.h>
 
 #include "tg_ui.h"
+#include "adjust_draw.h"
 #include "tg_request.h"
 #include "files_lock.h"
 #include "tgc.h"
@@ -95,7 +97,7 @@ static void band_step(int *b, int *c, int dir)
 
 /* ---- the bar's place and look --------------------------------------------- */
 
-#define TILES 5
+#define TILES 6
 #define TILE_W 210
 #define TILE_H 132
 #define GAP 14
@@ -109,6 +111,10 @@ static void band_step(int *b, int *c, int dir)
 #define BAR_H (TILE_H + 2 * PAD)
 #define BAR_X ((TG_UI_W - BAR_W) / 2)
 #define BAR_Y (TG_UI_H - BAR_H - 36)
+/* the popup: room for the bar and its page, which stand on the same line; what is not drawn on is not seen */
+#define POP_Y AD_Y
+#define POP_H (BAR_Y + BAR_H - POP_Y)
+_Static_assert(AD_Y <= BAR_Y && AD_Y + AD_H <= BAR_Y + BAR_H && AD_X >= BAR_X && AD_X + AD_W <= BAR_X + BAR_W, "the adjuster's bar");
 
 #define C_BAR      0xd8101214u
 #define C_BAR_EDGE 0x40ffffffu
@@ -121,7 +127,7 @@ static void band_step(int *b, int *c, int dir)
 #define C_PENDING  0xffffb020u
 #define C_GOOD     0xff3ec46du
 
-enum { T_SEARCH, T_BAND, T_CHANNEL, T_FREQ, T_SIGNAL };
+enum { T_SEARCH, T_PICTURE, T_BAND, T_CHANNEL, T_FREQ, T_SIGNAL };
 
 typedef struct {
     int band, channel;             /* what Band and Channel show */
@@ -297,10 +303,16 @@ static void tile(tg_ui *ui, int i, int focused, const char *caption, const char 
     }
 }
 
-static void draw(tg_ui *ui, const state_t *s, int focus, const char *search_note, const char *apply_note)
+/* All of the popup as it was before anything was on it */
+static void wipe(tg_ui *ui)
 {
     uint32_t *px = tg_ui_pixels(ui);
-    for (int y = BAR_Y; y < BAR_Y + BAR_H; y++) memset(px + (size_t)y * TG_UI_W + BAR_X, 0, BAR_W * 4);
+    for (int y = POP_Y; y < POP_Y + POP_H; y++) memset(px + (size_t)y * TG_UI_W + BAR_X, 0, BAR_W * 4);
+}
+
+static void draw(tg_ui *ui, const state_t *s, int focus, const char *search_note, const char *apply_note)
+{
+    wipe(ui);
     tg_ui_rect(ui, BAR_X, BAR_Y, BAR_W, BAR_H, 28, C_BAR);
     tg_ui_outline(ui, BAR_X, BAR_Y, BAR_W, BAR_H, 28, 1, C_BAR_EDGE);
     const int sep = tile_x(T_FREQ) - SEP / 2 - GAP / 2;
@@ -313,6 +325,7 @@ static void draw(tg_ui *ui, const state_t *s, int focus, const char *search_note
     snprintf(fr, sizeof fr, "%d", MHZ[s->band][s->channel]);
     tile(ui, T_SEARCH, focus == T_SEARCH, "SEARCH", search_note ? search_note : "Scan", NULL,
          search_note ? C_PENDING : C_VALUE, 0, 0, 0);
+    tile(ui, T_PICTURE, focus == T_PICTURE, "PICTURE", "Adjust", NULL, C_VALUE, 0, 0, 0);
     tile(ui, T_BAND, focus == T_BAND, "BAND", band, NULL, pending ? C_PENDING : C_VALUE, focus == T_BAND, 0, 0);
     tile(ui, T_CHANNEL, focus == T_CHANNEL, "CHANNEL", ch, NULL, pending ? C_PENDING : C_VALUE, focus == T_CHANNEL, 0, 0);
     /* what OK would tune, or what the last OK did */
@@ -339,7 +352,7 @@ int main(void)
     tgc_join(g_status, sizeof g_status, g_dir, "analog.status");
     tgc_join(g_cmd, sizeof g_cmd, g_dir, "analog.cmd");
 
-    tg_ui *ui = tg_ui_open_popup_at("analog", BAR_X, BAR_Y, BAR_W, BAR_H);
+    tg_ui *ui = tg_ui_open_popup_at("analog", BAR_X, POP_Y, BAR_W, POP_H);
     if (!ui) return 1;
     tg_ui_key_sounds(ui);
     tg_ui_key_sound(ui, TG_UI_UP);      /* the push that opened the bar */
@@ -381,6 +394,10 @@ int main(void)
                 const int r = search();
                 if (r == 0) close_after = 1;
                 else { search_note = r == -2 ? "Armed" : "Failed"; search_armed = 0; }
+            } else if (focus == T_PICTURE) {
+                wipe(ui);
+                adjust_page(ui);
+                close_after = 1;
             } else if (s.band != s.tuned_band || s.channel != s.tuned_channel) {
                 const int r = tune(&s);
                 if (r == 0) { s.tuned_band = s.band; s.tuned_channel = s.channel; }
@@ -394,5 +411,6 @@ int main(void)
         draw(ui, &s, focus, search_note, apply_note);
     }
     tg_ui_close(ui);
+    adjust_finish();
     return 0;
 }

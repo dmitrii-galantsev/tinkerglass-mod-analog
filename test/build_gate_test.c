@@ -32,6 +32,7 @@ void playback_start(const tg_host *host, const char *dir) { (void)host; (void)di
 void see_through_start(const tg_host *host) { (void)host; }
 void clip_poll_start(const tg_host *host) { (void)host; }
 void stock_ui_start(const tg_host *host) { (void)host; }
+void stock_ui_no_lookup(void) {}
 int stock_ui_analog(void) { return 0; }
 void stock_ui_row(int row) { (void)row; }
 int stock_ui_flying(void) { return 0; }

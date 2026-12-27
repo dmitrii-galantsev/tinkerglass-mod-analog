@@ -180,7 +180,7 @@ int main(void)
     }
 
     /* ---- another antenna in one receiver's place (headband.h): as many samples with the opposite phase. Only looked at, it
-     * leaves the weights alone; changed for good, its first block already has the right ones, which smoothing has not ---- */
+     * leaves the weights alone; changed for good, its first block already has the right ones ---- */
     {
         static uint32_t was[2 * N], now[2 * N];
         for (int k = 0; k < N; k++) {
@@ -205,7 +205,7 @@ int main(void)
             level[how] = hypot((int8_t)out_cp[0], (int8_t)out_cp[1]);
             if (how == CP_W_KEEP) CHECK(!memcmp(before, m.W, sizeof before) && m.p[2] == p);
         }
-        CHECK(level[CP_W_FRESH] > 1.8 * level[CP_W_KEEP] && level[CP_W_FRESH] > 1.2 * level[CP_W_SMOOTH]);
+        CHECK(level[CP_W_FRESH] > 1.8 * level[CP_W_KEEP] && level[CP_W_SMOOTH] > 1.8 * level[CP_W_KEEP]);
         /* a stream that begins with a look still gets weights */
         cp_mrc4_reset(&m);
         m.how = CP_W_KEEP;
@@ -215,6 +215,94 @@ int main(void)
         CHECK(sizeof(cp_ctrl_t) <= CP_STREAM_ADDR - CP_CTRL_ADDR && CP_STREAM_ADDR + sizeof(cp_stream_t) <= CP_CTRL_ADDR + 4096u);
         CHECK(CP_STREAM_SLOTS * IQP_SMALL_BYTES <= CP_OUT_MAX && CP_OUT_ADDR + CP_OUT_MAX <= 0x611fe000u);
         CHECK(sizeof(struct iqp_frame_hdr) + IQP_IQ8_MRC4_PRELUDE + 2u * IQP_SMALL_N + 4u <= IQP_SMALL_BYTES && IQP_SMALL_URB % IQP_SMALL_BYTES == 0u);
+    }
+
+    /* ---- antennas with noise of their own (as measured on a Goggles 3), a bias, turning phases: within 0.3 dB of the best
+     * sum there is, which weights by the signal alone miss by more than 1 dB; in pieces as the radio's ---- */
+    {
+        static const double noise2[4] = { 4.8, 14.0, 12.5, 9.5 }, amp2[4] = { 2.6, 2.2, 1.6, 2.4 };
+        double got = 0, first = 0, want = 0, plain = 0, ss = 0, sn = 0;
+        cp_mrc4_reset(&m);
+        rng = 0x0badcafeu;
+        for (int f = 0; f < 400; f++) {
+            double re[4], im[4];
+            for (int a = 0; a < 4; a++) { const double t = off[a] + f * 0.013 * (a - 1.5); re[a] = amp2[a] * cos(t); im[a] = amp2[a] * sin(t); }
+            for (int k = 0; k < (int)IQP_SMALL_N; k += (int)CP_W_STEP) {
+                const double phi = 6.283185307179586 * urand();
+                int8_t s[8];
+                for (int a = 0; a < 4; a++) {
+                    const double sd = sqrt(noise2[a] / 2);
+                    s[2 * a]     = (int8_t)floor(re[a] * cos(phi) - im[a] * sin(phi) + sd * grand() - 0.25);
+                    s[2 * a + 1] = (int8_t)floor(re[a] * sin(phi) + im[a] * cos(phi) + sd * grand() - 0.25);
+                }
+                buf[2 * k] = pack4(s[0], s[1], s[2], s[3]); buf[2 * k + 1] = pack4(s[4], s[5], s[6], s[7]);
+            }
+            cp_mrc4_weights(&m, buf, IQP_SMALL_N, 2u, 3u);
+            if (f && f < 100) continue;
+            double yr = 0, yi = 0, n = 0;
+            for (int a = 0; a < 4; a++) {
+                yr += m.W[2 * a] * re[a] - m.W[2 * a + 1] * im[a]; yi += m.W[2 * a] * im[a] + m.W[2 * a + 1] * re[a];
+                n += (m.W[2 * a] * m.W[2 * a] + m.W[2 * a + 1] * m.W[2 * a + 1]) * noise2[a];
+            }
+            if (!f) first = 10 * log10((yr * yr + yi * yi) / n);
+            else got += 10 * log10((yr * yr + yi * yi) / n) / 300;
+        }
+        for (int a = 0; a < 4; a++) { const double S = amp2[a] * amp2[a]; want += S / noise2[a]; ss += S; sn += S * noise2[a]; }
+        want = 10 * log10(want); plain = 10 * log10(ss * ss / sn);
+        printf("unequal noise: %.2f dB, the best is %.2f, by the signal alone %.2f, in the first block %.2f\n", got, want, plain, first);
+        CHECK(first > plain - 0.5);
+        CHECK(got > want - 0.3 && got > plain + 0.5);
+    }
+
+    /* ---- a start with two strong antennas and two weak ones: the first block counts the strong ones ---- */
+    {
+        static const double lvl[4] = { 20, 20, 6, 3 };
+        rng = 0x0badcafeu;
+        for (int k = 0; k < (int)IQP_SMALL_N; k++) {
+            const double phi = 6.283185307179586 * urand();
+            int8_t s[8];
+            for (int a = 0; a < 4; a++) { s[2 * a] = clamp8(lvl[a] * cos(phi + off[a]) + grand()); s[2 * a + 1] = clamp8(lvl[a] * sin(phi + off[a]) + grand()); }
+            buf[2 * k] = pack4(s[0], s[1], s[2], s[3]); buf[2 * k + 1] = pack4(s[4], s[5], s[6], s[7]);
+        }
+        cp_mrc4_reset(&m);
+        cp_mrc4_weights(&m, buf, IQP_SMALL_N, 2u, 0u);
+        double w[4];
+        for (int a = 0; a < 4; a++) w[a] = hypot(m.W[2 * a], m.W[2 * a + 1]);
+        printf("first weights %.0f %.0f %.0f %.0f of 20, 20, 6, 3\n", w[0], w[1], w[2], w[3]);
+        CHECK(w[0] > 2 * w[2] && w[1] > 2 * w[2] && w[2] > w[3]);
+    }
+
+    /* ---- a burst (a Wi-Fi beacon, far stronger than the signal and not the same on every antenna) spoils neither the blocks
+     * after it nor all of its own; one that stays is the signal ---- */
+    {
+        static const double lvl[4] = { 4.5, 5.0, 4.0, 7.0 }, burst[4] = { 11.0, 13.0, 42.0, 2.0 };
+        for (int len = 3; len <= 40; len += 37) {
+        double rms[2][2] = { { 0 } };
+        for (int with = 0; with < 2; with++) {
+            cp_mrc4_reset(&m);
+            rng = 0x13579bdfu;
+            for (int f = 0; f <= 50 + len; f++) {
+                for (int k = 0; k < (int)IQP_SMALL_N; k++) {
+                    const double phi = k * step * (6.283185307179586 / 256.0), g1 = grand(), g2 = grand();
+                    int8_t s[8];
+                    for (int a = 0; a < 4; a++) {
+                        const double B = with && f >= 50 && f < 50 + len ? burst[a] * 0.7 : 0.0;
+                        s[2 * a]     = clamp8(lvl[a] * cos(phi + off[a]) + B * g1 + 2.0 * grand());
+                        s[2 * a + 1] = clamp8(lvl[a] * sin(phi + off[a]) + B * g2 + 2.0 * grand());
+                    }
+                    buf[2 * k] = pack4(s[0], s[1], s[2], s[3]); buf[2 * k + 1] = pack4(s[4], s[5], s[6], s[7]);
+                }
+                (void)cp_mrc4_run(&m, buf, IQP_SMALL_N, 2u, 0u, 1u, FG_TOP >> 4, out_cp, NULL, NULL);
+                if (f == 49 + len) rms[with][0] = tone_rms(phases(out_cp, IQP_SMALL_N), IQP_SMALL_N, step);
+                if (f == 50 + len) rms[with][1] = tone_rms(phases(out_cp, IQP_SMALL_N), IQP_SMALL_N, step);
+            }
+        }
+        printf("in a burst of %d %.1f, right after it %.1f, without one %.1f (1/256 turn)\n", len, rms[1][0], rms[1][1], rms[0][1]);
+        CHECK(rms[1][0] < 3.0 * rms[0][0] && rms[1][1] < 1.05 * rms[0][1]);
+        }
+        for (int k = 0; k < N; k++) { buf[2 * k] = pack4((int8_t)(k & 1 ? 90 : -90), 0, 1, 0); buf[2 * k + 1] = 0; }
+        for (int f = 0; f <= (int)CP_W_BURST; f++) (void)cp_mrc4_run(&m, buf, IQP_SMALL_N, 2u, 0u, 0u, FG_TOP >> 4, out_cp, NULL, NULL);
+        CHECK(hypot(m.W[0], m.W[1]) > 100.0);
     }
 
     /* ---- a signal of a step or two loses nothing to the output's rounding ---- */

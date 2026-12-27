@@ -234,6 +234,9 @@ static volatile int g_type_waits;
 static int g_type;
 static void *(*g_auto_object)(void *, void *);
 static void *g_product, *g_product_class;
+static int (*g_product_get)(void *);
+static int g_type_known;                /* the UI has its aircraft type: 0 until it asked the stock service */
+static int g_looked_up;                 /* g_product_get is final */
 
 EXPORT void DeviceMiscProductType_OnSetValue(void *self, int type)
 {
@@ -261,11 +264,34 @@ static void set_type(void *arg)
     DeviceMiscProductType_OnSetValue(g_auto_object(g_product, g_product_class), g_type);
 }
 
+/* The type is 0 until the UI asked the radio's stock service for it. Without one its OSD layer stays pending
+ * and no view has the focus, so OK opens no menu (2026-12-20, analog took the radio 0.3 s before the UI asked). */
+static void watch_type(void)
+{
+    /* the entry worker writes the pointers before it publishes g_looked_up */
+    if (__atomic_load_n(&g_type_known, __ATOMIC_RELAXED) || !__atomic_load_n(&g_looked_up, __ATOMIC_ACQUIRE) || !g_product_get)
+        return;
+    void *p = g_auto_object(g_product, g_product_class);
+    const int type = p ? g_product_get(p) : 0;
+    if (!type) return;
+    __atomic_store_n(&g_type_known, 1, __ATOMIC_RELEASE);
+    TG_LOG(H, TG_INFO, "the UI has its aircraft type (%d)", type);
+}
+
+int stock_ui_type_known(void)
+{
+    const int looked_up = __atomic_load_n(&g_looked_up, __ATOMIC_ACQUIRE);
+    return stock_ui_type_ready(looked_up, looked_up && g_product_get, __atomic_load_n(&g_type_known, __ATOMIC_ACQUIRE));
+}
+
+void stock_ui_no_lookup(void) { __atomic_store_n(&g_looked_up, 1, __ATOMIC_RELEASE); }
+
 static void watch_aircraft(void *root);
 EXPORT int CoreRoot__DoesNeedUpdate(void *root)     /* every round of the UI's loop; core.display does the same */
 {
     REAL(int, CoreRoot__DoesNeedUpdate, void *);
     __atomic_store_n(&g_root, root, __ATOMIC_RELAXED);
+    watch_type();
     watch_aircraft(root);
     return real ? real(root) : 0;
 }
@@ -535,6 +561,8 @@ static void apply(void *arg)
     __atomic_store_n(&g_pending, 0, __ATOMIC_RELEASE);
 }
 
+int stock_ui_post(void (*fn)(void *), void *arg) { return g_display ? g_display->ui_post(fn, arg) : -1; }
+
 void stock_ui_set(int analog, int connecting, int hud_battery, const char *message)
 {
     static int digital;
@@ -630,6 +658,8 @@ void stock_ui_start(const tg_host *host)
         g_product_class = tg_sym("__vmt_DeviceMiscProductType");
         *(void **)&g_auto_object = tg_sym("EwGetAutoObject");
     }
+    if (g_auto_object) *(void **)&g_product_get = tg_sym("DeviceMiscProductType_OnGetValue");
+    __atomic_store_n(&g_looked_up, 1, __ATOMIC_RELEASE);
     A.status = tg_sym("DuOSDgCommonStatus");
     A.status_class = tg_sym("__vmt_DuOSDCommonStatus");
     *(void **)&A.connected = tg_sym("DuOSDCommonStatus_OnGetIsUavConnectedProp");

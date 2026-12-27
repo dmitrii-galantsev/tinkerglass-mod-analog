@@ -20,9 +20,24 @@
 #include "../record.c"
 #include "../playback.c"
 #include "../see_through.c"
+/* The UI's queue: what is posted runs when the test says so */
+static struct { void (*fn)(void *); void *arg; int refuses, posts; } ui;
+int stock_ui_post(void (*fn)(void *), void *arg)
+{
+    if (ui.refuses || ui.fn) return -1;
+    ui.fn = fn; ui.arg = arg; ui.posts++;
+    return 0;
+}
+static void ui_run(void)
+{
+    void (*const fn)(void *) = ui.fn;
+    ui.fn = NULL;
+    if (fn) fn(ui.arg);
+}
 static int fake_analog = 1;
 int stock_ui_analog(void) { return fake_analog; }
 int stock_ui_flying(void) { return 0; }
+int stock_ui_type_known(void) { return 1; }
 void stock_ui_set(int analog, int connecting, int hud_battery, const char *message) { (void)analog; (void)connecting; (void)hud_battery; (void)message; }
 void stock_ui_refuse_later(const char *why) { (void)why; }
 void power_watch_start(const tg_host *host, const char *analog_dir) { (void)host; (void)analog_dir; }
@@ -46,7 +61,7 @@ static int fake_run_path(int kind, const char *mod, char *out, int n) {
 }
 
 /* A recorder of DJI's, as record.c uses it */
-static struct { int state, start_slow, start_fails, set_fails, full, full_result, gives_back, full_at_start; uint32_t num, den; uint8_t manager[64]; void *instance; } D;
+static struct { int state, start_slow, start_fails, stop_fails, set_fails, full, full_result, gives_back, full_at_start; uint32_t num, den; uint8_t manager[64]; void *instance; } D;
 #define DJI48 3145728
 #define DJI50 3276800
 #define DJI60 3932160                   /* over 65536: DJI's own after an O4 stream of 60 or 120 */
@@ -60,7 +75,7 @@ int capture_full(int on)
 }
 static void *rec_get(void) { return D.manager; }
 static int rec_start(void *rm) { (void)rm; D.full_at_start = D.full; if (!D.start_fails && !D.start_slow) D.state = STARTING; return D.start_fails; }
-static int rec_stop(void *rm) { (void)rm; D.state = STOPPING; return 0; }
+static int rec_stop(void *rm) { (void)rm; if (!D.stop_fails) D.state = STOPPING; return D.stop_fails; }
 static void (*g_meanwhile)(void);        /* another thread, right after the state was read */
 static int rec_get_state(void *rm)
 {
@@ -136,6 +151,16 @@ static int overlapping_start(void *rm)
     step_to(2, 3);
     observed = stream.type;
     return 0;
+}
+static int asked_starts;
+static int counted_start(void *rm) { asked_starts++; return rec_start(rm); }
+static void asks_to_stop(void) { record_request(REC_ASK_STOP); }
+/* A round of the entry worker, then one of the UI's */
+static void ask_round(int ask) { record_request(ask); record_step(fake_analog, NULL); ui_run(); }
+static void put(const char *path, const char *text)
+{
+    FILE *f = fopen(path, "w");
+    if (f) { fputs(text, f); fclose(f); }
 }
 static void *press_rec(void *arg) { record_press(BY_RC, 0); return arg; }
 
@@ -462,13 +487,140 @@ int main(void)
         g_source_note = saved; unlink(note); H = NULL;
     }
 
+    /* ---- another mod asks for a recording: the file ---- */
+    {
+        char dir[] = "/tmp/tg-ask-XXXXXX";
+        CHECK(mkdtemp(dir) != NULL, "a directory");
+        snprintf(g_rec, sizeof g_rec, "%s/rec-toggle", dir);
+        snprintf(g_rec_taken, sizeof g_rec_taken, "%s.taken", g_rec);
+        CHECK(rec_request() == REC_ASK_NONE, "no file: nothing");
+        put(g_rec, "on");
+        CHECK(rec_request() == REC_ASK_START && access(g_rec, F_OK) && access(g_rec_taken, F_OK), "on: a start, and the file is gone");
+        CHECK(rec_request() == REC_ASK_NONE, "once");
+        put(g_rec, "off");
+        CHECK(rec_request() == REC_ASK_STOP, "off: a stop");
+        const char *const bad[] = { "", "o", "ON", "on\n", "only", "offf", "toggle", "off and more than fits" };
+        for (size_t i = 0; i < sizeof bad / sizeof *bad; i++) {
+            put(g_rec, bad[i]);
+            CHECK(rec_request() == REC_ASK_NONE && access(g_rec, F_OK), "anything else: nothing, and the file is gone");
+        }
+        mkdir(g_rec, 0700);             /* read() fails, for root too */
+        CHECK(rec_request() == REC_ASK_NONE, "one that cannot be read: nothing");
+        put(g_rec, "on");
+        CHECK(rec_request() == REC_ASK_START, "and it is not in the way of the next");
+        rmdir(dir);
+    }
+
+    /* ---- and what the recorder does ---- */
+    {
+        void *ms = &stream;
+        const char *saved = g_source_note;
+        g_source_note = "/nonexistent/recorder.source";
+        const tg_host host = { .log = count_log };
+        H = &host;
+        memset(&stream, 0, sizeof stream); stream.type = SOURCE_PANEL;
+        D.instance = D.manager; D.state = IDLE; D.start_slow = 0; D.start_fails = 0;
+        R.instance = &D.instance; R.get = rec_get; R.start = counted_start; R.stop = rec_stop; R.state = rec_get_state;
+        M.get = fake_stream_get; M.set = fake_stream_set; source_start(&ms);
+        fake_analog = 1;
+#define SETTLED(s) do { D.state = (s); F_SET(F.pending, 0); F_SET(F.armed, 0); } while (0)
+
+        record_request(REC_ASK_START); record_step(1, NULL);
+        CHECK(!asked_starts && ui.fn, "the worker only posts it");
+        ui_run();
+        CHECK(asked_starts == 1 && D.state == STARTING && g_ours, "on: started on the UI thread, as ours");
+        ask_round(REC_ASK_START); D.state = RECORDING; ask_round(REC_ASK_START);
+        CHECK(asked_starts == 1 && D.state == RECORDING && !g_ask, "on again: goes on");
+        ask_round(REC_ASK_STOP);
+        CHECK(D.state == STOPPING && !g_ask, "off: stopped");
+        ask_round(REC_ASK_STOP); SETTLED(IDLE); ask_round(REC_ASK_STOP);
+        CHECK(D.state == IDLE && asked_starts == 1 && !g_ask, "off again: nothing");
+        D.state = RECORDING; D.stop_fails = -1; ask_round(REC_ASK_STOP);
+        CHECK(D.state == RECORDING && g_ask == REC_ASK_STOP, "off that the recorder refuses: kept");
+        D.stop_fails = 0; ask_round(REC_ASK_NONE);
+        CHECK(D.state == STOPPING && !g_ask, "and stopped the next round");
+        SETTLED(IDLE); D.start_fails = -1; ask_round(REC_ASK_START); D.start_fails = 0; ask_round(REC_ASK_NONE);
+        CHECK(asked_starts == 2 && D.state == IDLE && !g_ask, "on that it refuses: not tried again");
+        asked_starts = 1;
+
+        D.state = STOPPING; ask_round(REC_ASK_START); ask_round(REC_ASK_NONE);
+        CHECK(asked_starts == 1 && g_ask == REC_ASK_START, "on while it stops: kept");
+        SETTLED(IDLE); ask_round(REC_ASK_NONE);
+        CHECK(asked_starts == 2 && D.state == STARTING && !g_ask, "and started once it has");
+        D.state = STOPPING; ask_round(REC_ASK_START); ask_round(REC_ASK_STOP); SETTLED(IDLE); ask_round(REC_ASK_NONE);
+        CHECK(asked_starts == 2 && D.state == IDLE, "on, then off while it stops: no start");
+
+        /* the recorder took a start and still says idle */
+        D.start_slow = 1; ask_round(REC_ASK_START); ask_round(REC_ASK_START);
+        CHECK(asked_starts == 3 && D.state == IDLE, "on twice before it shows: one start");
+        ask_round(REC_ASK_STOP);
+        CHECK(g_ask == REC_ASK_STOP, "off before it shows: kept");
+        D.state = RECORDING; ask_round(REC_ASK_NONE);
+        CHECK(D.state == STOPPING && !g_ask, "and stopped when it does");
+        D.start_slow = 0; SETTLED(IDLE);
+
+        /* the source has to be switched first */
+        stream.type = SOURCE_WIRELESS;
+        ask_round(REC_ASK_START);
+        CHECK(asked_starts == 3 && g_ask == REC_ASK_START && !M.ready, "on with the source on wireless: held");
+        ui.refuses = 1; ask_round(REC_ASK_START); ui.refuses = 0;
+        CHECK(asked_starts == 3 && g_ask == REC_ASK_START && M.ready, "on again: still wanted, also when the UI takes nothing now");
+        ask_round(REC_ASK_NONE);
+        CHECK(asked_starts == 4 && D.state == STARTING, "then one start");
+        SETTLED(IDLE); stream.type = SOURCE_WIRELESS;
+        ask_round(REC_ASK_START); ask_round(REC_ASK_STOP); ask_round(REC_ASK_NONE);
+        CHECK(M.ready && asked_starts == 4 && D.state == IDLE, "off meanwhile: no start");
+        stream.type = SOURCE_WIRELESS; record_press(BY_QUICK_BAR, 0);
+        CHECK(F_GET(M.until), "a press held for the source");
+        ask_round(REC_ASK_STOP);
+        CHECK(M.ready && asked_starts == 4 && D.state == IDLE, "off cancels it in the round that switches");
+        stream.type = SOURCE_WIRELESS; record_press(BY_QUICK_BAR, 0); ask_round(REC_ASK_START);
+        CHECK(asked_starts == 5 && D.state == STARTING && !g_ask, "on does not cancel it, nor start twice");
+        SETTLED(IDLE); stream.type = SOURCE_WIRELESS;
+        ask_round(REC_ASK_START); record_press(BY_QUICK_BAR, 0); record_press(BY_QUICK_BAR, 0); ask_round(REC_ASK_NONE); ask_round(REC_ASK_NONE);
+        CHECK(M.ready && asked_starts == 5 && D.state == IDLE, "the pilot's presses are newer than an on that is held");
+
+        /* one that comes while the one before is carried out */
+        record_request(REC_ASK_START); record_step(1, NULL);
+        g_meanwhile = asks_to_stop; ui_run();
+        CHECK(asked_starts == 6 && g_ask == REC_ASK_STOP, "a newer one is not lost");
+        ask_round(REC_ASK_NONE);
+        CHECK(D.state == STOPPING && !g_ask, "and carried out next");
+        SETTLED(IDLE);
+        record_request(REC_ASK_START); record_step(1, NULL); record_request(REC_ASK_STOP); record_step(1, NULL);
+        ui_run();
+        CHECK(asked_starts == 6 && D.state == IDLE, "off before the UI took on: no start");
+
+        /* analog off */
+        D.state = STOPPING; ask_round(REC_ASK_START);
+        record_step(1, NULL); fake_analog = 0; record_step(0, NULL); ui_run();
+        SETTLED(IDLE); ask_round(REC_ASK_START); fake_analog = 1; ask_round(REC_ASK_NONE); ask_round(REC_ASK_NONE);
+        CHECK(asked_starts == 6 && D.state == IDLE && !g_ask, "analog ends or is off: dropped, not kept for the next time");
+        record_request(REC_ASK_START); record_step(0, NULL); ask_round(REC_ASK_NONE);
+        CHECK(asked_starts == 6 && !g_ask, "also when the UI is analog already and the service does not run yet");
+        ask_round(REC_ASK_START); D.state = RECORDING;
+        record_request(REC_ASK_START); fake_analog = 0; record_step(0, NULL); ui_run();
+        CHECK(D.state == STOPPING && asked_starts == 7, "analog ends: ours stops, whatever is asked");
+
+        SETTLED(IDLE); fake_analog = 1; g_ours = 0;
+        memset(&R, 0, sizeof R); memset(&M, 0, sizeof M); memset(&F, 0, sizeof F); memset(&stream, 0, sizeof stream); memset(&D, 0, sizeof D);
+        g_source_note = saved; H = NULL;
+    }
+
     /* ---- a recording's frame period: whole fields, from the frames and the time between the presses ---- */
     const double ntsc = 1001 / 60000.0;
     CHECK(fabs(record_period(466.727, 13982, ntsc) - 2 * ntsc) < 1e-12, "7 min 47 s: every second field (measured)");
     CHECK(fabs(record_period(7.584, 217, ntsc) - 2 * ntsc) < 1e-12, "8 s, the start's delay in it: still two");
     CHECK(fabs(record_period(20.4, 1020, 1 / 50.0) - 1 / 50.0) < 1e-12, "PAL, every field");
     CHECK(fabs(record_period(60.3, 3597, ntsc) - ntsc) < 1e-12, "a minute of every field");
-    CHECK(fabs(record_period(60.3, 3560, ntsc) - ntsc) < 1e-12 && record_period(60.3, 3500, ntsc) == 0, "some lost: still every field; many: left as it is");
+    CHECK(fabs(record_period(60.3, 3560, ntsc) - ntsc) < 1e-12 && record_period(60.3, 3400, ntsc) == 0, "some lost: still every field; many: left as it is");
+    CHECK(fabs(record_period(144.190, 8572, ntsc) - ntsc) < 1e-12 && fabs(record_period(175.408, 10440, ntsc) - ntsc) < 1e-12 &&
+          fabs(record_period(97.865, 5793, ntsc) - ntsc) < 1e-12, "Goggles N3: 1.2 s of delay (measured)");
+    CHECK(fabs(record_period(129.630, 7829, ntsc) - ntsc) < 1e-12, "Goggles 3: a second more of frames than of time (measured)");
+    CHECK(fabs(record_period(3600, 215345, ntsc) - ntsc) < 1e-12, "an hour on the N3, 0.17 % of the frames lost: every field");
+    CHECK(fabs(record_period(150 * ntsc + 1.75, 150, ntsc) - ntsc) < 1e-12, "the shortest, the longest delay: every field");
+    CHECK(fabs(record_period(300 * ntsc, 150, ntsc) - 2 * ntsc) < 1e-12, "the shortest, no delay: every second field");
+    CHECK(record_period(100 * ntsc * 10 - 0.6, 1000, ntsc) == 0, "more frames than fields: no delay does that");
     CHECK(record_period(4.5, 135, ntsc) == 0, "too short to tell");
     CHECK(record_period(100, 2400, ntsc) == 0, "2.5 fields a frame: no whole number");
     CHECK(record_period(100, 1000, ntsc) == 0, "6 fields a frame: not a rate of ours");
@@ -712,6 +864,11 @@ int main(void)
     /* ---- Home's status ---- */
     char home[TG_HOME_STATUS_MAX];
     const char *tuned = "mode=1\nlocked=1\nband=R\nchannel=4\nfreq_mhz=5806\n";
+    /* analog that was on last takes the radio once the UI has its aircraft type, or after TYPE_WAIT_S without one */
+    CHECK(!test_resume_due(0, 0) && test_resume_due(0, 1), "it waits for the UI's aircraft type, and goes as soon as it is there");
+    CHECK(!test_resume_due(TYPE_WAIT_S * 1000 / POLL_MS - 1, 0) && test_resume_due(TYPE_WAIT_S * 1000 / POLL_MS, 0), "without one it goes all the same, after TYPE_WAIT_S");
+    CHECK(!stock_ui_type_ready(0, 0, 0) && !stock_ui_type_ready(0, 1, 1), "while the UI's symbols are still looked up the type is not there yet");
+    CHECK(stock_ui_type_ready(1, 0, 0) && !stock_ui_type_ready(1, 1, 0) && stock_ui_type_ready(1, 1, 1), "once looked up: there where this UI cannot tell, else when the UI has it");
     CHECK(test_home(home, sizeof home, "", "", 0, 0, 0, 0) > 0 &&
           !strcmp(home, "pid=7\nstart=9\ntone=grey\nvalue=Off\ndetail=No channel yet\nshort=Off\npill=picture grey -\n"), "off, nothing remembered");
     test_home(home, sizeof home, "mode=0\nlocked=1\nband=R\nchannel=4\nfreq_mhz=5806\n", "", 0, 0, 0, 0);

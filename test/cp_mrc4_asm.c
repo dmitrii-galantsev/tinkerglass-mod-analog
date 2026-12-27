@@ -22,6 +22,28 @@ static int part(const uint32_t *s, uint32_t stride, int j)        /* I or Q numb
 }
 static uint8_t byte(int32_t y) { y >>= 8; return (uint8_t)(y > 127 ? 127 : y < -128 ? -128 : y); }
 static void sys_exit(int code) { register int r0 __asm__("r0") = code; register int r7 __asm__("r7") = 1; __asm__ volatile("svc 0" :: "r"(r0), "r"(r7)); }
+/* What the weights are made of, in plain C, against the loop with the core's packed instructions */
+static uint32_t sums(const cp_mrc4_t *m, const uint32_t *s, uint32_t n, uint32_t stride, int dc)
+{
+    cp_sums_t t;
+    uint64_t q[4] = { 0 }, y2 = 0;
+    uint32_t p[4] = { 0 }, cnt = 0, bad = 0;
+    int32_t cr[4] = { 0 }, ci[4] = { 0 };
+    for (uint32_t k = 0; k < n; k += CP_W_STEP, cnt++) {
+        int32_t v[8], yi = 0, yq = 0;
+        for (int j = 0; j < 8; j++) v[j] = 4 * part(s + stride * k, stride, j) + dc;
+        for (int a = 0; a < 4; a++) { yi += m->W[2 * a] * v[2 * a] - m->W[2 * a + 1] * v[2 * a + 1]; yq += m->W[2 * a] * v[2 * a + 1] + m->W[2 * a + 1] * v[2 * a]; }
+        yi >>= 4; yq >>= 4;
+        y2 += (uint32_t)(yi * yi + yq * yq);
+        for (int a = 0; a < 4; a++) {
+            const uint32_t e = (uint32_t)(v[2 * a] * v[2 * a] + v[2 * a + 1] * v[2 * a + 1]);
+            p[a] += e; q[a] += (uint64_t)e * e; cr[a] += v[2 * a] * yi + v[2 * a + 1] * yq; ci[a] += v[2 * a + 1] * yi - v[2 * a] * yq;
+        }
+    }
+    cp_mrc4_sums(&t, m->W, s, n, stride, (uint32_t)dc);
+    for (int a = 0; a < 4; a++) bad += t.p[a] != p[a] || t.q[a] != q[a] || t.cr[a] != cr[a] || t.ci[a] != ci[a];
+    return bad + (t.n != cnt) + (t.y != y2);
+}
 int main(void)
 {
     static uint32_t ring[4 * N];
@@ -48,6 +70,7 @@ int main(void)
             bad += out[at + 2 * k] != byte(yi) || out[at + 2 * k + 1] != byte(yq);
         }
         for (uint32_t i = at + 2 * n; i < sizeof out; i++) bad += out[i] != 0xa5;
+        bad += sums(&m, ring, n, stride, 2 + (int)(t & 1u));
         if (at) bad += out[0] != 0xa5 || out[1] != 0xa5;
     }
     return bad != 0;

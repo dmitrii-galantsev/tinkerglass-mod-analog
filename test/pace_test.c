@@ -328,21 +328,24 @@ int main(void) {
     CHECK(fabs(p.vsync - 1e6 - pace_period(&p)) < 20, "%.0f", p.vsync - 1e6 - pace_period(&p));
     pace_vsync(&p, 9e6);
     CHECK(p.vsync == 9e6, "%.0f", p.vsync);
-    /* centred 1280x960 window (Native 2x) on the 1080-row panel: y0 = 60, rows = 960 */
-    g_win_y0 = 60; g_win_rows = 960;
-    if (!fixed) for (int pal = 0; pal < 2; pal++) for (int k = 0; k < 12; k++) {
-        const double field = pal ? PAL : NTSC;
-        const result_t r = fly(k * field / 12, 18e-6, 18e-6, field, 500, 300);
-        CHECK(r.sets <= 1 + few && !r.late && r.high < (few ? 9000 : 5000), "window %s phase %d: set %d times, %d late, %.0f..%.0f", pal ? "PAL" : "NTSC", k, r.sets, r.late, r.low, r.high);
-    }
-    /* the same window with a clock that follows: the panel runs down its rows faster than they come in, so the lowest decide */
-    g_lock = g_real = g_cold = 1;
-    for (int pal = 0; pal < stds; pal++) for (int k = 0; k < 6; k++) for (int d = -2; d <= 2; d++) {
-        const double field = (pal ? PAL : NTSC) * (1 + d * 35e-6);
-        const result_t r = fly(k * field / 6, d * 20e-6, k & 1 ? d * 20e-6 : 0, field, 0, 600);
-        CHECK(r.sets == 1 && !r.off && fabs(r.mean - PACE_AHEAD) < 60 && r.held_late * 250 < r.held && r.trim[0] > -PACE_TRIM + 15 && r.trim[1] < PACE_TRIM - 15,
-              "window %s, clock follows, phase %d, %d: set %d times, %.0f ahead, %d of %d late, clock %.1f..%.1f ppm", pal ? "PAL" : "NTSC", k, d, r.sets, r.mean, r.held_late, r.held, r.trim[0], r.trim[1]);
-        if (!k && !d) printf("window %s, clock follows: %.0f us ahead (%.0f..%.0f), %d of %d fields late, clock %.1f..%.1f ppm, panel %d x %d\n", pal ? "PAL" : "NTSC", r.mean, r.ahead[0], r.ahead[1], r.held_late, r.held, r.trim[0], r.trim[1], g_last.h, g_last.v);
+    /* windows centred on the 1080-row panel: 1024x768 (Small) and 1280x960 (Native 2x) */
+    for (int rows = 768; rows <= 960; rows += 192) {
+        g_win_y0 = (PACE_ROWS - rows) / 2; g_win_rows = rows;
+        g_lock = g_real = g_cold = 0;
+        if (!fixed) for (int pal = 0; pal < 2; pal++) for (int k = 0; k < 12; k++) {
+            const double field = pal ? PAL : NTSC;
+            const result_t r = fly(k * field / 12, 18e-6, 18e-6, field, 500, 300);
+            CHECK(r.sets <= 1 + few && !r.late && r.high < (few ? 9000 : 5000), "%d rows, %s phase %d: set %d times, %d late, %.0f..%.0f", g_win_rows, pal ? "PAL" : "NTSC", k, r.sets, r.late, r.low, r.high);
+        }
+        /* the same window with a clock that follows: the panel runs down its rows faster than they come in, so the lowest decide */
+        g_lock = g_real = g_cold = 1;
+        for (int pal = 0; pal < stds; pal++) for (int k = 0; k < 6; k++) for (int d = -2; d <= 2; d++) {
+            const double field = (pal ? PAL : NTSC) * (1 + d * 35e-6);
+            const result_t r = fly(k * field / 6, d * 20e-6, k & 1 ? d * 20e-6 : 0, field, 0, 600);
+            CHECK(r.sets == 1 && !r.off && fabs(r.mean - PACE_AHEAD) < 60 && r.held_late * 250 < r.held && r.trim[0] > -PACE_TRIM + 15 && r.trim[1] < PACE_TRIM - 15,
+                  "%d rows, %s, clock follows, phase %d, %d: set %d times, %.0f ahead, %d of %d late, clock %.1f..%.1f ppm", g_win_rows, pal ? "PAL" : "NTSC", k, d, r.sets, r.mean, r.held_late, r.held, r.trim[0], r.trim[1]);
+            if (!k && !d) printf("%d rows, %s, clock follows: %.0f us ahead (%.0f..%.0f), %d of %d fields late, clock %.1f..%.1f ppm, panel %d x %d\n", g_win_rows, pal ? "PAL" : "NTSC", r.mean, r.ahead[0], r.ahead[1], r.held_late, r.held, r.trim[0], r.trim[1], g_last.h, g_last.v);
+        }
     }
     for (int pal = 0; pal < stds; pal++) {
         double low = 1e9, most = 0, sum = 0;

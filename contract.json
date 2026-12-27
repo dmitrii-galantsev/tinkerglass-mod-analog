@@ -175,20 +175,24 @@
     "hook_ours": { "zv902": [], "zv300": [4027926048, 2954229999] }
   },
   "record": {
-    "$comment": "DJI's recordings (record.c, movtime.c): DJI_nnnn.MOV in DCIM's folders on the SD card, as DJI's media service names them. After a recording of ours stops, its files get frame times that add up to the time it took: they are looked for until settle_ms after the stop, and one of fewer than min_frames frames, or whose frames do not last the time between the presses within slack_ms for a whole number of fields (frames lost), is left as it is.",
+    "$comment": "DJI's recordings (record.c, movtime.c): DJI_nnnn.MOV in DCIM's folders on the SD card, as DJI's media service names them. After a recording of ours stops, its files get frame times that add up to the time it took: they are looked for until settle_ms after the stop, and one of fewer than min_frames frames, or whose frames do not last the time between the presses for a whole number of fields, is left as it is: at most slack_ms less (the delay of the start and the stop: 0.1 to 0.3 s on zv902, up to 1.2 s on zv300, whose recorder mostly waits a second for the next key frame; measured 2026-12-23) and early_ms more, both plus drift_ppm of the time (single frames get lost all along: up to 0.17 % on zv300, measured 2026-12-19). min_frames of one field last longer than both together, so that one number at most fits.",
     "dcim": "/mnt/media_rw/sdcard0/DCIM",
     "prefix": "DJI_",
     "suffix": ".MOV",
     "settle_ms": 20000,
     "min_frames": 150,
-    "slack_ms": 1000,
+    "slack_ms": 1800,
+    "early_ms": 500,
+    "drift_ppm": 5000,
     "$comment_fps": "The recorder's frame rate as its client reads and sets it (media_rec_param): the camera's grid, set for a recording with PAL (50) or NTSC (59.94), both written unlike DJI's own, which are over 65536: so a rate of ours is known from DJI's 50. DJI sets its own only when the O4 stream's rate changes: 48, 50 or 60 by the stream (60 for 30, 60 and 120), 50 from recorder_cfg.json before the first one. `dji_fps` is what it gets back when it is not known.",
     "dji_fps_num": 3932160,
     "dji_fps_den": 65536,
     "pal_fps_num": 50000,
     "pal_fps_den": 1000,
     "ntsc_fps_num": 60000,
-    "ntsc_fps_den": 1001
+    "ntsc_fps_den": 1001,
+    "$comment_request": "Another mod's way to a recording: this file in the mod's data directory, \"on\" or \"off\" and nothing else, put there by rename (entry.c rec_request, README.md \"Recording from another mod\").",
+    "request_file": "rec-toggle"
   },
   "capture": {
     "$comment": "DJI's screen capture, the source of its recordings (capture.c): the process and, in it, the library whose loop takes the panel's refreshes.",

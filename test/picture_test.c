@@ -4,6 +4,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <time.h>
+#define WEAK_COLOUR_SUM 0x1c80320du
 #define CALM_SUM 0x6b3cec33u
 
 static int fails;
@@ -13,7 +14,7 @@ static field_t f;
 static scaler_t s;
 static uint32_t argb[FIELD_H * FIELD_W];
 #define STRIDE 2048
-static int width, height;               /* the picture's: PIC_W x PIC_H, PIC_WIDE x PIC_H, PIC_2X_W x PIC_2X_H */
+static int width, height;               /* the picture's: PIC_W x PIC_H, PIC_WIDE x PIC_H, PIC_2X_W x PIC_2X_H, PIC_SMALL_W x PIC_SMALL_H */
 static uint8_t out[STRIDE * PIC_H * 3 / 2];
 #define Y(row, x)  out[(row) * STRIDE + (x)]
 #define UV(row, x) out[(height + (row)) * STRIDE + (x)]
@@ -373,10 +374,74 @@ static void text_steady(void) {
     CHECK(fabs(at[1] - at[0]) < 0.5, "text moves %.2f rows between the fields", fabs(at[1] - at[0]));
 }
 
+/* A weak signal's colour: a flat colour's faint part survives its noise once it is averaged, grey stays grey, a colour that
+ * moves leaves nothing behind it, and a held line shows the frame before's. The noise is as smooth as the decoder leaves it. */
+static void weak_field_of(int lower, int spread, int core, int cb, int cr, int from, int to) {
+    f.h = 240; f.lower = lower;
+    memset(f.noise, 0, sizeof f.noise); memset(f.click, 0, sizeof f.click); memset(f.y, 100, sizeof f.y);
+    memset(f.tip, 60, sizeof f.tip); memset(f.colour, spread, sizeof f.colour); memset(f.core, core, sizeof f.core);
+    for (int l = 0; l < 240; l++) for (int p = 0; p < 2; p++) {
+        double z = 0, w[8] = { 0 };
+        for (int x = -8; x < FIELD_W / 2; x++) {
+            z -= w[(x + 8) & 7]; w[(x + 8) & 7] = gauss(); z += w[(x + 8) & 7];
+            if (x >= 0) f.c[p][l][x] = (uint8_t)clampi(128 + (x >= from && x < to ? (p ? cr : cb) : 0) + (int)lrint(spread / 4.0 * 0.85 * z / sqrt(8)));
+        }
+    }
+}
+static double colour_mean(int from, int to, double *spread) {
+    double a = 0, b = 0, q = 0; long n = 0;
+    for (int l = 20; l < 220; l++) for (int x = from; x < to; x++, n++) { const double u = f.c[0][l][x] - 128.0, v = f.c[1][l][x] - 128.0; a += u; b += v; q += u * u + v * v; }
+    a /= n; b /= n; *spread = sqrt(q / n - a * a - b * b);
+    return hypot(a, b);
+}
+static void weak_colour(void) {
+    { static calm_t m; uint32_t sum = 2166136261u; rs = 17;         /* the same on the host and with NEON */
+      for (int i = 0; i < 24; i++) { weak_field_of(i & 1, 1 + 13 * (i % 4), i % 14, 40 - 3 * i, 5 * i - 60, 3 * i, 200 + i);
+          if (i > 15) for (int l = 0; l < 240; l += 7) f.noise[l] = LOST_NOISE;
+          g_calm = i % 5 != 4; calm_all(&m); g_calm = 1;
+          for (int l = 0; l < 240; l++) for (int x = 0; x < FIELD_W / 2; x++) sum = (sum ^ f.c[0][l][x] ^ (uint32_t)f.c[1][l][x] << 8) * 16777619u; }
+      CHECK(sum == WEAK_COLOUR_SUM, "weak colour checksum %08x, not %08x", sum, WEAK_COLOUR_SUM); }
+    static calm_t m; double sd; rs = 19;
+    /* 6 codes of noise, a colour 12 codes strong (cored field by field as before: 12 - 1.05 x 11, nothing) */
+    for (int i = 0; i < 16; i++) { weak_field_of(i & 1, 24, 11, -9, 8, 0, FIELD_W / 2); calm_all(&m); }
+    const double kept = colour_mean(20, 300, &sd);
+    CHECK(kept > 0.6 * hypot(9, 8) && sd < 4, "a faint colour of %.1f: %.1f left, noise %.1f", hypot(9, 8), kept, sd);
+    memset(&m, 0, sizeof m);
+    for (int i = 0; i < 16; i++) { weak_field_of(i & 1, 24, 11, 0, 0, 0, 0); calm_all(&m); }
+    const double grey = colour_mean(20, 300, &sd);
+    CHECK(grey < 0.5 && sd < 2.2, "grey: colour %.1f, noise %.1f", grey, sd);
+    /* a strong colour that goes from one frame to the next */
+    memset(&m, 0, sizeof m);
+    for (int i = 0; i < 12; i++) { weak_field_of(i & 1, 24, 11, -40, 40, 100, 200); calm_all(&m); }
+    for (int i = 0; i < 2; i++) { weak_field_of(i & 1, 24, 11, 0, 0, 0, 0); calm_all(&m); }
+    const double left = colour_mean(110, 190, &sd);
+    CHECK(left < 3, "a colour of 57 that has gone leaves %.1f behind", left);
+    /* lost lines show the colour of the frame before */
+    memset(&m, 0, sizeof m);
+    for (int i = 0; i < 12; i++) { weak_field_of(i & 1, 24, 11, -40, 40, 0, FIELD_W / 2); calm_all(&m); }
+    for (int i = 0; i < 2; i++) { weak_field_of(i & 1, 24, 11, 0, 0, 0, 0); memset(f.noise, LOST_NOISE, sizeof f.noise); calm_all(&m); }
+    const double held = colour_mean(20, 300, &sd);
+    CHECK(held > 45, "lost lines: %.1f of a colour of 57", held);
+    /* and look the same when the decoder, with temporal_filter just off, takes the faint colour out itself again */
+    double still[2];
+    for (int off = 0; off < 2; off++) {
+        memset(&m, 0, sizeof m); rs = 23;
+        for (int i = 0; i < 12; i++) { weak_field_of(i & 1, 24, 11, 0, 0, 0, 0); calm_all(&m); }
+        g_calm = !off;
+        for (int i = 0; i < 2; i++) { weak_field_of(i & 1, off ? 0 : 24, 11, 0, 0, 0, 0); memset(f.noise, LOST_NOISE, sizeof f.noise); calm_all(&m); }
+        g_calm = 1;
+        (void)colour_mean(20, 300, &still[off]);
+    }
+    CHECK(fabs(still[0] - still[1]) < 0.01, "grey lines held: noise %.1f, with temporal_filter off %.1f", still[0], still[1]);
+    memset(f.colour, 0, sizeof f.colour);
+    printf("weak colour: %.1f of 12.0 kept, grey %.1f, %.1f left behind, %.1f held\n", kept, grey, left, held);
+}
+
 int main(void) {
     pictures(PIC_W, PIC_H, 0xfab9dd1du);
     pictures(PIC_WIDE, PIC_H, 0xdc6c90a7u);
     pictures(PIC_2X_W, PIC_2X_H, 0x17661987u);
+    pictures(PIC_SMALL_W, PIC_SMALL_H, 0x5820bc81u);
 
     /* Field order */
     parity_t p = { 0 };
@@ -391,6 +456,7 @@ int main(void) {
 
     bursts();
     grain();
+    weak_colour();
     sparks();
     picture_calm();
     text_steady();
