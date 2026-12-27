@@ -40,7 +40,7 @@ static char g_dir[64];
 
 int stock_ui_flying(void) { return 0; }
 int stock_ui_dji_busy(void) { return 0; }
-int record_runs(void) { return 0; }
+int record_active(void) { return 0; }
 
 static char g_log[4096];
 static size_t g_log_n;

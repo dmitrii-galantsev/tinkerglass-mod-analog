@@ -108,8 +108,14 @@ static unsigned g_client = 0x1c00;      /* contract power.sysmode_client: 0 on t
 
 static int g_busy, g_fly, g_rec;
 int stock_ui_flying(void) { return g_fly; }
-int stock_ui_dji_busy(void) { return g_busy; }
-int record_runs(void) { return g_rec; }
+static const char *g_off_mid_round;     /* a Power off after that arrives once the round has read the old one */
+static void set_mid_round(void);
+int stock_ui_dji_busy(void)
+{
+    set_mid_round();
+    return g_busy;
+}
+int record_active(void) { return g_rec; }
 
 static int g_fail, g_checks;
 #define CHECK(c, ...) do { g_checks++; if (!(c)) { g_fail++; printf("FAIL %s:%d: ", __FILE__, __LINE__); printf(__VA_ARGS__); printf("\n"); } } while (0)
@@ -226,6 +232,14 @@ static void set(const char *park, const char *off)
     g_park = park;
     g_off = off;
     tg_mod_changed(TG_CHANGED_CONFIG);
+}
+
+static void set_mid_round(void)
+{
+    if (g_off_mid_round && W.on && W.played == 2 * warn_beeps(W.ms) && g_now - W.start >= W.ms) {
+        set(g_park, g_off_mid_round);
+        g_off_mid_round = NULL;
+    }
 }
 
 static void volume(int v)
@@ -618,6 +632,41 @@ static void off_for_weeks(void)
     end();
 }
 
+/* Off set while the round that ends the warning runs: that round does not switch off either */
+static void off_in_the_last_round(void)
+{
+    begin("Off", "5 min");
+    g_off_mid_round = "Off";
+    desk(310, 0);
+    CHECK(!g_off_mid_round && count("power: warning ran out") == 1, "Off came within the last round");
+    CHECK(g_offs == 0, "Off in the last round: no power-off (offs %d)", g_offs);
+    end();
+}
+
+/* A request left by a UI that died, which the start cannot remove: gone once it can be, and a later one by hand stays */
+static void leftover_request(void)
+{
+    const tg_host *host = H;
+    char dir[96], inside[128];
+    snprintf(dir, sizeof dir, "%s/%s", g_dir, TG_POWER_REQUEST_FILE);
+    snprintf(inside, sizeof inside, "%s/x", dir);
+    mkdir(dir, 0700);                   /* unlink refuses a directory */
+    touch(inside);
+    set(OFF);
+    power_watch_start(host, g_dir);
+    power_watch_step(1, NO_VIDEO);
+    CHECK(requested(), "still there");
+    unlink(inside);
+    rmdir(dir);
+    touch(dir);
+    power_watch_step(1, NO_VIDEO);
+    CHECK(!requested(), "the next round removes it");
+    touch(dir);
+    power_watch_step(1, NO_VIDEO);
+    CHECK(requested(), "both Off: a request by hand stays");
+    unlink(dir);
+}
+
 /* A request file that cannot be removed: asked again every round, said once, and gone once it can be */
 static void stuck_request(void)
 {
@@ -844,6 +893,8 @@ int main(void)
     direct();
     late_worker();
     off_for_weeks();
+    off_in_the_last_round();
+    leftover_request();
     stuck_request();
     wear_ignored();
     missing_getters();

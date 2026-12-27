@@ -151,6 +151,7 @@ static int child(int argc, char **argv) {
         if (strcmp(how, "hang") || i == 0) { FILE *f = fopen(argv[4], "w"); fprintf(f, "state=viewing\nfreq=%s name=%s\n", argv[2], argv[6]); fclose(f); }
         usleep(10000);
     }
+    if (!strcmp(how, "arms")) { FILE *f = fopen("flying", "w"); if (f) fclose(f); }     /* an O4 aircraft arms as the picture ends */
     return 0;
 }
 
@@ -879,6 +880,31 @@ static void an_armed_aircraft_is_never_parked_under(void) {
     request(0);
 }
 
+/* A whole round of the service from here on: each takes the command file first, and drops a line it does not know */
+static void a_round(void) {
+    char p[128];
+    snprintf(p, sizeof p, "%s/analog.cmd", g_dir);
+    for (int k = 0; k < 2; k++) {
+        file("analog.cmd", "?\n");
+        for (int i = 0; i < 400 && access(p, F_OK) == 0; i++) usleep(5000);
+        CHECK(access(p, F_OK) != 0);
+    }
+}
+
+static void an_aircraft_armed_while_the_picture_ends_is_not_parked_under(void) {
+    sysfs("4000000000\n");
+    g_hold_tries = 0;
+    start(R5, "arms");
+    CHECK(until("analog.status", "name=R5"));
+    request(1);
+    CHECK(until("flying", "") && until("analog.status", "name=R5"));
+    a_round();
+    CHECK(g_hold_tries == 0 && is(SET_FREQ, "4000000000\n") && until("analog.status", "name=R5"));
+    request(0);
+    end();
+    gone("flying");
+}
+
 static void a_park_released_with_the_list_open_says_paused(void) {
     char p[128];
     start(R5, "good");
@@ -987,7 +1013,7 @@ int main(int argc, char **argv) {
     audience_that_hangs_is_restarted(); audience_that_keeps_alive_is_left_alone();
     without_a_park_no_crash_handler(); a_crash_while_parked_puts_ddr_back_and_chains();   /* before this process parks: the handler goes in once */
     park_and_back(); parked_goggles_leave_for_digital(); a_parked_status_names_the_channel_and_is_written(); a_radio_whose_load_failed_is_not_parked(); a_search_unparks();
-    the_audience_unparks(); a_stop_while_parked_hands_the_radio_back(); an_armed_aircraft_is_never_parked_under();
+    the_audience_unparks(); a_stop_while_parked_hands_the_radio_back(); an_armed_aircraft_is_never_parked_under(); an_aircraft_armed_while_the_picture_ends_is_not_parked_under();
     a_park_released_with_the_list_open_says_paused(); a_radio_that_cannot_be_held_keeps_its_picture();
     a_park_lowers_ddr_and_puts_it_back(); a_killed_service_s_ddr_goes_back();
     CHECK(log_starts > 0 && log_starts == log_stops);

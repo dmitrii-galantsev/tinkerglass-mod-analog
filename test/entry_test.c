@@ -400,7 +400,9 @@ int main(void)
         ms = &stream; rec_state = RECORDING; select_mode(1);
         rec_state = IDLE; F_SET(F.pending, now_ns(CLOCK_MONOTONIC)); select_mode(1);
         CHECK(!stream.writes, "neither an O4 recording nor a pending start loses its source");
+        CHECK(record_active() && !record_runs(), "a pending start is a recording to the power watch");
         F_SET(F.pending, 0); select_mode(1);
+        CHECK(!record_active(), "and an idle recorder without one is not");
         CHECK(M.ready && stream.type == 1 && stream.writes == 1, "panel confirmed before starting");
 
         pthread_t a, b;
@@ -411,6 +413,7 @@ int main(void)
         pthread_join(a, NULL);
         select_mode(0);
         CHECK(start_pending() && digital_passes(), "A's failure cannot release B's source or block digital presses");
+        CHECK(record_active(), "nor hide B's start from the power watch");
         step_to(3, 0); pthread_join(b, NULL);
         R.start = fake_rec_start;
         CHECK(observed == 1 && F_GET(F.pending), "B starts on the panel and gets its own settle time");
@@ -579,6 +582,9 @@ int main(void)
         stream.type = SOURCE_WIRELESS;
         ask_round(REC_ASK_START);
         CHECK(asked_starts == 3 && g_ask == REC_ASK_START && !M.ready, "on with the source on wireless: held");
+        CHECK(record_active() && !start_pending() && !record_runs(), "one asked for that waits is a recording to the power watch");
+        g_ask_at -= (TG_RECORD_SETTLE_MS + 1) * 1000000LL;
+        CHECK(!record_active(), "but not for good");
         ui.refuses = 1; ask_round(REC_ASK_START); ui.refuses = 0;
         CHECK(asked_starts == 3 && g_ask == REC_ASK_START && M.ready, "on again: still wanted, also when the UI takes nothing now");
         ask_round(REC_ASK_NONE);

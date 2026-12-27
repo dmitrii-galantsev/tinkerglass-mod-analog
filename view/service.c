@@ -323,6 +323,10 @@ static int park_step(park_t *k, int ours, const want_t *w, pid_t *child, int pic
         finish(*child, picture);
         *child = 0;
         r = PARK_MOVED;
+        if (access(F.flying, F_OK) == 0) {      /* armed while the picture ended */
+            say("park: an O4 aircraft is armed, the picture starts again");
+            return r;
+        }
         k->parked = radio_hold() == 0;
         k->refused = !k->parked;
         if (k->refused) {

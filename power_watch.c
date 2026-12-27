@@ -465,6 +465,9 @@ static void warn_step(int64_t now)
     }
 }
 
+/* The detector's state while a setting is on, started anew when one changes; one log line a change of state */
+static struct { save_t set; int last; } T = { .last = -1 };
+
 /* due: a WARN ran out this round; the power-off follows after g_mu. One that DJI refused is not asked again, nor warned
  * for, until the detector starts anew (a setting changes, or analog ends); a warning that was not heard only skips this
  * one. */
@@ -476,6 +479,9 @@ static void power_off(void)
         return;
     }
     g_off_due = 0;
+    if (__atomic_load_n(&g_off_min, __ATOMIC_RELAXED) != T.set.off) {   /* changed since this round read it */
+        return;
+    }
     if (__atomic_load_n(&g_volume, __ATOMIC_RELAXED) <= 0) {    /* set after the last click, which played */
         W.silent = "Warning volume 0";
     }
@@ -489,11 +495,11 @@ static void power_off(void)
 
 /* ---- every round ---- */
 /* The request file asks the service for the park, with DDR lowered */
+static int g_asked;                     /* what the file asks for: 1 the park */
 static void ask(int park)
 {
-    static int last;
     static int failed;
-    if (park == last) {
+    if (park == g_asked) {
         return;
     }
     const int rc = park ? files_replace(g_want, "", 0) : unlink(g_want);
@@ -506,11 +512,8 @@ static void ask(int park)
     }
     failed = 0;
     TG_LOG(H, TG_INFO, "power: the detector asks the service for %s", park ? "the park" : "nothing");
-    last = park;
+    g_asked = park;
 }
-
-/* The detector's state while a setting is on, started anew when one changes; one log line a change of state */
-static struct { save_t set; int last; } T = { .last = -1 };
 
 /* The detector's tiers from the settings: IDLE, and with it the park, `park` min after the last use and the last lock;
  * the power-off `off` min after the last use, the warning its last minute, and the warning never before the park */
@@ -608,7 +611,7 @@ void power_watch_step(int analog, const char *status)
     keys_seen = keys_now;
     const int prox = __atomic_load_n(&g_wear, __ATOMIC_RELAXED) ? proximity() : IDLE_PROX_UNKNOWN;
     const idle_inputs in = { .now_ms = now, .locked = locked(status), .prox = prox, .flying = stock_ui_flying(),
-                             .recording = record_runs(), .hold = hold() };
+                             .recording = record_active(), .hold = hold() };
     detector_tick(&in, new_keys);
     power_off();
     if (W.on) {
@@ -645,7 +648,8 @@ void power_watch_start(const tg_host *host, const char *analog_dir)
 {
     H = host;
     snprintf(g_want, sizeof g_want, "%s/%s", analog_dir, TG_POWER_REQUEST_FILE);
-    unlink(g_want);                     /* a request from a UI that died: this one's detector starts ACTIVE */
+    /* a request from a UI that died: this one's detector starts ACTIVE, and removes it later if this fails */
+    g_asked = unlink(g_want) != 0 && errno != ENOENT;
     if (POWER_WATCH_CLIENT == 0) {
         TG_LOG(H, TG_INFO, "power: Power save and Power off after do nothing on these goggles");
         return;

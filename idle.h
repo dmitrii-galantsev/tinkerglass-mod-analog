@@ -60,7 +60,7 @@ typedef struct {
     int locked;                 /* analog.status video=1 or link=1 */
     int prox;                   /* enum idle_prox; UNKNOWN when DJI's proximity is disabled or unreadable */
     int flying;                 /* analog's `flying` file: an armed O4 aircraft */
-    int recording;              /* record_runs() */
+    int recording;              /* record_active() */
     int hold;                   /* anything else that is use: a menu, popup or console open (ui_busy, popup.lock),
                                  * DJI busy for a reason of its own (a PC on USB) */
 } idle_inputs;
