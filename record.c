@@ -435,8 +435,16 @@ static int source_waits(int s)
     return instance && !F_GET(M.ready);
 }
 
-/* What another mod asked for, REC_ASK_*, until it is done, a newer one or a press replaces it, or analog ends */
+/* What another mod or auto recording asked for, REC_ASK_*, until it is done, a newer one or a press replaces it, or analog ends */
 static int g_ask, g_ask_posted;
+
+/* Recording by itself: the next lock starts one; the one that runs is its own; or a press or another mod decided, and it
+ * keeps out until the picture has been gone */
+enum { AUTO_READY, AUTO_OWN, AUTO_OUT };
+static int g_auto;
+static int g_gone;                      /* worker only: rounds without a picture */
+static int g_auto_ask;                  /* worker only: its last request, until another mod's */
+#define AUTO_GONE 20                    /* rounds (5 s) */
 
 int record_press(int trigger, int long_press)
 {
@@ -445,6 +453,7 @@ int record_press(int trigger, int long_press)
     const int s = state_of(rm);
     const int want = s == STOPPING ? -1 : record_wanted(trigger, long_press, s == STARTING || s == RECORDING);
     if (want < 0 || !rm) return 1;
+    F_SET(g_auto, AUTO_OUT);
     F_SET(g_ask, REC_ASK_NONE);         /* the pilot's is newer */
     if (want) {
         pthread_mutex_lock(&g_rate);
@@ -501,8 +510,48 @@ void record_request(int ask)
         F_SET(M.until, 0);
         pthread_mutex_unlock(&g_rate);
     }
+    F_SET(g_auto, AUTO_OUT);
+    g_auto_ask = REC_ASK_NONE;
     F_SET(g_ask, ask);
     if (H) TG_LOG(H, TG_INFO, "recording: another mod asks for a %s", ask == REC_ASK_START ? "start" : "stop");
+}
+
+/* One runs or is about to, and nothing is about to stop it */
+static int recording_wanted(void)
+{
+    const int ask = F_GET(g_ask), s = state_of(manager());
+    const int held = F_GET(M.until) > now_ns(CLOCK_MONOTONIC);
+    return ask == REC_ASK_START || (ask != REC_ASK_STOP && (s == STARTING || s == RECORDING || start_pending() || held));
+}
+
+/* The last request of the automatic recording, unless another took its place */
+static void auto_withdraw(void)
+{
+    if (g_auto_ask != REC_ASK_NONE) __atomic_compare_exchange_n(&g_ask, &g_auto_ask, REC_ASK_NONE, 0, __ATOMIC_ACQ_REL, __ATOMIC_RELAXED);
+    g_auto_ask = REC_ASK_NONE;
+}
+
+void record_auto(int on, const char *status)
+{
+    const int viewing = status && !strncmp(status, "state=viewing\n", 14);
+    const int locked = viewing && strstr(status, "\nlink=1\n");
+    /* a weak picture without a lock is still one */
+    g_gone = locked || (viewing && strstr(status, "\nvideo=1\n")) ? 0 : g_gone + 1;
+    if (!on || !R.instance) {           /* without the manager a recording of the pilot's cannot be seen */
+        auto_withdraw();
+        F_SET(g_auto, AUTO_READY);
+        return;
+    }
+    int was = F_GET(g_auto), next = was;
+    if (g_gone >= AUTO_GONE) next = AUTO_READY;
+    else if (was == AUTO_READY && locked) next = recording_wanted() ? AUTO_OUT : AUTO_OWN;
+    /* a press that comes meanwhile wins */
+    if (next == was || !__atomic_compare_exchange_n(&g_auto, &was, next, 0, __ATOMIC_ACQ_REL, __ATOMIC_RELAXED)) return;
+    if (next == AUTO_OUT || was == AUTO_OUT) return;
+    g_auto_ask = next == AUTO_OWN ? REC_ASK_START : REC_ASK_STOP;
+    F_SET(g_ask, g_auto_ask);
+    if (F_GET(g_auto) != next) { auto_withdraw(); return; }     /* a press came in between */
+    if (H) TG_LOG(H, TG_INFO, "recording: by itself: %s", next == AUTO_OWN ? "the picture locked" : "the picture is gone");
 }
 
 static void ask_step(int analog)

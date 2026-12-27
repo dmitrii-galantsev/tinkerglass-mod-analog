@@ -155,6 +155,8 @@ static int counted_start(void *rm) { asked_starts++; return rec_start(rm); }
 static void asks_to_stop(void) { record_request(REC_ASK_STOP); }
 /* A round of the entry worker, then one of the UI's */
 static void ask_round(int ask) { record_request(ask); record_step(fake_analog, NULL); ui_run(); }
+/* The same with auto recording on, n rounds */
+static void auto_rounds(const char *status, int n) { while (n--) { record_auto(1, status); record_step(fake_analog, status); ui_run(); } }
 static void put(const char *path, const char *text)
 {
     FILE *f = fopen(path, "w");
@@ -599,6 +601,70 @@ int main(void)
         ask_round(REC_ASK_START); D.state = RECORDING;
         record_request(REC_ASK_START); fake_analog = 0; record_step(0, NULL); ui_run();
         CHECK(D.state == STOPPING && asked_starts == 7, "analog ends: ours stops, whatever is asked");
+
+        /* ---- recording by itself ---- */
+        static const char lock[] = "state=viewing\nlink=1\nvideo=1\nstandard=NTSC\n", weak[] = "state=viewing\nlink=0\nvideo=1\nstandard=NTSC\n",
+                          none[] = "state=viewing\nlink=0\nvideo=0\nstandard=NTSC\n";
+#define AFRESH() do { fake_analog = 1; SETTLED(IDLE); F_SET(g_ask, REC_ASK_NONE); g_gone = 0; record_auto(0, NULL); asked_starts = 0; } while (0)
+        AFRESH(); record_auto(0, lock); record_step(1, lock); ui_run();
+        CHECK(!asked_starts, "the setting off: nothing");
+        auto_rounds(weak, 3);
+        CHECK(!asked_starts, "a picture without a lock: not yet");
+        auto_rounds(lock, 1);
+        CHECK(asked_starts == 1 && g_auto == AUTO_OWN, "locked: a start");
+        D.state = RECORDING; auto_rounds(lock, 3); auto_rounds(weak, 3 * AUTO_GONE); auto_rounds(none, AUTO_GONE - 1); auto_rounds(lock, 1);
+        CHECK(D.state == RECORDING && asked_starts == 1, "a weak picture, or none for under 5 s: goes on");
+        auto_rounds(none, AUTO_GONE - 1);
+        CHECK(D.state == RECORDING, "the time starts anew");
+        auto_rounds(none, 1);
+        CHECK(D.state == STOPPING, "gone for 5 s: stopped");
+        auto_rounds(lock, 1);
+        CHECK(asked_starts == 1, "a lock while it stops: held");
+        SETTLED(IDLE); auto_rounds(lock, 1);
+        CHECK(asked_starts == 2, "and started once it has");
+
+        D.state = RECORDING; record_press(BY_QUICK_BAR, 0); SETTLED(IDLE); auto_rounds(lock, 3); auto_rounds(weak, 3 * AUTO_GONE); auto_rounds(lock, 3);
+        CHECK(asked_starts == 2 && D.state == IDLE, "stopped by the pilot: stays so with the picture there");
+        auto_rounds(none, AUTO_GONE); auto_rounds(lock, 1);
+        CHECK(asked_starts == 3, "until it has been gone");
+        D.state = RECORDING; record_press(BY_QUICK_BAR, 0); SETTLED(IDLE); record_press(BY_QUICK_BAR, 0); D.state = RECORDING;
+        auto_rounds(none, 2 * AUTO_GONE); auto_rounds(lock, 3); auto_rounds(none, 2 * AUTO_GONE);
+        CHECK(D.state == RECORDING && asked_starts == 4, "one the pilot started is not stopped, nor after another lock");
+
+        AFRESH(); auto_rounds(none, AUTO_GONE); record_press(BY_QUICK_BAR, 0); D.state = IDLE; auto_rounds(none, 1); auto_rounds(lock, 1);
+        CHECK(asked_starts == 1 && g_auto == AUTO_OUT, "a press the recorder does not show yet is the pilot's too");
+        AFRESH(); auto_rounds(lock, 1); D.state = RECORDING; record_request(REC_ASK_STOP); auto_rounds(lock, 1); SETTLED(IDLE); auto_rounds(lock, 3);
+        CHECK(asked_starts == 1 && D.state == IDLE, "stopped by another mod: stays so");
+        AFRESH(); auto_rounds(lock, 1); D.state = RECORDING; record_request(REC_ASK_START); auto_rounds(none, 2 * AUTO_GONE);
+        CHECK(asked_starts == 1 && D.state == RECORDING, "another mod asks for the one that runs: not stopped any more");
+        AFRESH(); auto_rounds(none, AUTO_GONE); stream.type = SOURCE_WIRELESS; record_press(BY_QUICK_BAR, 0);
+        CHECK(F_GET(M.until) && !asked_starts, "a press held for the source");
+        record_auto(1, none); record_auto(1, lock); record_step(1, lock); ui_run(); D.state = RECORDING; auto_rounds(none, 2 * AUTO_GONE);
+        CHECK(asked_starts == 1 && D.state == RECORDING, "is the pilot's when the picture locks meanwhile: not stopped");
+        AFRESH(); record_request(REC_ASK_START); auto_rounds(lock, 1); D.state = RECORDING; auto_rounds(none, 2 * AUTO_GONE);
+        CHECK(asked_starts == 1 && D.state == RECORDING, "started by another mod: not stopped");
+
+        AFRESH(); auto_rounds(lock, 1); D.state = RECORDING; D.stop_fails = -1; auto_rounds(none, AUTO_GONE + 2);
+        CHECK(D.state == RECORDING && g_ask == REC_ASK_STOP, "a stop the recorder refuses: kept");
+        auto_rounds(lock, 1); D.stop_fails = 0; auto_rounds(lock, 3);
+        CHECK(D.state == RECORDING && !g_ask && g_auto == AUTO_OWN, "the picture back before it stopped: goes on, still its own");
+        auto_rounds(none, AUTO_GONE);
+        CHECK(D.state == STOPPING, "and stopped when that is gone");
+        AFRESH(); auto_rounds(lock, 1); D.state = RECORDING; D.stop_fails = -1; auto_rounds(none, AUTO_GONE); D.stop_fails = 0;
+        record_auto(0, none); record_step(1, none); ui_run();
+        CHECK(D.state == RECORDING && !g_ask, "the setting off: its refused stop is not tried again");
+        AFRESH(); D.state = STOPPING; auto_rounds(lock, 1); record_auto(0, lock); SETTLED(IDLE); record_step(1, lock); ui_run();
+        CHECK(!asked_starts && !g_ask, "nor its held start");
+        AFRESH(); D.state = STOPPING; record_request(REC_ASK_START); record_auto(0, lock); SETTLED(IDLE); record_step(1, lock); ui_run();
+        CHECK(asked_starts == 1, "another mod's is");
+        AFRESH(); { __typeof__(R.instance) had = R.instance; R.instance = NULL; auto_rounds(lock, 1); R.instance = had; }
+        CHECK(!g_ask && g_auto == AUTO_READY, "no manager: hands off");
+        AFRESH(); auto_rounds(lock, 1); D.state = RECORDING; auto_rounds(NULL, AUTO_GONE);
+        CHECK(D.state == STOPPING, "no picture shown at all, as during a video of the Album: gone too");
+        AFRESH(); auto_rounds(lock, 1); D.state = RECORDING; fake_analog = 0; record_auto(0, NULL); record_step(0, NULL); SETTLED(IDLE);
+        fake_analog = 1; auto_rounds(lock, 1);
+        CHECK(asked_starts == 2, "analog off and on: ready again");
+        fake_analog = 0; record_auto(0, NULL); record_step(0, NULL);
 
         SETTLED(IDLE); fake_analog = 1; g_ours = 0;
         memset(&R, 0, sizeof R); memset(&M, 0, sizeof M); memset(&F, 0, sizeof F); memset(&stream, 0, sizeof stream); memset(&D, 0, sizeof D);

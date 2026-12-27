@@ -89,6 +89,7 @@ In More > tinkerglass > Mods > Analog FPV (or `tg config analog key=value`):
 
 | Setting | Default | What it does |
 |---|---|---|
+| `auto_rec` | off | A recording starts when the picture locks and stops once it has been gone for 5 s ("Recording by itself" below). |
 | `bandwidth` | 20 MHz | 20 MHz has less grain and stronger colour on a weak link; 10 MHz leaves the radio more spare time. The picture starts again within a second when it changes. |
 | `antennas` | All four | All four antennas combined on the goggles, the best two, or the best one alone. The picture starts again within a second when it changes. |
 | `picture_shape` | 4:3 | `16:9` fills the whole panel (1920x1080), for a camera that sends 16:9: in an analog signal it looks squeezed in 4:3 (1440x1080). `Native 2x` centres 1280x960 with doubled pixels across and exact 2x NTSC height (4:3 on PAL), keeping the OSD crisp. `Small` centres 1024x768, 4:3 and 29 % smaller each way, with the flight controller's OSD in it and in recordings too; its upper rows wait longer for the panel (calculated: up to 4 ms with NTSC, 5 ms with PAL), which runs down a lower picture faster than the camera sends it. The signal does not say which it is. The picture starts again a second or two after it changes. |
@@ -281,6 +282,12 @@ wanted, so asking twice changes nothing, and the last one counts. Analog looks f
 the recorder stops or its source is switched starts as soon as that is done, unless an `off` comes first. What was asked
 before the UI started or while analog is off is dropped, and any other content is ignored. The
 [ELRS Backpack](https://github.com/FLORIANSV35/tinkerglass-mod-backpack) mod records from the radio this way.
+
+**Recording by itself.** With `auto_rec` a recording starts when the picture locks and stops once there has been none for 5 s; a
+weak picture without a lock is still one. A press of Record, or another mod's request, comes first: a recording stopped that way
+stays stopped until the picture has been gone for 5 s, and one started that way is not stopped. A video played from the
+Album, or the channel list, open for more than 5 s counts as no picture. A start the recorder refuses is not tried again until the
+picture has been gone; turning the setting off does not stop a recording that runs. Host tests only so far.
 
 **A question of DJI's, asked once.** While O4's background recorder is idle, DJI's UI keeps asking the media service for
 the last background clip, and the service decodes part of every stored clip each time. In analog that went on for the whole

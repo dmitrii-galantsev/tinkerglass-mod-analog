@@ -483,6 +483,12 @@ static int rec_request(void)
     return n == 2 && !memcmp(v, "on", 2) ? REC_ASK_START : n == 3 && !memcmp(v, "off", 3) ? REC_ASK_STOP : REC_ASK_NONE;
 }
 
+static int auto_rec(void)
+{
+    char v[8];
+    return H->cfg_get(NULL, "auto_rec", v, sizeof v) > 0 && v[0] == '1';
+}
+
 static void stock_ui_step(void)
 {
     char status[512], msg[STOCK_UI_MESSAGE] = "";
@@ -497,6 +503,7 @@ static void stock_ui_step(void)
     if (g_coming > 0) g_coming--;
     stock_ui_set(on || g_coming > 0, connecting, battery, msg);
     record_request(rec_request());
+    record_auto(on && auto_rec(), have ? status : NULL);
     record_step(on, have ? status : NULL);
 }
 
