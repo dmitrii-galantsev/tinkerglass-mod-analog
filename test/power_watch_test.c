@@ -26,6 +26,7 @@ static char g_nohold[96] = "/nonexistent";
 
 /* DJI's buzzer and proximity getters, as the test sets them */
 static int g_buzzer = 1, g_plays, g_duty, g_play_rc, g_prox_on, g_prox_away;
+static const char *g_wear_set = "1";
 /* libapp_util's own gs_buzzer_playback and a BuzzerManager laid out as on 01.00.1600, when g_direct is set */
 static int g_direct, g_direct_plays, g_direct_duty, g_direct_rc;
 static const void *g_direct_ctx;
@@ -155,6 +156,9 @@ static int fake_cfg(const char *mod, const char *key, char *out, int outlen)
     }
     if (!strcmp(key, "power_off")) {
         return snprintf(out, n, "%s", g_off);
+    }
+    if (!strcmp(key, "power_wear")) {
+        return snprintf(out, n, "%s", g_wear_set);
     }
     if (!strcmp(key, "power_volume")) {
         return snprintf(out, n, "%d", g_vol);
@@ -451,6 +455,40 @@ static void settings(void)
     CHECK(count("warning ended: the setting changed") == 1 && g_plays == before, "a new setting ends the warning (%d clicks after)",
           g_plays - before);
     end();
+}
+
+/* Wear sensor off: a covered sensor (near) no longer keeps a desk awake, the sensor is not read, and a lock still does */
+static void wear_ignored(void)
+{
+    g_prox_on = 1;
+    g_prox_away = 0;
+    begin(PARK);
+    desk(900, 0);
+    CHECK(!requested(), "a covered sensor, used: worn, no park");
+    end();
+    g_wear_set = "0";
+    clear_log();
+    tg_mod_changed(TG_CHANGED_CONFIG);
+    CHECK(count("Wear sensor ignored") == 1, "the switch is said once");
+    g_prox_reads = 0;
+    begin(PARK);
+    desk(599, 0);
+    CHECK(!requested(), "ignored: no park before its time");
+    desk(3, 0);
+    CHECK(requested() && g_prox_reads == 0, "ignored: parked at 10 min, no read (%d)",
+          g_prox_reads);
+    end();
+    g_status = LOCKED;
+    g_prox_away = 1;                    /* it would say off the face: ignored, the lock keeps the picture */
+    begin(PARK);
+    desk(1500, 0);
+    CHECK(!requested(), "ignored: a lock is never parked");
+    end();
+    g_status = NO_VIDEO;
+    g_wear_set = "1";
+    g_prox_on = 0;
+    g_prox_away = 0;
+    set("Off", "Off");
 }
 
 /* Getters missing from the UI: looked for a few times, not every 4 s for good. Last: they stay unresolved after it. */
@@ -807,6 +845,7 @@ int main(void)
     late_worker();
     off_for_weeks();
     stuck_request();
+    wear_ignored();
     missing_getters();
 
     char c[96];

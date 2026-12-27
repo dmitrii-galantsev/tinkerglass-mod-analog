@@ -10,7 +10,7 @@ VTX ))) the goggles' O4 radio ─ receive hook ─USB─► analog_view ─ FM, 
 Status: **experimental picture profiles, sliders and picture calm**, the clean picture for Screen Cast (30 or 60 fps), recording by Back
 twice or at sync lock, and the Audience (with a scan of every channel that puts the live ones on tiles, and a speed pass: a sweep that
 backs off, a dwell cut to what the radio allows, no radio reload on opening, a 3-tile layout), on upstream Analog
-0.9.0 as 0.9.0+tg.33. On a Goggles 3 (01.00.1600) 0.9.0+tg.31 ran on noise only on 2026-12-26: entering, a killed service, the park after 1 min
+0.9.0 as 0.9.0+tg.34. On a Goggles 3 (01.00.1600) 0.9.0+tg.31 ran on noise only on 2026-12-26: entering, a killed service, the park after 1 min
 on a desk, waking by a move, and leaving. Upstream 0.7.0's streaming ran on the goggles on 2026-12-19 on noise only (10 and 20 MHz, 4 to 7 minutes each, 0 radio restarts; no PAL, no transmitter). Recording by itself ran on one Goggles 3 (firmware 01.00.1600) on a flight on 2026-12-19, cable unplugged: it started the recording at sync lock and stopped it when the signal went (the mod's log: "the picture locked" at 23:53:05 UTC, "the signal is gone" at 23:56:40 UTC), and the file is 214.40 s, 12851 frames, 1080p at 59.94 fps. The Audience tiles with a
 real picture were seen by the owner on 2026-12-19; every Audience speed number (visits a second, time to find a
 pilot, open and pick times) is from host simulation, not measured on the goggles. Keep `film` and `picture_calm` Off outside bench tests.
@@ -95,7 +95,7 @@ showing how many are on), **Reception HUD** (`hud_side`, `hud_vpos`, `hud_size`,
 **Audience** (`audience_channels`, `audience_tiles`, `audience_dwell`, `audience_colour`),
 **Signal filters** (`click_filter`, `channel_filter`, `steady_black`, `weak_picture`,
 `sync_flywheel`, `hold_lost_lines`, `temporal_filter`, `search_on_open`, `cp_offload`, its row
-showing how many are active), **Power save** (`power_save`, `power_off`, `power_volume`); `auto_rec`,
+showing how many are active), **Power save** (`power_save`, `power_off`, `power_wear`, `power_volume`); `auto_rec`,
 `bandwidth`, `antennas` and `picture_shape` stay on the mod's own page.
 
 `picture_tuning` and `gamma` are gone (0.7.0+tg.22): a saved file that still has them loads without an error
@@ -126,6 +126,7 @@ before 0.7.0+tg.22 apply again if they are in range.
 | `cp_offload` | on | All four antennas: the radio's idle second core (CP, `hook/cp_hook.c`) combines them instead of the goggles, and sends the combined I/Q (31 MB/s instead of 123 MB/s). The goggles still run `channel_filter` and take the phase. Without that core the goggles combine as before. The picture starts again within a second when it changes. |
 | `power_save` | Off | Experimental. `1 min`, `5 min` or `10 min`: unused that long and without a signal lock for as long, the picture ends, the radio is parked and DDR lowered, until a key, a move or putting the goggles on. See [Power save](#power-save). |
 | `power_off` | Off | Experimental. `5`, `10`, `15` or `30 min`: unused that long, the goggles switch off as their power key does, never sooner than 1 min after the park when `power_save` is set too. The last minute is the warning: two soft clicks every 10 s, every 2 s at the end; any use cancels it. |
+| `power_wear` | on | Off: `power_save` and `power_off` ignore the proximity sensor. See [Power save](#power-save). |
 | `power_volume` | 50 % | The warning's loudness, 0 to 200 % in steps of 10; 100 % is as loud as DJI's button click, whatever the Sounds mod's volume or Off. A change plays one click. 0 is silent, and then nothing is switched off. |
 
 Every picture also writes `radio.log` beside `analog.status`: every 10 s the fields, sync, noise, the weak-picture level (`weak`, 0 off), signal, gain and
@@ -147,6 +148,10 @@ for a reason of its own (a PC on USB, for one) or a key that cannot be read coun
 lock or a recording: the time without use starts when it ends. The goggles step down only off the face by the
 proximity sensor, or still on a desk where the sensor is off; a locked signal while they are worn never steps them
 down.
+
+With `power_wear` (Wear sensor) off, the detector does not read the proximity sensor and takes it as unknown, for a
+sensor that is covered or reads wrong: the goggles step down only lying still, and a locked signal never steps them
+down, on a desk too. It changes nothing in DJI's own blanking of the panels.
 
 - **Park** (`power_save`): the picture ends and the radio is held in reset, out of its firmware and off USB, with DJI's
   radio service still stopped; DDR goes from 4 to 2 GHz (`userspace` governor only, one blanked frame each way). Home

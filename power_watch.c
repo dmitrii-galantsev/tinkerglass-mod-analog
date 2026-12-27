@@ -57,6 +57,7 @@ static pthread_mutex_t g_mu = PTHREAD_MUTEX_INITIALIZER;
 static idle_t g_idle;                   /* under g_mu: the IMU thread and the worker */
 static int g_detecting;                 /* atomic: the detector runs (a setting on while analog is on), and its threads */
 static int g_park_min, g_off_min;       /* atomic: power_save and power_off in minutes, 0 for Off */
+static int g_wear = 1;                  /* atomic: power_wear; 0 reads the proximity sensor as unknown */
 static int g_volume = -1;               /* atomic: power_volume in % */
 static int g_keys_on, g_imu_on;         /* the threads run */
 static int g_keys_dead;                 /* atomic: a key device cannot be read: nobody can say there is no use */
@@ -605,7 +606,8 @@ void power_watch_step(int analog, const char *status)
     const unsigned keys_now = __atomic_load_n(&g_keys, __ATOMIC_ACQUIRE);
     const unsigned new_keys = keys_now - keys_seen;
     keys_seen = keys_now;
-    const idle_inputs in = { .now_ms = now, .locked = locked(status), .prox = proximity(), .flying = stock_ui_flying(),
+    const int prox = __atomic_load_n(&g_wear, __ATOMIC_RELAXED) ? proximity() : IDLE_PROX_UNKNOWN;
+    const idle_inputs in = { .now_ms = now, .locked = locked(status), .prox = prox, .flying = stock_ui_flying(),
                              .recording = record_runs(), .hold = hold() };
     detector_tick(&in, new_keys);
     power_off();
@@ -621,6 +623,11 @@ static void settings_read(void)
 {
     __atomic_store_n(&g_park_min, setting("power_save"), __ATOMIC_RELAXED);
     __atomic_store_n(&g_off_min, setting("power_off"), __ATOMIC_RELAXED);
+    char v[4];
+    const int wear = !(H->cfg_get(NULL, "power_wear", v, sizeof v) > 0 && v[0] == '0');
+    if (__atomic_exchange_n(&g_wear, wear, __ATOMIC_RELAXED) != wear) {
+        TG_LOG(H, TG_INFO, "power: Wear sensor %s", wear ? "used" : "ignored");
+    }
     const int vol = setting("power_volume");
     const int was = __atomic_exchange_n(&g_volume, vol, __ATOMIC_RELAXED);
     if (was < 0 || was == vol) {

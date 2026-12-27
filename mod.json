@@ -3,7 +3,7 @@
   "sdk": "^1.11.0",
   "id": "analog",
   "name": "Analog FPV",
-  "version": "0.9.0+tg.33",
+  "version": "0.9.0+tg.34",
   "summary": "Analog 5.8 GHz video, received by the goggles' own radio.",
   "description": "Analog video via the goggles' own O4 radio, no receiver module. Combines all four antennas for a steadier picture on weak links. Adds ANALOG to the Select Aircraft menu. Experimental picture profiles, sliders and picture calm. Goggles 3 (firmware 01.00.1600) and Goggles N3 (01.00.0900).",
   "images": [
@@ -451,6 +451,14 @@
       "live": true,
       "help": "Experimental. Unused this long, the goggles switch off as their power button does, never sooner than 1 min after the park. A warning of soft clicks fills the last minute; any use cancels it. Off: never."
     },
+    "power_wear": {
+      "type": "bool",
+      "label": "Wear sensor",
+      "section": "power",
+      "default": true,
+      "live": true,
+      "help": "Off: Power save and Power off after ignore the sensor that says the goggles are worn, so a covered sensor does not keep them awake. They then count as unused only lying still, and never with a signal."
+    },
     "power_volume": {
       "type": "int",
       "label": "Warning volume",
@@ -497,7 +505,7 @@
     "power": {
       "label": "Power save",
       "glyph": "settings",
-      "summary": "Park, power off and warning volume"
+      "summary": "Park, power off, wear sensor, warning"
     }
   },
   "menu": [
