@@ -1161,7 +1161,7 @@ int main(int argc, char **argv) {
     picture_init(g_width, g_height);
     fm_cvbs_init(&D, RADIO_RATE, 1);
     settings_apply(&set, &D.despike, &D.steady_black, &g_calm, &g_lowpass, &D.flywheel, &g_hold_lost, &g_picture_calm, &D.chroma_lp,
-                   &D.film);
+                   &D.film, &D.tune);
     D.no_weak = !set.weak_picture;
     if (screen_open(g_width, g_height, still_wanted) < 0) goto out;
     if (g_status) {
@@ -1267,7 +1267,7 @@ int main(int argc, char **argv) {
                 set = g_set_next;
                 __atomic_store_n(&g_set_read, 0, __ATOMIC_RELEASE);
                 settings_apply(&set, &D.despike, &D.steady_black, &g_calm, &g_lowpass, &D.flywheel, &g_hold_lost, &g_picture_calm,
-                               &D.chroma_lp, &D.film);
+                               &D.chroma_lp, &D.film, &D.tune);
                 D.no_weak = !set.weak_picture;
             }
             later_call(LATER_READ, settings_fetch);

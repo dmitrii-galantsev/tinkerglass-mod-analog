@@ -8,6 +8,7 @@
 
 static int fails;
 static int picture, chroma_lp, film;     /* picture_calm and film, as settings_apply sets them */
+static cvbs_tune_t tune;
 #define CHECK(c) do { if (!(c)) { fails++; printf("FAIL %s:%d: %s\n", __FILE__, __LINE__, #c); } } while (0)
 
 static analog_settings_t from(const char *text) {
@@ -27,7 +28,7 @@ static int second_field(int temporal) {
     static field_t f;
     analog_settings_t s = from(temporal ? "temporal_filter=1\n" : "temporal_filter=0\n");
     int despike = 1, steady = 0, lowpass = 0, fly = 1;
-    settings_apply(&s, &despike, &steady, &g_calm, &lowpass, &fly, &g_hold_lost, &picture, &chroma_lp, &film);
+    settings_apply(&s, &despike, &steady, &g_calm, &lowpass, &fly, &g_hold_lost, &picture, &chroma_lp, &film, &tune);
     memset(&m, 0, sizeof m);
     memset(&f, 0, sizeof f);
     f.h = 240;
@@ -45,7 +46,7 @@ static int click(int on) {
     analog_settings_t s = from(on ? "click_filter=Single samples\n" : "click_filter=Off\n");
     int calm = 1, lowpass = 0, hold = 1;
     memset(&d, 0, sizeof d);
-    settings_apply(&s, &d.despike, &d.steady_black, &calm, &lowpass, &d.flywheel, &hold, &picture, &d.chroma_lp, &d.film);
+    settings_apply(&s, &d.despike, &d.steady_black, &calm, &lowpass, &d.flywheel, &hold, &picture, &d.chroma_lp, &d.film, &d.tune);
     int16_t x[9] = { 0, 100, 0, -100, 20000, -100, 0, 100, 0 };
     despike_q13(&d, x, 8, NULL);
     return x[4];
@@ -61,7 +62,7 @@ static long said(const char *text, analog_settings_t *s) {
     dup2(out, 2);
     *s = from(text);
     int despike, steady, calm, lowpass, fly, hold;
-    settings_apply(s, &despike, &steady, &calm, &lowpass, &fly, &hold, &picture, &chroma_lp, &film);
+    settings_apply(s, &despike, &steady, &calm, &lowpass, &fly, &hold, &picture, &chroma_lp, &film, &tune);
     fflush(stdout);
     fflush(stderr);
     dup2(keep1, 1);
@@ -97,29 +98,41 @@ int main(void) {
     CHECK(s.picture_calm == PICTURE_CALM_EDGES);
     {
         int despike, steady, calm, lowpass, fly, hold;
-        settings_apply(&s, &despike, &steady, &calm, &lowpass, &fly, &hold, &picture, &chroma_lp, &film);
+        settings_apply(&s, &despike, &steady, &calm, &lowpass, &fly, &hold, &picture, &chroma_lp, &film, &tune);
         CHECK(picture == PICTURE_CALM_EDGES && chroma_lp == 1);
         s = from("picture_calm=something else\n");
         CHECK(s.picture_calm == 0);
-        settings_apply(&s, &despike, &steady, &calm, &lowpass, &fly, &hold, &picture, &chroma_lp, &film);
+        settings_apply(&s, &despike, &steady, &calm, &lowpass, &fly, &hold, &picture, &chroma_lp, &film, &tune);
         CHECK(picture == PICTURE_CALM_OFF && chroma_lp == 0);
     }
 
-    /* picture_tuning and its four sliders are gone. The owner's saved file still has them: it reads as the same file
-     * without them, quietly, and film and picture_calm apply by their own values */
+    /* picture_tuning and gamma are gone: a file that still has them reads as one without, quietly, and film, the sliders
+     * and picture_calm apply by their own values */
     {
         analog_settings_t old, now;
-        const long n = said("picture_tuning=On\nsaturation=100\ncontrast=90\nbrightness=0\ngamma=95\nfilm=Soft\n"
+        const long n = said("picture_tuning=On\ncontrast=90\ngamma=95\nfilm=Soft\n"
                             "picture_calm=Colour + edges\n", &old);
         CHECK(n == 0);
         CHECK(old.film == FILM_SOFT && old.picture_calm == PICTURE_CALM_EDGES);
         CHECK(film == CVBS_FILM_SOFT && picture == PICTURE_CALM_EDGES && chroma_lp == 1);
-        now = from("film=Soft\npicture_calm=Colour + edges\n");
+        now = from("contrast=90\nfilm=Soft\npicture_calm=Colour + edges\n");
         CHECK(!memcmp(&old, &now, sizeof old));
         /* picture_tuning=Off no longer switches them off */
         CHECK(said("picture_tuning=Off\nsaturation=55\ngamma=175\nfilm=Strong\npicture_calm=Colour\n", &old) == 0);
         CHECK(old.film == FILM_STRONG && old.picture_calm == PICTURE_CALM_COLOUR);
         CHECK(film == CVBS_FILM_STRONG && picture == PICTURE_CALM_COLOUR && chroma_lp == 1);
+    }
+
+    /* the sliders: their range's ends count, anything outside or not a number is the default */
+    s = from("film=Skyzone\nbrightness=-50\ncontrast=150\nsaturation=0\nhue=30\n");
+    CHECK(s.brightness == -50 && s.contrast == 150 && s.saturation == 0 && s.hue == 30);
+    s = from("brightness=51\ncontrast=49\nsaturation=\nhue=5x\n");
+    CHECK(s.brightness == 0 && s.contrast == 100 && s.saturation == 100 && s.hue == 0);
+    {
+        int despike, steady, calm, lowpass, fly, hold;
+        s = from("brightness=5\ncontrast=85\nsaturation=110\nhue=-10\n");
+        settings_apply(&s, &despike, &steady, &calm, &lowpass, &fly, &hold, &picture, &chroma_lp, &film, &tune);
+        CHECK(tune.brightness == 5 && tune.contrast == 85 && tune.saturation == 110 && tune.hue == -10);
     }
 
     s = from("cp_offload=0\n");
@@ -165,10 +178,10 @@ int main(void) {
     {
         int despike = 0, steady = 0, calm = 1, lowpass = 0, fly = 0, hold = 0;
         s = from("click_filter=Phase impulses\nchannel_filter=1\nsteady_black=1\n");
-        settings_apply(&s, &despike, &steady, &calm, &lowpass, &fly, &hold, &picture, &chroma_lp, &film);
+        settings_apply(&s, &despike, &steady, &calm, &lowpass, &fly, &hold, &picture, &chroma_lp, &film, &tune);
         CHECK(despike == CVBS_CLICK_IMPULSES && steady == 1 && lowpass == 1 && fly == 1 && hold == 1);
         s = from("sync_flywheel=0\nhold_lost_lines=0\n");
-        settings_apply(&s, &despike, &steady, &calm, &lowpass, &fly, &hold, &picture, &chroma_lp, &film);
+        settings_apply(&s, &despike, &steady, &calm, &lowpass, &fly, &hold, &picture, &chroma_lp, &film, &tune);
         CHECK(fly == 0 && hold == 0);
     }
 
@@ -179,16 +192,16 @@ int main(void) {
         fm_cvbs_init(&d, 15360000, 1);
         CHECK(d.film == CVBS_FILM_OFF);
         s = from("film=Strong\n");
-        settings_apply(&s, &d.despike, &d.steady_black, &calm, &lowpass, &d.flywheel, &hold, &picture, &d.chroma_lp, &d.film);
+        settings_apply(&s, &d.despike, &d.steady_black, &calm, &lowpass, &d.flywheel, &hold, &picture, &d.chroma_lp, &d.film, &d.tune);
         CHECK(d.film == CVBS_FILM_STRONG);
         s = from("film=Soft\n");
-        settings_apply(&s, &d.despike, &d.steady_black, &calm, &lowpass, &d.flywheel, &hold, &picture, &d.chroma_lp, &d.film);
+        settings_apply(&s, &d.despike, &d.steady_black, &calm, &lowpass, &d.flywheel, &hold, &picture, &d.chroma_lp, &d.film, &d.tune);
         CHECK(d.film == CVBS_FILM_SOFT);
         s = from("film=Skyzone\n");
-        settings_apply(&s, &d.despike, &d.steady_black, &calm, &lowpass, &d.flywheel, &hold, &picture, &d.chroma_lp, &d.film);
+        settings_apply(&s, &d.despike, &d.steady_black, &calm, &lowpass, &d.flywheel, &hold, &picture, &d.chroma_lp, &d.film, &d.tune);
         CHECK(d.film == CVBS_FILM_SKY && picture == PICTURE_CALM_OFF);
         s = from("hud_side=Left\n");
-        settings_apply(&s, &d.despike, &d.steady_black, &calm, &lowpass, &d.flywheel, &hold, &picture, &d.chroma_lp, &d.film);
+        settings_apply(&s, &d.despike, &d.steady_black, &calm, &lowpass, &d.flywheel, &hold, &picture, &d.chroma_lp, &d.film, &d.tune);
         CHECK(d.film == CVBS_FILM_OFF);
     }
 

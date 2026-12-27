@@ -3,9 +3,9 @@
   "sdk": "^1.11.0",
   "id": "analog",
   "name": "Analog FPV",
-  "version": "0.9.0+tg.32",
+  "version": "0.9.0+tg.33",
   "summary": "Analog 5.8 GHz video, received by the goggles' own radio.",
-  "description": "Analog video via the goggles' own O4 radio, no receiver module. Combines all four antennas for a steadier picture on weak links. Adds ANALOG to the Select Aircraft menu. Experimental film look and picture calm. Goggles 3 (firmware 01.00.1600) and Goggles N3 (01.00.0900).",
+  "description": "Analog video via the goggles' own O4 radio, no receiver module. Combines all four antennas for a steadier picture on weak links. Adds ANALOG to the Select Aircraft menu. Experimental picture profiles, sliders and picture calm. Goggles 3 (firmware 01.00.1600) and Goggles N3 (01.00.0900).",
   "images": [
     "docs/screenshots/aircraft-list.png",
     "docs/screenshots/bottom-menu.png",
@@ -200,7 +200,55 @@
         "Skyzone"
       ],
       "live": true,
-      "help": "Off keeps the stock picture. Skyzone matches tone and colour to a Skyzone recording. Soft and Strong lower contrast before clipping, Strong more than Soft. Applies live."
+      "help": "Off keeps the stock picture. Skyzone matches tone and colour to a Skyzone recording. Soft and Strong lower contrast before clipping, Strong more than Soft. The sliders below work on top of any of them."
+    },
+    "brightness": {
+      "type": "int",
+      "label": "Brightness",
+      "section": "picture",
+      "default": 0,
+      "min": -50,
+      "max": 50,
+      "step": 5,
+      "unit": "%",
+      "live": true,
+      "help": "Lifts or lowers the whole picture, on top of the profile. 0 is unchanged."
+    },
+    "contrast": {
+      "type": "int",
+      "label": "Contrast",
+      "section": "picture",
+      "default": 100,
+      "min": 50,
+      "max": 150,
+      "step": 5,
+      "unit": "%",
+      "live": true,
+      "help": "Lower is flatter, higher is harder. 100 is unchanged."
+    },
+    "saturation": {
+      "type": "int",
+      "label": "Colour",
+      "section": "picture",
+      "default": 100,
+      "min": 0,
+      "max": 200,
+      "step": 5,
+      "unit": "%",
+      "live": true,
+      "help": "Colour strength. 0 is black and white, 100 is unchanged."
+    },
+    "hue": {
+      "type": "int",
+      "label": "Hue",
+      "section": "picture",
+      "default": 0,
+      "min": -30,
+      "max": 30,
+      "step": 5,
+      "unit": "°",
+      "live": true,
+      "help": "Higher turns red towards yellow, lower towards magenta. 0 is unchanged."
     },
     "picture_calm": {
       "type": "enum",
@@ -427,7 +475,7 @@
     "picture": {
       "label": "Picture",
       "glyph": "picture",
-      "summary": "Profile and calm",
+      "summary": "Profile, sliders and calm",
       "count": true
     },
     "hud": {

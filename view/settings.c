@@ -2,6 +2,7 @@
 #include "settings.h"
 #include "../gen/tg_analog_contract.h"
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 static int on(const char *v, int dflt) {
@@ -20,6 +21,12 @@ static int choice(const char *v, const char *const *labels, int dflt) {
     for (int i = 0; labels[i]; i++) if (!strcmp(v, labels[i])) return i;
     return dflt;
 }
+/* a number of mod.json's range; anything else keeps the default */
+static int slider(const char *v, int min, int max, int dflt) {
+    char *end;
+    const long n = strtol(v, &end, 10);
+    return end == v || *end || n < min || n > max ? dflt : (int)n;
+}
 static const char *const PICTURE_CALM[] = { "Off", "Colour", "Colour + edges", NULL };   /* picture.h's PICTURE_CALM_* */
 static const char *const FILM[] = { "Off", "Soft", "Strong", "Skyzone", NULL };         /* fm_cvbs_demod.h's CVBS_FILM_* */
 static const char *const HUD_SIDE[] = { "Off", "Left", "Right", "Center", NULL };
@@ -31,6 +38,8 @@ void settings_read(const char *path, analog_settings_t *s) {
     s->combine = TG_ANTS_DEFAULT;
     s->shape = PIC_SHAPE_43;
     s->film = FILM_OFF;
+    s->brightness = s->hue = 0;
+    s->contrast = s->saturation = 100;
     s->click_filter = 2;
     s->temporal = 1;
     s->picture_calm = 0;
@@ -57,6 +66,10 @@ void settings_read(const char *path, analog_settings_t *s) {
             s->combine = !strncmp(v, "All", 3) ? TG_ANTS_ALL : !strncmp(v, "Two", 3) ? 1 : !strncmp(v, "Best", 4) ? 0 : s->combine;
         if (!strcmp(line, "picture_shape")) s->shape = !strcmp(v, "16:9") ? PIC_SHAPE_169 : !strcmp(v, "Native 2x") ? PIC_SHAPE_2X : !strcmp(v, "4:3") ? PIC_SHAPE_43 : s->shape;
         if (!strcmp(line, "film")) s->film = choice(v, FILM, 0);
+        if (!strcmp(line, "brightness")) s->brightness = slider(v, -50, 50, 0);
+        if (!strcmp(line, "contrast")) s->contrast = slider(v, 50, 150, 100);
+        if (!strcmp(line, "saturation")) s->saturation = slider(v, 0, 200, 100);
+        if (!strcmp(line, "hue")) s->hue = slider(v, -30, 30, 0);
         if (!strcmp(line, "click_filter")) s->click_filter = click_choice(v, 2);
         if (!strcmp(line, "channel_filter")) s->channel_filter = on(v, 1);
         if (!strcmp(line, "steady_black")) s->steady_black = on(v, 1);
@@ -74,9 +87,11 @@ void settings_read(const char *path, analog_settings_t *s) {
 }
 
 void settings_apply(const analog_settings_t *s, int *despike, int *steady, int *calm, int *lowpass, int *flywheel, int *hold,
-                    int *picture, int *chroma_lp, int *film) {
+                    int *picture, int *chroma_lp, int *film, cvbs_tune_t *tune) {
     *despike = s->click_filter;
     *film = s->film;
+    *tune = (cvbs_tune_t){ .brightness = (int16_t)s->brightness, .contrast = (int16_t)s->contrast,
+                           .saturation = (int16_t)s->saturation, .hue = (int16_t)s->hue };
     *steady = s->steady_black;
     *flywheel = s->flywheel;
     __atomic_store_n(hold, s->hold_lost, __ATOMIC_RELAXED);

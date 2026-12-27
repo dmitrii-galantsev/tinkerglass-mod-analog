@@ -772,8 +772,8 @@ typedef struct {
     int16_t         my;
     int             simd;
     const cvbs_film_t *film;        /* the film look, or 0 for the stock pack (YUV output only) */
-    const uint8_t *sky_y;           /* Sky uses the stock pack's Y, Cb and Cr */
-    int sky_phase;
+    const cvbs_grade_t *grade;      /* applied to the packed Y, Cb and Cr of any film, or 0 */
+    int             dither_row;
 } px_cfg_t;
 
 #ifdef CVBS_OUT_YUV
@@ -1170,61 +1170,89 @@ static void film_line(const int16_t *yb, const px_cfg_t *c, const int16_t *dr, c
     film_pixels(yb, c, &col, c->film, row);
 }
 
-/* Matched in video range after the stock pack, not on the wide-range decoder luma. Knots at
- * Y = 16, 32, ..., 224, 235; Q8 rows multiply (Cb - 128, Cr - 128) for delta Y, Cb and Cr. */
+/* ---- The grade: the Skyzone profile and the sliders, folded into one luma table and one chroma matrix, so its time
+ * does not depend on their values. It works in video range after the pack: the profile was fitted to recordings.
+ * Skyzone's knots are at Y = 16, 32, ..., 224, 235; its Q8 rows multiply (Cb - 128, Cr - 128) for delta Y, Cb, Cr. */
 static const uint8_t SKY_KNOTS[15] = { 30, 44, 59, 74, 88, 102, 117, 131, 145, 158, 171, 184, 197, 210, 219 };
 static const int16_t SKY_MATRIX[3][2] = { { 24, 20 }, { 260, -30 }, { -20, 231 } };
+static const int16_t FLAT_MATRIX[3][2] = { { 0, 0 }, { 256, 0 }, { 0, 256 } };
+#define GRADE_MID 2008      /* Q4 of 125.5, halfway from black to white: contrast turns around it */
 
 /* Static Bayer thresholds centred in 16 equal intervals. No field-to-field shimmer. */
-static const int16_t SKY_DITHER[4][8] = {
+static const int16_t GRADE_DITHER[4][8] = {
     {  2, 34, 10, 42,  2, 34, 10, 42 },
     { 50, 18, 58, 26, 50, 18, 58, 26 },
     { 14, 46,  6, 38, 14, 46,  6, 38 },
     { 62, 30, 54, 22, 62, 30, 54, 22 },
 };
 
-static void sky_init(uint8_t *lut)
+static int sky_q4(int y)
 {
+    const int k = y / 16 - 1, width = k == 13 ? 11 : 16, x = y - 16 * (k + 1);
+    return (16 * ((width - x) * SKY_KNOTS[k] + x * SKY_KNOTS[k + 1]) + width / 2) / width;
+}
+
+static void grade_fit(cvbs_grade_t *g, int film, const cvbs_tune_t *t)
+{
+    const int sky = film == CVBS_FILM_SKY;
+    const int16_t (*m)[2] = sky ? SKY_MATRIX : FLAT_MATRIX;
+    const double c = t->contrast / 100.0, lift = t->brightness * (219 * 16 / 400.0);
+    double sn, cs;
+    int q4[256], low = INT32_MAX;
+    sincos_d(t->hue * (HALF_PI_F / 90.0), &sn, &cs);
+    sn *= t->saturation / 100.0;
+    cs *= t->saturation / 100.0;
+    g->film = film;
+    g->tune = *t;
+    g->on = sky || t->brightness || t->contrast != 100 || t->saturation != 100 || t->hue;
+    /* A line near the curve, so what is left of it fits a byte in Q4 */
+    g->slope = (uint8_t)film_round(c * (sky ? 56 : 64));
     for (int i = 0; i < 256; i++) {
-        const int y = film_clamp(i, 16, 235), k = y / 16 - 1;
-        const int width = k == 13 ? 11 : 16, x = y - 16 * (k + 1);
-        /* Store only the residual from 7/8 Y + 12 so Q4 precision fits in one byte per knot sample. */
-        const int q4 = (16 * ((width - x) * SKY_KNOTS[k] + x * SKY_KNOTS[k + 1]) + width / 2) / width;
-        lut[i] = (uint8_t)(q4 - 14 * y - 192);
+        const int y = film_clamp(i, 16, 235);
+        q4[i] = film_round(GRADE_MID + lift + c * ((sky ? sky_q4(y) : 16 * y) - GRADE_MID));
+        const int left = 4 * q4[i] - g->slope * y;
+        if (left < low) low = left;
+    }
+    g->offset = (int16_t)low;
+    for (int i = 0; i < 256; i++) g->rest[i] = (uint8_t)((4 * q4[i] - g->slope * film_clamp(i, 16, 235) - low + 2) >> 2);
+    for (int j = 0; j < 2; j++) {
+        g->luma[j] = (int16_t)film_round(c * m[0][j] / 4);
+        g->cb[j] = (int16_t)film_round(cs * m[1][j] - sn * m[2][j]);
+        g->cr[j] = (int16_t)film_round(sn * m[1][j] + cs * m[2][j]);
     }
 }
 
-static inline int sky_dot(const int16_t *m, int u, int v)
+static inline int grade_dot(const int16_t *m, int u, int v)
 {
     return (m[0] * u + m[1] * v + 128) >> 8;
 }
 
 #if CVBS_NEON
-static inline int16x8_t sky_dot_v(const int16_t *m, int16x8_t u, int16x8_t v)
+static inline int16x8_t grade_dot_v(const int16_t *m, int16x8_t u, int16x8_t v)
 {
     const int32x4_t lo = vmlal_n_s16(vmull_n_s16(vget_low_s16(u), m[0]), vget_low_s16(v), m[1]);
     const int32x4_t hi = vmlal_high_n_s16(vmull_high_n_s16(u, m[0]), v, m[1]);
     return vrshrn_high_n_s32(vrshrn_n_s32(lo, 8), hi, 8);
 }
 
-static inline uint8x8_t sky_clip_v(int16x8_t x, int top)
+static inline uint8x8_t grade_clip_v(int16x8_t x, int top)
 {
-    return vmin_u8(vmax_u8(vqmovun_s16(x), vdup_n_u8(16)), vdup_n_u8(top));
+    return vmin_u8(vmax_u8(vqmovun_s16(x), vdup_n_u8(16)), vdup_n_u8((uint8_t)top));
 }
 
-static inline uint8x8_t sky_luma_v(uint8x8_t x, uint8x8_t residual, int16x8_t dy, int16x8_t threshold)
+static inline uint8x8_t grade_luma_v(uint8x8_t x, uint8x8_t rest, uint8x8_t slope, int16x8_t dy, int16x8_t threshold)
 {
-    const uint16x8_t q4 = vmlal_u8(vmovl_u8(residual), x, vdup_n_u8(14));
-    const int16x8_t q6 = vaddq_s16(vreinterpretq_s16_u16(vshlq_n_u16(q4, 2)), threshold);
-    return sky_clip_v(vshrq_n_s16(vaddq_s16(q6, dy), 6), 235);
+    const int16x8_t line = vreinterpretq_s16_u16(vaddq_u16(vmull_u8(x, slope), vshll_n_u8(rest, 2)));
+    return grade_clip_v(vshrq_n_s16(vaddq_s16(vaddq_s16(line, threshold), dy), 6), 235);
 }
 
-static void sky_neon(const uint8_t *lut, px_out_t row, const int16_t *dither)
+static void grade_neon(const cvbs_grade_t *g, px_out_t row, const int16_t *dither)
 {
-    const uint8x16x4_t t0 = vld1q_u8_x4(lut), t1 = vld1q_u8_x4(lut + 64);
-    const uint8x16x4_t t2 = vld1q_u8_x4(lut + 128), t3 = vld1q_u8_x4(lut + 192);
+    const uint8x16x4_t t0 = vld1q_u8_x4(g->rest), t1 = vld1q_u8_x4(g->rest + 64);
+    const uint8x16x4_t t2 = vld1q_u8_x4(g->rest + 128), t3 = vld1q_u8_x4(g->rest + 192);
     const int16x8_t mid = vdupq_n_s16(128);
-    const int16x8_t threshold = vaddq_s16(vld1q_s16(dither), vdupq_n_s16(192 * 4));
+    const int16x8_t threshold = vaddq_s16(vld1q_s16(dither), vdupq_n_s16(g->offset));
+    const uint8x8_t slope = vdup_n_u8(g->slope);
     for (int i = 0; i < CVBS_OUT_W / 2; i += 8) {
         const uint8x16_t x = vminq_u8(vmaxq_u8(vld1q_u8(row.y + 2 * i), vdupq_n_u8(16)), vdupq_n_u8(235));
         uint8x16_t y = vqtbl4q_u8(t0, x);
@@ -1233,22 +1261,22 @@ static void sky_neon(const uint8_t *lut, px_out_t row, const int16_t *dither)
         y = vqtbx4q_u8(y, t3, vsubq_u8(x, vdupq_n_u8(192)));
         const int16x8_t u = vsubq_s16(vreinterpretq_s16_u16(vmovl_u8(vld1_u8(row.cb + i))), mid);
         const int16x8_t v = vsubq_s16(vreinterpretq_s16_u16(vmovl_u8(vld1_u8(row.cr + i))), mid);
-        const int16x8_t dy = vmlaq_n_s16(vmulq_n_s16(u, SKY_MATRIX[0][0] / 4), v, SKY_MATRIX[0][1] / 4);
-        const uint8x8_t a = sky_luma_v(vget_low_u8(x), vget_low_u8(y), vzip1q_s16(dy, dy), threshold);
-        const uint8x8_t b = sky_luma_v(vget_high_u8(x), vget_high_u8(y), vzip2q_s16(dy, dy), threshold);
+        const int16x8_t dy = vmlaq_n_s16(vmulq_n_s16(u, g->luma[0]), v, g->luma[1]);
+        const uint8x8_t a = grade_luma_v(vget_low_u8(x), vget_low_u8(y), slope, vzip1q_s16(dy, dy), threshold);
+        const uint8x8_t b = grade_luma_v(vget_high_u8(x), vget_high_u8(y), slope, vzip2q_s16(dy, dy), threshold);
         vst1q_u8(row.y + 2 * i, vcombine_u8(a, b));
-        vst1_u8(row.cb + i, sky_clip_v(vaddq_s16(mid, sky_dot_v(SKY_MATRIX[1], u, v)), 240));
-        vst1_u8(row.cr + i, sky_clip_v(vaddq_s16(mid, sky_dot_v(SKY_MATRIX[2], u, v)), 240));
+        vst1_u8(row.cb + i, grade_clip_v(vaddq_s16(mid, grade_dot_v(g->cb, u, v)), 240));
+        vst1_u8(row.cr + i, grade_clip_v(vaddq_s16(mid, grade_dot_v(g->cr, u, v)), 240));
     }
 }
 #endif
 
-static void sky_line(const uint8_t *lut, px_out_t row, int simd, int phase)
+static void grade_line(const cvbs_grade_t *g, px_out_t row, int simd, int dither_row)
 {
-    const int16_t *dither = SKY_DITHER[phase];
+    const int16_t *dither = GRADE_DITHER[dither_row];
 #if CVBS_NEON
     if (simd) {
-        sky_neon(lut, row, dither);
+        grade_neon(g, row, dither);
         return;
     }
 #else
@@ -1256,14 +1284,14 @@ static void sky_line(const uint8_t *lut, px_out_t row, int simd, int phase)
 #endif
     for (int i = 0; i < CVBS_OUT_W / 2; i++) {
         const int u = row.cb[i] - 128, v = row.cr[i] - 128;
-        const int dy = (SKY_MATRIX[0][0] * u + SKY_MATRIX[0][1] * v) / 4;
+        const int dy = g->luma[0] * u + g->luma[1] * v;
         for (int j = 2 * i; j < 2 * i + 2; j++) {
             const int y = film_clamp(row.y[j], 16, 235);
-            const int q6 = 4 * (lut[y] + 14 * y + 192) + dy;
+            const int q6 = g->slope * y + 4 * g->rest[y] + g->offset + dy;
             row.y[j] = (uint8_t)film_clamp((q6 + dither[j & 3]) >> 6, 16, 235);
         }
-        row.cb[i] = (uint8_t)film_clamp(128 + sky_dot(SKY_MATRIX[1], u, v), 16, 240);
-        row.cr[i] = (uint8_t)film_clamp(128 + sky_dot(SKY_MATRIX[2], u, v), 16, 240);
+        row.cb[i] = (uint8_t)film_clamp(128 + grade_dot(g->cb, u, v), 16, 240);
+        row.cr[i] = (uint8_t)film_clamp(128 + grade_dot(g->cr, u, v), 16, 240);
     }
 }
 #endif
@@ -1351,14 +1379,11 @@ static void pixels_line(const int16_t *yb, const px_cfg_t *c, const int16_t *dr,
                         const int16_t *db, PX_OUT_T row)
 {
 #ifdef CVBS_OUT_YUV
-    if (c->film) {
-        film_line(yb, c, dr, dg, db, row);
-        return;
-    }
-#endif
+    if (c->film) film_line(yb, c, dr, dg, db, row);
+    else stock_line(yb, c, dr, dg, db, row);
+    if (c->grade) grade_line(c->grade, row, c->simd, c->dither_row);
+#else
     stock_line(yb, c, dr, dg, db, row);
-#ifdef CVBS_OUT_YUV
-    if (c->sky_y) sky_line(c->sky_y, row, c->simd, c->sky_phase);
 #endif
 }
 
@@ -1647,7 +1672,8 @@ void fm_cvbs_init(fm_cvbs_demod_t *d, uint32_t sample_rate_hz, int enable_color)
     line_tables_init(d);
 #ifdef CVBS_OUT_YUV
     for (int i = 0; i < 2; i++) film_fit(&d->film_fit[i], &FILM_SHAPE[i]);
-    sky_init(d->sky_y);
+    d->tune = (cvbs_tune_t){ .contrast = 100, .saturation = 100 };
+    grade_fit(&d->grade, d->film, &d->tune);
 #endif
 
     /* Sync path runs at ~3.84 MSPS: decimate by a power of two */
@@ -2140,11 +2166,12 @@ static void decode_scanline(fm_cvbs_demod_t *d, const int16_t *line, int avail, 
     pc.cidx  = d->pc_idx[si];
     pc.simd  = d->px_simd[si];
     pc.film  = 0;
-    pc.sky_y = 0;
-    pc.sky_phase = y & 3;
+    pc.grade = 0;
+    pc.dither_row = y & 3;
 #ifdef CVBS_OUT_YUV
     if (d->film == CVBS_FILM_SOFT || d->film == CVBS_FILM_STRONG) pc.film = &d->film_fit[d->film - 1];
-    if (d->film == CVBS_FILM_SKY) pc.sky_y = d->sky_y;
+    if (d->grade.film != d->film || memcmp(&d->grade.tune, &d->tune, sizeof d->tune)) grade_fit(&d->grade, d->film, &d->tune);
+    if (d->grade.on) pc.grade = &d->grade;
 #endif
     {
         /* Black is the blanking level in NTSC too: FPV cameras send no 7.5 IRE setup, and taking it off cut their shadows */

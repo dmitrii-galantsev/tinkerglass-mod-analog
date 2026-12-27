@@ -68,6 +68,21 @@ typedef struct {
     int16_t a1, c2, c3;                 /* the colour gain's chord between two lumas: Q12, Q13, Q14 */
 } cvbs_film_t;
 
+/* The picture sliders */
+typedef struct {
+    int16_t brightness;                 /* -50..50: 100 would be a quarter of the way from black to white */
+    int16_t contrast, saturation;       /* 50..150 and 0..200 %, 100 is unchanged */
+    int16_t hue;                        /* -30..30 degrees, up turns red towards yellow */
+} cvbs_tune_t;
+
+/* Q6 luma = slope * Y + 4 * rest[Y] + offset + luma . (Cb, Cr); cb and cr are Q8 */
+typedef struct {
+    int film, on;                       /* the film it was fitted for; 0: the grade changes nothing */
+    cvbs_tune_t tune;                   /* and the sliders */
+    int16_t offset, luma[2], cb[2], cr[2];
+    uint8_t slope, rest[256];
+} cvbs_grade_t;
+
 typedef struct {
     /* Configuration */
     uint32_t sample_rate_hz;   /* e.g. 15360000 or 7680000 */
@@ -77,6 +92,7 @@ typedef struct {
     int      steady_black;     /* 1 = each line takes the smoothed blanking level instead of its own back porch's */
     int      flywheel;         /* 1 = line and field flywheel (pulses only where predicted; default), 0 = any pulse */
     int      film;             /* CVBS_FILM_*: the film look of the YUV pixel pack (default off) */
+    cvbs_tune_t tune;          /* the picture sliders, on top of any film (YUV output only) */
     int      chroma_lp;        /* 1 = a further [1 2 1] low-pass on each line's chroma samples (picture_calm) */
     cvbs_std_t force_std;      /* CVBS_STD_AUTO, NTSC, or PAL */
 
@@ -165,7 +181,7 @@ typedef struct {
     uint8_t  pc_idx[2][CVBS_PX_GROUPS][16];
     int      px_simd[2];                /* table offsets fit the vector kernel */
     cvbs_film_t film_fit[2];            /* CVBS_FILM_SOFT and CVBS_FILM_STRONG */
-    uint8_t sky_y[256];                 /* CVBS_FILM_SKY, indexed by video-range Y */
+    cvbs_grade_t grade;                 /* of film and tune, refitted when either changes */
 
     /* ---- Line decoder running state ---- */
     float    sync_h_ema;       /* smoothed sync pulse height (sync tip -> blanking) */

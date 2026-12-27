@@ -31,11 +31,13 @@ test("the settings keep flat keys and gain section metadata and glyphs", () => {
   const portableGlyphs = new Set(["picture", "film", "calm", "display", "settings"]);
   assert.equal(manifest.sections?.picture?.label, "Picture");
   assert.equal(manifest.sections?.picture?.glyph, "picture");
-  assert.equal(manifest.sections?.picture?.summary, "Profile and calm");
+  assert.equal(manifest.sections?.picture?.summary, "Profile, sliders and calm");
   assert.deepEqual(manifest.config?.film?.options, ["Off", "Soft", "Strong", "Skyzone"]);
   assert.equal(manifest.sections?.picture?.hint, undefined, "nothing on the page is hidden");
+  const sliders = ["brightness", "contrast", "saturation", "hue"];
   assert.deepEqual(Object.keys(manifest.config).filter((k) => manifest.config[k].section === "picture"),
-    Object.keys(pictureGlyphs));
+    ["film", ...sliders, "picture_calm"]);
+  for (const key of sliders) assert.ok(manifest.config[key].live, `${key} applies at once`);
   for (const [key, glyph] of Object.entries(pictureGlyphs)) {
     assert.ok(manifest.config?.[key], `${key} stays in the flat config`);
     assert.equal(manifest.config[key].section, "picture", key);
@@ -43,7 +45,7 @@ test("the settings keep flat keys and gain section metadata and glyphs", () => {
     assert.equal(manifest.config[key].when, undefined, `${key} is always shown`);
     assert.ok(portableGlyphs.has(glyph), `${key} uses a glyph older hosts know`);
   }
-  for (const key of ["picture_tuning", "saturation", "contrast", "brightness", "gamma"])
+  for (const key of ["picture_tuning", "gamma"])
     assert.equal(manifest.config?.[key], undefined, `${key} is gone`);
   assert.equal(manifest.sections?.hud?.label, "Reception HUD");
   assert.equal(manifest.sections?.hud?.glyph, "display");

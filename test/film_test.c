@@ -55,12 +55,18 @@ static double composite(double t) {
     return 55 + 30 * (cos(hue) * cos(wt) - sin(hue) * sin(wt));
 }
 
-/* One hash per field after the warm-up; the look is `first`, and `then` from the field after field `at` ends */
+#define NEUTRAL_TUNE { .contrast = 100, .saturation = 100 }
+static const cvbs_tune_t NEUTRAL = NEUTRAL_TUNE;
+static cvbs_tune_t moved = NEUTRAL_TUNE;
+
+/* One hash per field after the warm-up; the look is `first` with the sliders as `moved`, and `then` with neutral ones
+ * from the field after field `at` ends */
 static void fields(int first, int then, int at, uint32_t *sums) {
     static fm_cvbs_demod_t d;
     static uint8_t buf[4096];
     fm_cvbs_init(&d, 15360000, 1);
     d.film = first;
+    d.tune = moved;
     double phase = 0;
     rng = 0x2468ace1u;
     for (long n = 0, field = 0; field < FIELDS;) {
@@ -75,7 +81,10 @@ static void fields(int first, int then, int at, uint32_t *sums) {
             sums[field - WARM] = fnv(h, &d.out_c[0][0][0], sizeof d.out_c);
         }
         field++;
-        if (field == at) d.film = then;
+        if (field == at) {
+            d.film = then;
+            d.tune = NEUTRAL;
+        }
     }
 }
 
@@ -99,6 +108,11 @@ static void decoded(void) {
         for (int i = 0; i < 3; i++) CHECK(live[i] == look[f - 1][i], "film %d field %d before the change", f, i);
         for (int i = 4; i < FIELDS - WARM; i++) CHECK(live[i] == off[i], "field %d after film %d is not Off's", i, f);
     }
+    moved.contrast = 85;
+    fields(CVBS_FILM_OFF, CVBS_FILM_OFF, WARM + 3, live);
+    for (int i = 0; i < 3; i++) CHECK(live[i] != off[i], "the contrast slider does nothing in field %d", i);
+    for (int i = 4; i < FIELDS - WARM; i++) CHECK(live[i] == off[i], "field %d after the slider is back is not Off's", i);
+    moved = NEUTRAL;
 }
 
 static analog_settings_t conf(const char *text) {
@@ -122,7 +136,7 @@ static uint32_t calm_fields(const char *text) {
     int lowpass = 0;
     fm_cvbs_init(&d, 15360000, 1);
     settings_apply(&s, &d.despike, &d.steady_black, &g_calm, &lowpass, &d.flywheel, &g_hold_lost, &g_picture_calm, &d.chroma_lp,
-                   &d.film);
+                   &d.film, &d.tune);
     memset(&m, 0, sizeof m);
     double phase = 0;
     uint32_t sum = 2166136261u;
@@ -169,6 +183,7 @@ static int16_t px_w[CVBS_PX_GROUPS][8];
 static int16_t line_y[CVBS_LINE_MAX], line_r[CVBS_CHROMA_MAX], line_g[CVBS_CHROMA_MAX], line_b[CVBS_CHROMA_MAX];
 typedef struct { uint8_t y[CVBS_OUT_W], cb[CVBS_OUT_W / 2], cr[CVBS_OUT_W / 2]; } line_out_t;
 static fm_cvbs_demod_t looks;
+static cvbs_grade_t sky_grade;
 
 static px_cfg_t flat_cfg(int film) {
     for (int g = 0; g < CVBS_PX_GROUPS; g++) {
@@ -185,7 +200,7 @@ static px_cfg_t flat_cfg(int film) {
     return (px_cfg_t){ .base = px_base, .idx = px_idx, .w = px_w, .cbase = px_cbase, .cidx = px_cidx, .blank = 0,
                        .sy = 1, .my = 16384, .simd = CVBS_NEON,
                        .film = film == CVBS_FILM_SOFT || film == CVBS_FILM_STRONG ? &looks.film_fit[film - 1] : NULL,
-                       .sky_y = film == CVBS_FILM_SKY ? looks.sky_y : NULL };
+                       .grade = film == CVBS_FILM_SKY ? &sky_grade : NULL };
 }
 
 static void line(int film, int colour, line_out_t *o) {
@@ -333,15 +348,15 @@ static void tone_range(void) {
 }
 
 static void sky(void) {
-    const uint8_t *lut = looks.sky_y;
+    const cvbs_grade_t *g = &sky_grade;
     int q4[256];
-    CHECK(sky_dot(SKY_MATRIX[0], -32, 80) == 3 && sky_dot(SKY_MATRIX[1], -32, 80) == -42 &&
-          sky_dot(SKY_MATRIX[2], -32, 80) == 75, "Sky orange anchor changed");
+    CHECK(grade_dot(SKY_MATRIX[0], -32, 80) == 3 && grade_dot(SKY_MATRIX[1], -32, 80) == -42 &&
+          grade_dot(SKY_MATRIX[2], -32, 80) == 75, "Sky orange anchor changed");
     for (int i = 0; i < 256; i++) {
         const int y = film_clamp(i, 16, 235), a = y & ~15, b = a == 224 ? 235 : a + 16;
         const double mix = (y - a) / (double)(b - a);
         const int want = (int)lround(16 * ((1 - mix) * SKY_KNOTS[a / 16 - 1] + mix * SKY_KNOTS[a / 16]));
-        q4[i] = lut[i] + 14 * y + 192;
+        q4[i] = (4 * g->rest[i] + g->slope * y + g->offset) / 4;
         CHECK(q4[i] == want && (!i || (q4[i] >= q4[i-1] && q4[i] - q4[i-1] <= 16)), "Sky Y[%d] = %d, expected %d", i, q4[i], want);
     }
     CHECK(q4[16] == 30 * 16 && q4[128] == 131 * 16 && q4[235] == 219 * 16, "Sky grey anchors changed");
@@ -351,7 +366,7 @@ static void sky(void) {
         for (int phase = 0; phase < 4; phase++) {
             memset(&a, 128, sizeof a);
             memset(a.y, y, sizeof a.y);
-            sky_line(lut, (px_out_t){ a.y, a.cb, a.cr }, 1, phase);
+            grade_line(g, (px_out_t){ a.y, a.cb, a.cr }, 1, phase);
             for (int x = 0; x < 4; x++) sum += a.y[x];
         }
         CHECK(sum == q4[y], "Sky grey %d lost its fractional level: %d vs %d", y, sum, q4[y]);
@@ -366,8 +381,8 @@ static void sky(void) {
         }
         b = a;
         const int phase = (u + 128) & 3;
-        sky_line(lut, (px_out_t){ a.y, a.cb, a.cr }, 0, phase);
-        sky_line(lut, (px_out_t){ b.y, b.cb, b.cr }, 1, phase);
+        grade_line(g, (px_out_t){ a.y, a.cb, a.cr }, 0, phase);
+        grade_line(g, (px_out_t){ b.y, b.cb, b.cr }, 1, phase);
         different += memcmp(&a, &b, sizeof a) != 0;
         for (int i = 0; i < 256; i++) {
             int d[3];
@@ -375,7 +390,7 @@ static void sky(void) {
                 d[j] = (int)floor(0.5 + (u * SKY_MATRIX[j][0] + (i - 128) * SKY_MATRIX[j][1]) / 256.0);
             const int y = (uint8_t)(u + i);
             const int dy = 6 * u + 5 * (i - 128);
-            const int16_t *threshold = SKY_DITHER[phase] + (2 * i & 3);
+            const int16_t *threshold = GRADE_DITHER[phase] + (2 * i & 3);
             errors += a.y[2 * i] != film_clamp((4 * q4[y] + dy + threshold[0]) >> 6, 16, 235) ||
                       a.y[2 * i + 1] != film_clamp((4 * q4[255 - y] + dy + threshold[1]) >> 6, 16, 235) ||
                       a.cb[i] != film_clamp(128 + d[1], 16, 240) || a.cr[i] != film_clamp(128 + d[2], 16, 240);
@@ -383,17 +398,71 @@ static void sky(void) {
     }
     CHECK(!errors && !different, "Sky: %d incorrect pairs, %d lines differ from scalar", errors, different);
     for (int x = 0; x < CVBS_OUT_W; x++) line_y[x] = (int16_t)((x - 100) * 48);
-    for (int g = 0; g < CVBS_PX_GROUPS; g++) {
-        line_r[g] = (int16_t)(g * 160);
-        line_b[g] = (int16_t)(-g * 200);
-        line_g[g] = (int16_t)(-g * 40);
+    for (int k = 0; k < CVBS_PX_GROUPS; k++) {
+        line_r[k] = (int16_t)(k * 160);
+        line_b[k] = (int16_t)(-k * 200);
+        line_g[k] = (int16_t)(-k * 40);
     }
     for (int colour = 0; colour < 2; colour++) {
         line(CVBS_FILM_OFF, colour, &a);
-        sky_line(lut, (px_out_t){ a.y, a.cb, a.cr }, 0, 0);
+        grade_line(g, (px_out_t){ a.y, a.cb, a.cr }, 0, 0);
         line(CVBS_FILM_SKY, colour, &b);
         CHECK(!memcmp(&a, &b, sizeof a), "Sky does not match graded Off, colour=%d", colour);
     }
+}
+
+/* Every slider position over both curves: the table holds the exact curve, nothing passes 16 bits, brightness never
+ * falls as the signal rises, and the NEON kernel gives the C kernel's bits */
+static void sliders(void) {
+    static cvbs_grade_t g;
+    static line_out_t in, a, b;
+    int wrong = 0, falls = 0, different = 0, peak = 0;
+    for (int film = CVBS_FILM_OFF; film <= CVBS_FILM_SKY; film += CVBS_FILM_SKY)
+        for (int bright = -50; bright <= 50; bright += 5)
+            for (int contrast = 50; contrast <= 150; contrast += 5) {
+                const cvbs_tune_t t = { (int16_t)bright, (int16_t)contrast, 200, 30 };
+                grade_fit(&g, film, &t);
+                int before = INT32_MIN;
+                for (int y = 16; y <= 235; y++) {
+                    const double from = film ? sky_q4(y) / 16.0 : y;
+                    const double want = 125.5 + bright * 219 / 400.0 + contrast / 100.0 * (from - 125.5);
+                    const int q6 = g.slope * y + 4 * g.rest[y] + g.offset;
+                    wrong += fabs(q6 / 64.0 - want) > 0.07;
+                    falls += q6 < before;
+                    before = q6;
+                    const int most = abs(q6) + 112 * (abs(g.luma[0]) + abs(g.luma[1])) + 62;
+                    peak = most > peak ? most : peak;
+                }
+            }
+    CHECK(!wrong && !falls && peak < 32768, "sliders: %d levels off, %d falls, peak %d", wrong, falls, peak);
+    static const cvbs_tune_t SOME[] = { { 0, 100, 100, 0 }, { 50, 150, 200, 30 }, { -50, 150, 200, -30 }, { 50, 50, 0, 0 },
+                                        { -50, 50, 55, 15 }, { 5, 85, 110, -10 } };
+    for (unsigned n = 0; n < 2 * sizeof SOME / sizeof *SOME; n++) {
+        grade_fit(&g, n & 1 ? CVBS_FILM_SKY : CVBS_FILM_OFF, &SOME[n / 2]);
+        for (int k = 0; k < 256; k++) {
+            for (size_t i = 0; i < sizeof in; i++) ((uint8_t *)&in)[i] = (uint8_t)next();
+            a = b = in;
+            grade_line(&g, (px_out_t){ a.y, a.cb, a.cr }, 0, k & 3);
+            grade_line(&g, (px_out_t){ b.y, b.cb, b.cr }, 1, k & 3);
+            different += memcmp(&a, &b, sizeof a) != 0;
+        }
+    }
+    CHECK(!different, "sliders: %d lines differ between C and NEON", different);
+
+    grade_fit(&g, CVBS_FILM_SOFT, &NEUTRAL);
+    CHECK(!g.on, "neutral sliders are not skipped");
+    /* a legal line through the neutral grade is itself */
+    for (int i = 0; i < CVBS_OUT_W; i++) in.y[i] = (uint8_t)(16 + i % 220);
+    for (int i = 0; i < CVBS_OUT_W / 2; i++) { in.cb[i] = (uint8_t)(16 + i % 225); in.cr[i] = (uint8_t)(240 - i % 225); }
+    a = in;
+    grade_line(&g, (px_out_t){ a.y, a.cb, a.cr }, 1, 2);
+    CHECK(!memcmp(&a, &in, sizeof a), "the neutral grade changes a line");
+
+    const cvbs_tune_t grey = { 0, 100, 0, 0 }, turn = { 0, 100, 100, 30 };
+    grade_fit(&g, CVBS_FILM_SKY, &grey);
+    CHECK(!g.cb[0] && !g.cb[1] && !g.cr[0] && !g.cr[1], "Colour 0 leaves colour");
+    grade_fit(&g, CVBS_FILM_OFF, &turn);
+    CHECK(grade_dot(g.cb, -26, 112) < -26 && grade_dot(g.cr, -26, 112) < 112, "hue up does not turn red towards yellow");
 }
 
 /* An orange with blue below black. At red = 204 the old gamut bound switched on in one Q6 step. */
@@ -535,9 +604,11 @@ static void kernel(void) {
 
 int main(int argc, char **argv) {
     fm_cvbs_init(&looks, 15360000, 1);
+    grade_fit(&sky_grade, CVBS_FILM_SKY, &NEUTRAL);
     sky();
     orange();
     kernel();
+    sliders();
     if (argc > 1 && !strcmp(argv[1], "kernel")) return fails ? 1 : 0;    /* under qemu: the NEON part only */
     curve();
     hue();

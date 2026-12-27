@@ -7,10 +7,10 @@ to solder: **ANALOG** is one more aircraft in the stock Select Aircraft menu.
 VTX ))) the goggles' O4 radio ─ receive hook ─USB─► analog_view ─ FM, NTSC/PAL ─► VIDEO0, below the stock UI
 ```
 
-Status: **experimental picture profiles and picture calm**, the clean picture for Screen Cast (30 or 60 fps), recording by Back
+Status: **experimental picture profiles, sliders and picture calm**, the clean picture for Screen Cast (30 or 60 fps), recording by Back
 twice or at sync lock, and the Audience (with a scan of every channel that puts the live ones on tiles, and a speed pass: a sweep that
 backs off, a dwell cut to what the radio allows, no radio reload on opening, a 3-tile layout), on upstream Analog
-0.9.0 as 0.9.0+tg.32. On a Goggles 3 (01.00.1600) 0.9.0+tg.31 ran on noise only on 2026-12-26: entering, a killed service, the park after 1 min
+0.9.0 as 0.9.0+tg.33. On a Goggles 3 (01.00.1600) 0.9.0+tg.31 ran on noise only on 2026-12-26: entering, a killed service, the park after 1 min
 on a desk, waking by a move, and leaving. Upstream 0.7.0's streaming ran on the goggles on 2026-12-19 on noise only (10 and 20 MHz, 4 to 7 minutes each, 0 radio restarts; no PAL, no transmitter). Recording by itself ran on one Goggles 3 (firmware 01.00.1600) on a flight on 2026-12-19, cable unplugged: it started the recording at sync lock and stopped it when the signal went (the mod's log: "the picture locked" at 23:53:05 UTC, "the signal is gone" at 23:56:40 UTC), and the file is 214.40 s, 12851 frames, 1080p at 59.94 fps. The Audience tiles with a
 real picture were seen by the owner on 2026-12-19; every Audience speed number (visits a second, time to find a
 pilot, open and pick times) is from host simulation, not measured on the goggles. Keep `film` and `picture_calm` Off outside bench tests.
@@ -98,14 +98,14 @@ showing how many are on), **Reception HUD** (`hud_side`, `hud_vpos`, `hud_size`,
 showing how many are active), **Power save** (`power_save`, `power_off`, `power_volume`); `auto_rec`,
 `bandwidth`, `antennas` and `picture_shape` stay on the mod's own page.
 
-`picture_tuning`, `saturation`, `contrast`, `brightness` and `gamma` are gone (0.7.0+tg.22). A
-saved file that still has them loads without an error: they have no effect and stay in the file
-until `tg config analog --unset=picture_tuning,saturation,contrast,brightness,gamma`. `picture_tuning=Off`
-used to switch `film` and `picture_calm` off too; now each applies by its own value.
+`picture_tuning` and `gamma` are gone (0.7.0+tg.22): a saved file that still has them loads without an error
+and they do nothing. `brightness`, `contrast` and `saturation` are back since 0.9.0+tg.33, so values saved
+before 0.7.0+tg.22 apply again if they are in range.
 
 | Setting | Default | What it does |
 |---|---|---|
-| `film` | Off | **Picture profile**, applied live. `Off` keeps the stock picture. `Skyzone` approximates the tone and colour of paired indoor DVR recordings, not the optics or display. It maps the stock video levels with a curve and a colour matrix, then uses a fixed pattern to distribute fractional brightness levels without alternating between fields. It cannot restore clipped detail. `Soft` and `Strong` operate before clipping instead, with gentler limits on saturated colours to avoid a sudden brightness jump. The new profiles and limits are host-tested only. |
+| `film` | Off | **Picture profile**, applied live. `Off` keeps the stock picture. `Skyzone` approximates the tone and colour of paired indoor DVR recordings, not the optics or display. It maps the stock video levels with a curve and a colour matrix, then uses a fixed pattern to distribute fractional brightness levels without alternating between fields. It cannot restore clipped detail. `Soft` and `Strong` operate before clipping instead, with gentler limits on saturated colours to avoid a sudden brightness jump. On Goggles 3 (01.00.1600, 2026-12-26) `Skyzone` switched live on noise and took about 5 % of one core more than `Off`; no real colour picture has been checked on the goggles. |
+| `brightness`, `contrast`, `saturation`, `hue` | 0, 100 %, 100 %, 0° | Sliders on top of any `film`, applied live. Profile and sliders are folded into one table and one matrix, so their time does not depend on the values; with `film=Off` and neutral sliders the step is skipped and the picture is stock, bit for bit. They work after the 8-bit pack and cannot bring back clipped detail. Closest to the Skyzone recordings from `film=Off`: brightness 10, contrast 90, hue 5 (mean RGB error 5.6 of 255 against 4.4 for `Skyzone` and 10.2 untouched, on 17 frames of the first recording that were not used for the fit). |
 | `auto_rec` | on | `On`: starts a recording when the picture locks (`link` and `video`) and stops it after 5 s without lock, or when analog ends. A recording started by hand is never stopped by itself; stopped by hand (Back twice or a press), it stays stopped until the signal has been gone. `Off`: only by hand. Back pushed twice over the picture starts or stops a recording; another mod may ask through `rec-toggle` in the mod's data directory (`on`, `off`, or empty to toggle). |
 | `bandwidth` | 20 MHz | 20 MHz has less grain and stronger colour on a weak link; 10 MHz leaves the radio more spare time. The picture starts again within a second when it changes. |
 | `antennas` | All four | All four antennas combined on the goggles, the best two, or the best one alone. The picture starts again within a second when it changes. |
