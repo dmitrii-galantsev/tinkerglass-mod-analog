@@ -494,7 +494,11 @@ int main(void)
         CHECK(!quickkey_twice(&first, 1000, 0, 500) && quickkey_twice(&first, 1400, 0, 500), "two pushes close together");
         CHECK(!quickkey_twice(&first, 1500, 0, 500), "a third is a first again");
         CHECK(!quickkey_twice(&first, 2500, 0, 500), "too far apart");
-        CHECK(!quickkey_twice(&first, 2600, 1, 500) && !quickkey_twice(&first, 2700, 0, 500), "one a menu takes counts for nothing");
+        CHECK(!quickkey_twice(&first, 2600, 3600, 500) && !quickkey_twice(&first, 3000, 3600, 500) && !quickkey_twice(&first, 3599, 3600, 500), "in a menu and just after it: nothing");
+        CHECK(!quickkey_twice(&first, 3700, 3600, 500) && quickkey_twice(&first, 4000, 3600, 500), "then two count again");
+        const long long wall = 1798000000000;
+        CHECK(quickkey_at(wall - 30, wall, 5000) == 4970, "a push's time on the clock the pause goes by");
+        CHECK(!quickkey_twice(&first, quickkey_at(wall - 300, wall, 5000), 6000, 500) && !quickkey_twice(&first, quickkey_at(wall, wall, 5000), 6000, 500), "so in a menu it is before the end of the pause");
     }
 
     /* ---- another mod asks for a recording: the file ---- */

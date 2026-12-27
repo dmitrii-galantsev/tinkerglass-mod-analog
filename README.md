@@ -289,7 +289,8 @@ stays stopped until the picture has been gone for 5 s, and one started that way 
 Album, or the channel list, open for more than 5 s counts as no picture. A start the recorder refuses is not tried again until the
 picture has been gone; turning the setting off does not stop a recording that runs. Host tests only so far.
 
-**Back pushed twice.** Over the picture, two pushes within half a second are a press of Record; menus and panels keep the button. A single push over the picture does not reach DJI's UI.
+**Back pushed twice.** Over the picture, two pushes within half a second are a press of Record; menus and panels keep the button, and
+for a second after one closes the pushes left over from leaving it count for nothing. A single push over the picture does not reach DJI's UI.
 
 **A question of DJI's, asked once.** While O4's background recorder is idle, DJI's UI keeps asking the media service for
 the last background clip, and the service decodes part of every stored clip each time. In analog that went on for the whole
