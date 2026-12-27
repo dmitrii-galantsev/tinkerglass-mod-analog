@@ -1,9 +1,10 @@
 // SPDX-License-Identifier: AGPL-3.0-or-later
 /*
  * quickkey — the joystick pushed up over the analog picture opens the quick bar (quickbar.c), as it opens
- * the camera settings bar over an O4 picture.
+ * the camera settings bar over an O4 picture. Back pushed twice is a press of Record
+ * (record.c, which is in the UI's process: asked by a file).
  *
- * The key is the lease's (screen.c claims it in run/display/gui_hide), so core.display keeps it from the UI,
+ * The keys are the lease's (screen.c claims it in run/display/gui_hide), so core.display keeps it from the UI,
  * but only while the UI shows nothing that takes the buttons: in DJI's menus and panels it stays theirs. This
  * thread reads the same device and asks the menu to start the bar, under the same conditions: the lease is
  * ours, the UI is not busy and no popup is open (the bar itself has one while it is up).
@@ -25,6 +26,7 @@
 #include <time.h>
 #include <unistd.h>
 
+#include "tg_analog_contract.h"
 #include "tg_contract.h"
 #include "tg_request.h"
 
@@ -34,12 +36,13 @@
 static pthread_t g_thread;
 static volatile int g_run, g_started;
 
-static long long mono_ms(void)
+static long long clock_ms(clockid_t c)
 {
     struct timespec ts;
-    clock_gettime(CLOCK_MONOTONIC, &ts);
+    clock_gettime(c, &ts);
     return (long long)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
 }
+static long long mono_ms(void) { return clock_ms(CLOCK_MONOTONIC); }
 
 static void run_path(char *out, size_t n, const char *name)
 {
@@ -72,28 +75,54 @@ static void open_bar(void)
         fprintf(stderr, "quickkey: no launch request (%s)\n", strerror(errno));
 }
 
+static void press_record(void)
+{
+    const int fd = open(TG_PATH_ANALOG_DIR "/" TG_RECORD_PRESS_FILE, O_WRONLY | O_CREAT | O_CLOEXEC, 0644);
+    fprintf(stderr, "quickkey: Back twice: %s\n", fd >= 0 ? "record" : strerror(errno));
+    if (fd >= 0) close(fd);
+}
+
+static int open_key(const char *name)
+{
+    char dev[64];
+    snprintf(dev, sizeof dev, "/dev/input/%s", name);
+    int fd = open(dev, O_RDONLY | O_NONBLOCK | O_CLOEXEC);
+    if (fd < 0) fprintf(stderr, "quickkey: %s: %s\n", dev, strerror(errno));
+    return fd;
+}
+
 static void *watch(void *arg)
 {
     (void)arg;
-    char dev[64];
-    snprintf(dev, sizeof dev, "/dev/input/%s", TG_KEY_UP_DEV);
-    int fd = open(dev, O_RDONLY | O_NONBLOCK | O_CLOEXEC);
-    if (fd < 0) { fprintf(stderr, "quickkey: %s: %s\n", dev, strerror(errno)); return NULL; }
-    long long last = 0;
-    while (g_run) {
-        struct pollfd p = { fd, POLLIN, 0 };
-        if (poll(&p, 1, 200) <= 0) continue;
-        struct input_event ev[16];
-        ssize_t n = read(fd, ev, sizeof ev);
-        for (ssize_t i = 0; i < n / (ssize_t)sizeof ev[0]; i++) {
-            if (ev[i].type != EV_KEY || ev[i].code != TG_KEY_UP_CODE || ev[i].value != 1) continue;
-            long long now = mono_ms();
-            if (now - last < AGAIN_MS || buttons_taken()) continue;
-            last = now;
-            open_bar();
+    /* a device that did not open is -1, which poll passes over */
+    struct pollfd p[2] = { { open_key(TG_KEY_UP_DEV), POLLIN, 0 }, { open_key(TG_KEY_BACK_DEV), POLLIN, 0 } };
+    long long last = 0, back = 0, quiet = 0;
+    while (g_run && (p[0].fd >= 0 || p[1].fd >= 0)) {
+        const int ready = poll(p, 2, 200);
+        if (buttons_taken()) quiet = mono_ms() + TG_RECORD_AFTER_MENU_MS;
+        if (ready <= 0) continue;
+        for (int d = 0; d < 2; d++) {
+            if (!(p[d].revents & POLLIN)) continue;
+            struct input_event ev[16];
+            ssize_t n = read(p[d].fd, ev, sizeof ev);
+            for (ssize_t i = 0; i < n / (ssize_t)sizeof ev[0]; i++) {
+                if (ev[i].type != EV_KEY || ev[i].value != 1) continue;
+                const long long now = mono_ms();
+                if (d == 0 && ev[i].code == TG_KEY_UP_CODE) {
+                    if (now - last < AGAIN_MS || buttons_taken()) continue;
+                    last = now;
+                    open_bar();
+                } else if (d == 1 && ev[i].code == TG_KEY_BACK_CODE) {
+                    /* when it was pushed, not when read: a late read brings presses far apart together. Not by EVIOCSCLKID:
+                     * the N3's SELinux may refuse it */
+                    const long long event = (long long)ev[i].time.tv_sec * 1000 + ev[i].time.tv_usec / 1000;
+                    const long long at = quickkey_at(event, clock_ms(CLOCK_REALTIME), now);
+                    if (quickkey_twice(&back, at, quiet, TG_RECORD_DOUBLE_MS)) press_record();
+                }
+            }
         }
     }
-    close(fd);
+    for (int d = 0; d < 2; d++) if (p[d].fd >= 0) close(p[d].fd);
     return NULL;
 }
 

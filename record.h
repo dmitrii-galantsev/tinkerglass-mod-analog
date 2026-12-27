@@ -14,6 +14,8 @@ int record_press(int trigger, int long_press);  /* any thread, while analog; 0: 
  * carried out on the UI thread as soon as the recorder can, and dropped when analog is off */
 enum { REC_ASK_NONE, REC_ASK_START, REC_ASK_STOP };
 void record_request(int ask);
+/* Entry worker, after record_request: recording by itself. `on`: analog and the setting auto_rec; `status` as below */
+void record_auto(int on, const char *status);
 /* Entry worker, every round: what runs when analog ends is stopped, and a recording of ours that is over gets its frame
  * times; `status`: analog.status while analog is on, else NULL */
 void record_step(int analog, const char *status);

@@ -166,6 +166,9 @@
 #define TG_RECORD_NTSC_FPS_NUM 60000
 #define TG_RECORD_NTSC_FPS_DEN 1001
 #define TG_RECORD_REQUEST_FILE "rec-toggle"
+#define TG_RECORD_PRESS_FILE "rec-press"
+#define TG_RECORD_DOUBLE_MS 500
+#define TG_RECORD_AFTER_MENU_MS 1000
 
 #define TG_CAPTURE_SERVER "/system/bin/dji_media_server"
 #define TG_CAPTURE_LIB "/system/lib64/libOmxLcdcWBSource.so"

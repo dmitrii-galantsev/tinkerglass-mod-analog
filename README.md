@@ -79,7 +79,7 @@ through core.display's lease, which keeps it from the UI only while the UI shows
 | Antennas | Goggles 3: four of the six at a time, combined; the left and the right one each from the fold-out or the headband. Goggles N3: all four, combined |
 | No signal | the noise stays visible, always: a pilot may still see something in it. DJI's message box names the channel |
 | Interference | lines torn by short bursts (Wi-Fi) are replaced by the previous field's, for two fields at most |
-| Recording | the Record button and the shortcut bar, with the goggles' own recorder: every field, 59.94 fps with NTSC and 50 with PAL (29.97 and 25 where DJI's capture is not the one we know), the goggles' UI is in it. The file lasts as long as the flight: the recorder's frame rate is set to the camera's for each recording and given back after, and the frame times of a finished recording are made even |
+| Recording | the Record button and the shortcut bar, with the goggles' own recorder: every field, 59.94 fps with NTSC and 50 with PAL (29.97 and 25 where DJI's capture is not the one we know), the goggles' UI is in it. The file lasts as long as the flight: the recorder's frame rate is set to the camera's for each recording and given back after, and the frame times of a finished recording are made even. Back pushed twice over the picture is a press of Record |
 | Album | the picture pauses while a video plays and comes back by itself |
 | Flying O4 | ANALOG, a search and a new channel are refused while a connected O4 aircraft is armed, and for 10 s after its link is lost |
 | Sleep | no screensaver and no sleep while analog is on, with a signal or without: switch the goggles off after flying, or set [Power save](#power-save) |
@@ -129,6 +129,7 @@ before 0.7.0+tg.22 apply again if they are in range.
 |---|---|---|
 | `film` | Off | **Picture profile**, applied live. `Off` keeps the stock picture. `Skyzone` approximates the tone and colour of paired indoor DVR recordings, not the optics or display. It maps the stock video levels with a curve and a colour matrix, then uses a fixed pattern to distribute fractional brightness levels without alternating between fields. It cannot restore clipped detail. `Soft` and `Strong` operate before clipping instead, with gentler limits on saturated colours to avoid a sudden brightness jump. On Goggles 3 (01.00.1600, 2026-12-26) `Skyzone` switched live on noise and took about 5 % of one core more than `Off`; no real colour picture has been checked on the goggles. |
 | `brightness`, `contrast`, `saturation`, `hue` | 0, 100 %, 100 %, 0° | Sliders on top of any `film`, applied live. Profile and sliders are folded into one table and one matrix, so their time does not depend on the values; with `film=Off` and neutral sliders the step is skipped and the picture is stock, bit for bit. They work after the 8-bit pack and cannot bring back clipped detail. Closest to the Skyzone recordings from `film=Off`: brightness 10, contrast 90, hue 5 (mean RGB error 5.6 of 255 against 4.4 for `Skyzone` and 10.2 untouched, on 17 frames of the first recording that were not used for the fit). |
+| `auto_rec` | off | A recording starts when the picture locks and stops once it has been gone for 5 s ("Recording by itself" below). |
 | `bandwidth` | 20 MHz | 20 MHz has less grain and stronger colour on a weak link; 10 MHz leaves the radio more spare time. The picture starts again within a second when it changes. |
 | `antennas` | All four | All four antennas combined on the goggles, the best two, or the best one alone. The picture starts again within a second when it changes. |
 | `picture_shape` | 4:3 | `16:9` fills the whole panel (1920x1080), for a camera that sends 16:9: in an analog signal it looks squeezed in 4:3 (1440x1080). `Native 2x` centres 1280x960 with doubled pixels across and exact 2x NTSC height (4:3 on PAL), keeping the OSD crisp. `Small` centres 1024x768, 4:3 and 29 % smaller each way, with the flight controller's OSD in it and in recordings too; its upper rows wait longer for the panel (calculated: up to 4 ms with NTSC, 5 ms with PAL), which runs down a lower picture faster than the camera sends it. The signal does not say which it is. The picture starts again a second or two after it changes. |
@@ -382,6 +383,15 @@ wanted, so asking twice changes nothing, and the last one counts. Analog looks f
 the recorder stops or its source is switched starts as soon as that is done, unless an `off` comes first. What was asked
 before the UI started or while analog is off is dropped, and any other content is ignored. The
 [ELRS Backpack](https://github.com/FLORIANSV35/tinkerglass-mod-backpack) mod records from the radio this way.
+
+**Recording by itself.** With `auto_rec` a recording starts when the picture locks and stops once there has been none for 5 s; a
+weak picture without a lock is still one. A press of Record, or another mod's request, comes first: a recording stopped that way
+stays stopped until the picture has been gone for 5 s, and one started that way is not stopped. A video played from the
+Album, or the channel list, open for more than 5 s counts as no picture. A start the recorder refuses is not tried again until the
+picture has been gone; turning the setting off does not stop a recording that runs. Host tests only so far.
+
+**Back pushed twice.** Over the picture, two pushes within half a second are a press of Record; menus and panels keep the button, and
+for a second after one closes the pushes left over from leaving it count for nothing. A single push over the picture does not reach DJI's UI.
 
 **A question of DJI's, asked once.** While O4's background recorder is idle, DJI's UI keeps asking the media service for
 the last background clip, and the service decodes part of every stored clip each time. In analog that went on for the whole
