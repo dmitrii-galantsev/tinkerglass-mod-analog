@@ -151,7 +151,8 @@ down.
 
 With `power_wear` (Wear sensor) off, the detector does not read the proximity sensor and takes it as unknown, for a
 sensor that is covered or reads wrong: the goggles step down only lying still, and a locked signal never steps them
-down, on a desk too. It changes nothing in DJI's own blanking of the panels.
+down, on a desk too. It changes nothing in DJI's own blanking of the panels. Run on a Goggles 3 (01.00.1600)
+on 2026-12-26, on noise: parked after 1 min on a desk. The sensor was uncovered, so a covered one is host-tested only.
 
 - **Park** (`power_save`): the picture ends and the radio is held in reset, out of its firmware and off USB, with DJI's
   radio service still stopped; DDR goes from 4 to 2 GHz (`userspace` governor only, one blanked frame each way). Home
