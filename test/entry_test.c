@@ -20,6 +20,7 @@
 #include "../record.c"
 #include "../playback.c"
 #include "../see_through.c"
+#include "../view/quickkey.h"
 /* The UI's queue: what is posted runs when the test says so */
 static struct { void (*fn)(void *); void *arg; int refuses, posts; } ui;
 int stock_ui_post(void (*fn)(void *), void *arg)
@@ -487,6 +488,15 @@ int main(void)
         g_source_note = saved; unlink(note); H = NULL;
     }
 
+    /* ---- Back pushed twice: the pushes ---- */
+    {
+        long long first = 0;
+        CHECK(!quickkey_twice(&first, 1000, 0, 500) && quickkey_twice(&first, 1400, 0, 500), "two pushes close together");
+        CHECK(!quickkey_twice(&first, 1500, 0, 500), "a third is a first again");
+        CHECK(!quickkey_twice(&first, 2500, 0, 500), "too far apart");
+        CHECK(!quickkey_twice(&first, 2600, 1, 500) && !quickkey_twice(&first, 2700, 0, 500), "one a menu takes counts for nothing");
+    }
+
     /* ---- another mod asks for a recording: the file ---- */
     {
         char dir[] = "/tmp/tg-ask-XXXXXX";
@@ -601,6 +611,22 @@ int main(void)
         ask_round(REC_ASK_START); D.state = RECORDING;
         record_request(REC_ASK_START); fake_analog = 0; record_step(0, NULL); ui_run();
         CHECK(D.state == STOPPING && asked_starts == 7, "analog ends: ours stops, whatever is asked");
+
+        /* ---- Back pushed twice: the file, then a press on the UI thread ---- */
+        char press[] = "/tmp/tg-press-XXXXXX";
+        close(mkstemp(press));
+        snprintf(g_press, sizeof g_press, "%s", press);
+        fake_analog = 1; SETTLED(IDLE); record_step(1, NULL); asked_starts = 0;       /* the source is the panel */
+        press_step(1);
+        CHECK(!asked_starts && ui.fn && access(press, F_OK), "Back twice: taken, and left to the UI thread");
+        ui_run();
+        CHECK(asked_starts == 1 && g_auto == AUTO_OUT, "a press of the pilot's: a start");
+        press_step(1);
+        CHECK(!ui.fn, "once");
+        D.state = RECORDING; put(press, ""); press_step(1); ui_run();
+        CHECK(D.state == STOPPING, "again: a stop");
+        SETTLED(IDLE); put(press, ""); press_step(0); press_step(1);
+        CHECK(!ui.fn && access(press, F_OK), "analog off: dropped");
 
         /* ---- recording by itself ---- */
         static const char lock[] = "state=viewing\nlink=1\nvideo=1\nstandard=NTSC\n", weak[] = "state=viewing\nlink=0\nvideo=1\nstandard=NTSC\n",
