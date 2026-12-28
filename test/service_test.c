@@ -148,7 +148,7 @@ static int child(int argc, char **argv) {
         settings_read(getenv("SETTINGS"), &set);
         if (set.wide != was.wide) return VIEW_RESTART;
         if (!strcmp(how, "crash") && i == 3) raise(SIGSEGV);
-        if (strcmp(how, "hang") || i == 0) { FILE *f = fopen(argv[4], "w"); fprintf(f, "state=viewing\nfreq=%s name=%s\n", argv[2], argv[6]); fclose(f); }
+        if (!strcmp(how, "seldom") ? i % 12 == 0 : strcmp(how, "hang") || i == 0) { FILE *f = fopen(argv[4], "w"); fprintf(f, "state=viewing\nfreq=%s name=%s\n", argv[2], argv[6]); fclose(f); }
         usleep(10000);
     }
     if (!strcmp(how, "arms")) { FILE *f = fopen("flying", "w"); if (f) fclose(f); }     /* an O4 aircraft arms as the picture ends */
@@ -420,6 +420,18 @@ static void hang_is_restarted(void) {
     CHECK(g_loads >= 2 && g_backs >= 1);        /* killed: its clock is put back */
     end();
     CHECK(g_stocks == 1);
+}
+/* The picture writes seldom, and by the new time what it wrote is ten minutes old */
+static void clock_set_does_not_restart_the_picture(void) {
+    start(R5, "seldom");
+    CHECK(until("analog.status", "name=R5"));
+    usleep(STALE_MS * 1500);
+    for (int i = 0; i < 10; i++, usleep(20000)) {
+        const struct timespec old = { .tv_sec = time(NULL) - 600 }, t[2] = { old, old };
+        utimensat(AT_FDCWD, F.status, t, 0);
+    }
+    CHECK(g_backs == 0);                        /* nobody killed it */
+    end();
 }
 static void stop_always_restores(void) {
     start(R5, "deaf");                          /* a child that ignores SIGTERM */
@@ -1002,7 +1014,7 @@ int main(int argc, char **argv) {
     setenv("PANEL", g_panel, 1);
     if (chdir(g_dir) != 0) return 1;
     giving_up_keeps_unknown_keys(); service_lines_have_a_stamp();
-    log_stays_small(); log_stays_small_while_viewing(); linked_radio_is_loaded_again(); no_command_is_lost(); half_a_command_is_taken_back(); giving_up_spares_a_newer_choice(); an_armed_aircraft_keeps_its_radio(); nor_is_it_taken_by_a_second_try(); commands(); view_retune_leave(); a_clock_that_stays_is_no_reason_to_stop(); search_then_choose(); live_spectrum_then_choose(); live_spectrum_no_ipc_keeps_mode(); live_spectrum_stops_when_requester_gone(); crashes_end_in_digital(); hang_is_restarted();
+    log_stays_small(); log_stays_small_while_viewing(); linked_radio_is_loaded_again(); no_command_is_lost(); half_a_command_is_taken_back(); giving_up_spares_a_newer_choice(); an_armed_aircraft_keeps_its_radio(); nor_is_it_taken_by_a_second_try(); commands(); view_retune_leave(); a_clock_that_stays_is_no_reason_to_stop(); search_then_choose(); live_spectrum_then_choose(); live_spectrum_no_ipc_keeps_mode(); live_spectrum_stops_when_requester_gone(); crashes_end_in_digital(); hang_is_restarted(); clock_set_does_not_restart_the_picture();
     stop_always_restores(); radio_that_does_not_load(); after_a_killed_service(); only_one(); list_gets_the_plane();
     narrow_after_wide_gets_a_fresh_radio(); search_without_samples_gets_a_fresh_radio();
     module_is_quiet_while_analog_is_on(); module_is_left_to_the_updater_at_the_start(); module_comes_back_after_a_killed_service();

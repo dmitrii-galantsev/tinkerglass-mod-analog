@@ -355,14 +355,17 @@ static int park_step(park_t *k, int ours, const want_t *w, pid_t *child, int pic
     return r | PARK_HELD;
 }
 
-static int64_t status_age(int64_t since) {      /* ms since the child wrote it, or since it started */
+/* ms since the child wrote it, or since it started. By when we saw the file change, not by its time: the goggles' clock
+ * jumps when they learn the time. */
+static int64_t status_age(int64_t since) {
+    static struct timespec was;
+    static int64_t at;
     struct stat st;
-    struct timespec now;
-    if (stat(F.status, &st) != 0) return mono_ms() - since;
-    clock_gettime(CLOCK_REALTIME, &now);
-    const int64_t a = (int64_t)(now.tv_sec - st.st_mtim.tv_sec) * 1000 + (now.tv_nsec - st.st_mtim.tv_nsec) / 1000000;
-    const int64_t b = mono_ms() - since;
-    return a < 0 || a > b ? b : a;              /* the goggles' clock jumps when they learn the time */
+    if (stat(F.status, &st) == 0 && (st.st_mtim.tv_sec != was.tv_sec || st.st_mtim.tv_nsec != was.tv_nsec)) {
+        was = st.st_mtim;
+        at = mono_ms();
+    }
+    return mono_ms() - (at > since ? at : since);
 }
 
 /* Gave up: the next start of the goggles should not try again by itself */
