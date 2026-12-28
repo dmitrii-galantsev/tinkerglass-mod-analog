@@ -529,8 +529,9 @@ ANALOG row stays after DJI's rows, with a copy of the first aircraft tile that i
   own that hops over its channels without a remote too. Its DJI service is stopped and the module put to sleep the way
   DJI leaves it with the goggles off: its radio off, its clock on. The goggles have no clock of their own and take the
   time from this one at the next start. A module that does not answer is held in reset instead (answers still queued
-  for DJI's service are read before ours is sent, so only a fresh one counts); its clock then stands
-  still, and goggles switched off in analog start with the time they had when analog started. Leaving analog starts the
+  for DJI's service are read before ours is sent, so only a fresh one counts); its clock is then lost,
+  and goggles switched off in analog start with a wrong time (once 4 days behind). A module that is asleep already, put there
+  by another mod or by a service that was killed, is left as it is: its pins tell it from one that hangs. Leaving analog starts the
   service, which wakes the module and sets it up again. After a killed service the next one does; if the modded UI is
   gone as well, a power cycle does. Held in reset, the module was measured silent; asleep, not yet. In the first minute
   after the goggles' start it stays on, as DJI's updater asks it for its version then. During analog a remote has no

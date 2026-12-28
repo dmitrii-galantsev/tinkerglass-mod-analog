@@ -173,9 +173,10 @@ int gfsk_quiet(void) {
     if (__system_property_set(AGENT, "0") == 0 && agent_gone()) {
         const int r = asleep();
         if (r == 0 && pin(TG_GFSK_AMPLIFIER, "1") == 0 && pin(TG_GFSK_SYNC, "0") == 0) return 0;
-        /* left asleep by a service that was killed: by now it may give no transfers */
-        if (r == SILENT && pin_is(TG_GFSK_RESET, '1') && pin_is(TG_GFSK_AMPLIFIER, '1') && pin_is(TG_GFSK_SYNC, '0'))
-            return 0;
+        /* Asleep already, by another mod or a service that was killed: then it does not confirm again, or gives no transfers.
+         * Only a confirmed sleep leaves these pins, the agent has the last two the other way round (measured). No reset:
+         * the module's clock would be lost, and the goggles started 4 days behind (measured). */
+        if (pin_is(TG_GFSK_RESET, '1') && pin_is(TG_GFSK_AMPLIFIER, '1') && pin_is(TG_GFSK_SYNC, '0')) return 0;
         fprintf(stderr, "gfsk: the module %s; held in reset\n", not_asleep(r));
         if (pin(TG_GFSK_RESET, "0") == 0 && pin(TG_GFSK_AMPLIFIER, "1") == 0 && pin(TG_GFSK_SYNC, "0") == 0) return 0;
     }
