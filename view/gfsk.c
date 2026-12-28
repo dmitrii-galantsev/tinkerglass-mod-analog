@@ -15,6 +15,7 @@
 /* Goggles N3 (contract caps.gfsk = 0): the agent's pins are not verified; leave the 2.4 GHz link alone */
 int gfsk_quiet(void) { return -1; }
 void gfsk_back(void) {}
+int gfsk_agent_runs(void) { return 0; }
 #else
 
 #define AGENT     "dji.gfsk_agent_service"      /* 1 / 0: init starts / stops it */
@@ -43,6 +44,11 @@ static int pin(const char *path, const char *v) {
     if (!ok) fprintf(stderr, "gfsk: %s: %s\n", path, strerror(errno));
     if (fd >= 0) close(fd);
     return ok ? 0 : -1;
+}
+
+int gfsk_agent_runs(void) {
+    char v[PROP_VALUE_MAX];
+    return __system_property_get(AGENT_SVC, v) > 0 && !strcmp(v, "running");
 }
 
 static int agent_gone(void) {

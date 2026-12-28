@@ -184,6 +184,7 @@
 #define TG_GFSK_SYNC "/sys/class/gpio/gpio83/value"
 #define TG_GFSK_SPI "/dev/slave_nrf52810_rx"
 #define TG_GFSK_UP_MS 60000
+#define TG_GFSK_SAVE_MS 10000
 
 #define TG_PANEL_WORDS_COUNT 13
 #define TG_PANEL_WORDS { 237600, 1920, 2040, 2084, 3465, 0, 1080, 1128, 1130, 1144, 0, 0, 0 }

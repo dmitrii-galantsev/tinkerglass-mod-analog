@@ -36,6 +36,7 @@ int radio_hooked(void) { return 1; }
 int radio_load(const char *hook, const volatile int *stop) { (void)hook; (void)stop; return 0; }
 int gfsk_quiet(void) { return 0; }
 void gfsk_back(void) {}
+int gfsk_agent_runs(void) { return 1; }
 int capture_full(int on) { (void)on; return CAPTURE_OK; }
 int radio_stock(int wait) { (void)wait; return 0; }
 int radio_hold(void) { return 0; }

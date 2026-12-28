@@ -45,6 +45,25 @@
 #define STALE_MS    SERVICE_MS(6000)    /* the picture writes its status every 3 s at least; the audience touches it each second its hop loop moves */
 #define STEADY_MS   SERVICE_MS(30000)   /* ran this long: earlier failures don't count */
 #define MAX_FAILS   4
+#ifndef SAVE_MS
+#define SAVE_MS     TG_GFSK_SAVE_MS
+#endif
+#ifndef WAKE_MS
+#define WAKE_MS     3000                /* the module is up in ~2 s; asked to sleep before that it may not confirm, and lose its clock */
+#endif
+#ifndef CALM_MS
+#define CALM_MS     60000               /* no signal this long: nobody flies */
+#endif
+#define SET_MS      2000                /* a step of the clock, from one look to the next; slewing moves it by less than 1 ms */
+#ifndef CLOCK_MS                        /* the wall clock against the time since the start, which nobody sets */
+#define CLOCK_MS() clock_ms()
+static int64_t clock_ms(void) {
+    struct timespec r, b;
+    clock_gettime(CLOCK_REALTIME, &r);
+    clock_gettime(CLOCK_BOOTTIME, &b);
+    return ((int64_t)r.tv_sec - b.tv_sec) * 1000 + (r.tv_nsec - b.tv_nsec) / 1000000;
+}
+#endif
 
 typedef enum { W_NOTHING, W_DIGITAL, W_VIEW, W_SCAN, W_AUDIENCE, W_AUDIENCE_STOP } what_t;
 typedef struct { what_t what; int mhz, common, live; uint64_t req_id; char name[8]; } want_t;
@@ -368,6 +387,56 @@ static int64_t status_age(int64_t since) {
     return mono_ms() - (at > since ? at : since);
 }
 
+/* What the picture says of its channel. Between a clear yes and a clear no it is not known, nor without a picture. */
+typedef enum { SIGNAL_UNKNOWN, SIGNAL_NONE, SIGNAL_THERE } signal_t;
+static signal_t signal_now(int viewing, int64_t since) {
+    char b[512];
+    if (!viewing || status_age(since) > STALE_MS || get(F.status, b, sizeof b) <= 0) return SIGNAL_UNKNOWN;
+    if (strncmp(b, "state=viewing\n", 14) != 0) return SIGNAL_UNKNOWN;
+    if (strstr(b, "\nlink=1\n")) return SIGNAL_THERE;
+    return strstr(b, "\nlink=0\nvideo=0\n") ? SIGNAL_NONE : SIGNAL_UNKNOWN;
+}
+
+/* DJI's 2.4 GHz module: quiet while analog is on. It also keeps the time the goggles start with, and a newly set one gets
+ * there only through its agent, which DJI's service asks every 3 s until it runs (measured). So a set brings the module
+ * back for a moment, but not while someone may be flying. */
+typedef struct {
+    int64_t clock;      /* CLOCK_MS at the last look */
+    int64_t on;         /* back on since, 0: quiet */
+    int64_t none;       /* no signal since, 0: there is one, or it is not known */
+    int seen;           /* there was a signal since analog started */
+    int refused;        /* it could not be made quiet and stays on */
+    enum { SAVED, MAYBE, SET } time;    /* maybe: a set just before analog. The first quiet waits for it, nothing is woken */
+} module_t;
+
+static void module_step(module_t *m, int ready, signal_t signal) {
+    const int64_t now = mono_ms(), clock = CLOCK_MS(), step = clock - m->clock;
+    m->clock = clock;
+    if (step >= SET_MS || step <= -SET_MS) {
+        say("the clock was set");
+        m->time = SET;
+        if (m->on) m->on = now;
+    }
+    if (signal == SIGNAL_THERE) m->seen = 1;
+    if (signal != SIGNAL_NONE) m->none = 0;
+    else if (!m->none) m->none = now;
+    if (!ready || m->refused) return;
+
+    if (!m->on) {
+        if (m->time != SET || !m->none || (m->seen && now - m->none < CALM_MS)) return;
+        say("the 2.4 GHz module is back on for the new time");
+        gfsk_back();
+        m->on = now;
+        return;
+    }
+    if (now - m->on < (signal == SIGNAL_THERE ? WAKE_MS : SAVE_MS) && m->time != SAVED) return;
+    if (SERVICE_UP_MS() < TG_GFSK_UP_MS) return;
+    if (now - m->on >= SAVE_MS && gfsk_agent_runs()) m->time = SAVED;     /* another mod may have stopped it before analog */
+    m->refused = gfsk_quiet() != 0;
+    m->on = 0;
+    say(m->refused ? "the 2.4 GHz module stays on" : "the 2.4 GHz module is quiet");
+}
+
 /* Gave up: the next start of the goggles should not try again by itself */
 static void forget_mode(void) {
     const int lock = files_lock(F.conf);
@@ -400,7 +469,6 @@ int service(const char *dir, const char *self, const char *hook, volatile int *s
     pid_t child = 0;
     int picture = 0;                    /* a command clears now.what before the old child is stopped */
     int fails = 0, rc = 0, paused = 0, taken, unfit = 0, deaf = 0;   /* unfit: the last load failed; deaf: an audience got no samples */
-    int hushed = 0;                     /* DJI's 2.4 GHz module was asked to be quiet, once */
     int live_had_list = 0, live_lost = 0;
     park_t pk = { .on = { .what = W_NOTHING } };
     /* spent: since its load the radio streamed 20 MHz, or gave a search nothing. A 10 MHz stream then gets no samples
@@ -428,11 +496,13 @@ int service(const char *dir, const char *self, const char *hook, volatile int *s
     if (!taken) unlink(F.radio);
     spent = taken;                      /* how a killed service's child streamed is not known */
 
+    module_t module = { .clock = CLOCK_MS(), .on = mono_ms(), .seen = taken, .time = MAYBE };
     while (!*stop) {
         int moved = 0;
         log_cap(STDERR_FILENO, TG_LIMIT_LOG_BYTES);
         if (take(&want, &seen)) { fails = 0; say("asked for %s", want.what == W_VIEW ? want.name : want.what == W_SCAN ? (want.live ? "live spectrum" : "a search") : want.what == W_AUDIENCE ? "the audience" : "digital"); now.what = W_NOTHING; }
         if (want.what == W_DIGITAL || want.what == W_NOTHING) break;
+        module_step(&module, taken && !unfit, signal_now(child && now.what == W_VIEW, since));
 
         const int parking = park_step(&pk, taken && !unfit, &want, &child, picture);
         if (parking & PARK_MOVED) {
@@ -485,10 +555,6 @@ int service(const char *dir, const char *self, const char *hook, volatile int *s
             live_had_list = want.what == W_SCAN && want.live && list_open();
             live_lost = 0;
             since = mono_ms();
-        }
-        if (!hushed && SERVICE_UP_MS() >= TG_GFSK_UP_MS) {
-            hushed = 1;
-            say(gfsk_quiet() == 0 ? "the 2.4 GHz module is quiet" : "the 2.4 GHz module stays on");
         }
         int st;
         if (child && waitpid(child, &st, WNOHANG) == child) {

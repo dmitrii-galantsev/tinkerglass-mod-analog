@@ -10,4 +10,5 @@
 /* 0, or -1: then it works on as before */
 int gfsk_quiet(void);
 void gfsk_back(void);
+int gfsk_agent_runs(void);
 #endif
