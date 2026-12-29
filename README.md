@@ -10,8 +10,8 @@ VTX ))) the goggles' O4 radio ─ receive hook ─USB─► analog_view ─ FM, 
 Status: **experimental picture profiles, sliders and picture calm**, the clean picture for Screen Cast (30 or 60 fps), recording by Back
 twice or at sync lock, and the Audience (with a scan of every channel that puts the live ones on tiles, and a speed pass: a sweep that
 backs off, a dwell cut to what the radio allows, no radio reload on opening, a 3-tile layout), on upstream Analog
-0.9.0 and its main up to c9d6d80 as 0.9.0+tg.37. On a Goggles 3 (01.00.1600) 0.9.0+tg.31 ran on noise only on 2026-12-26: entering, a killed service, the park after 1 min
-on a desk, waking by a move, and leaving. Upstream 0.7.0's streaming ran on the goggles on 2026-12-19 on noise only (10 and 20 MHz, 4 to 7 minutes each, 0 radio restarts; no PAL, no transmitter). The recording by itself and Back twice of this version are upstream PRs #72 and #73: their build recorded on one Goggles 3 on 2026-12-27 (start and stop by itself and by Back twice, four files that decode cleanly); merged here they have only host tests. The code before them ran on one Goggles 3 (firmware 01.00.1600) on a flight on 2026-12-19, cable unplugged: it started the recording at sync lock and stopped it when the signal went (the mod's log: "the picture locked" at 23:53:05 UTC, "the signal is gone" at 23:56:40 UTC), and the file is 214.40 s, 12851 frames, 1080p at 59.94 fps. The Audience tiles with a
+0.9.0 and its main up to c9d6d80 as 0.9.0+tg.38. On a Goggles 3 (01.00.1600) 0.9.0+tg.31 ran on noise only on 2026-12-26: entering, a killed service, the park after 1 min
+on a desk, waking by a move, and leaving. Upstream 0.7.0's streaming ran on the goggles on 2026-12-19 on noise only (10 and 20 MHz, 4 to 7 minutes each, 0 radio restarts; no PAL, no transmitter). The recording by itself and Back twice are upstream PRs #72 and #73, made smaller on 2026-12-28 and since then with host tests only; their longer build recorded on one Goggles 3 on 2026-12-27 (start and stop by itself and by Back twice, four files that decode cleanly). The code before them ran on one Goggles 3 (firmware 01.00.1600) on a flight on 2026-12-19, cable unplugged: it started the recording at sync lock and stopped it when the signal went (the mod's log: "the picture locked" at 23:53:05 UTC, "the signal is gone" at 23:56:40 UTC), and the file is 214.40 s, 12851 frames, 1080p at 59.94 fps. The Audience tiles with a
 real picture were seen by the owner on 2026-12-19; every Audience speed number (visits a second, time to find a
 pilot, open and pick times) is from host simulation, not measured on the goggles. Keep `film` and `picture_calm` Off outside bench tests.
 Goggles 3 with firmware 01.00.1600 (build 38460) and [Goggles N3](#goggles-n3) with firmware 01.00.0900 (build 29024).
@@ -379,20 +379,19 @@ missing, the mod logs a warning and leaves the source to DJI.
 
 **Recording from another mod.** A mod starts or stops a recording by putting a file `rec-toggle` with `on` or `off` in it,
 without a newline, into `/data/tinkerglass/data/analog`: written under another name there, then renamed. Both say what is
-wanted, so asking twice changes nothing, and the last one counts. Analog looks four times a second. An `on` that comes while
+wanted, so asking twice changes nothing, and the last one counts (`toggle` is for Back pushed twice). Analog looks four times a second. An `on` that comes while
 the recorder stops or its source is switched starts as soon as that is done, unless an `off` comes first. What was asked
 before the UI started or while analog is off is dropped, and any other content is ignored. The
 [ELRS Backpack](https://github.com/FLORIANSV35/tinkerglass-mod-backpack) mod records from the radio this way.
 
 **Recording by itself.** With `auto_rec` a recording starts when the picture locks and stops once there has been none for 5 s; a
-weak picture without a lock is still one. A press of Record, or another mod's request, comes first: a recording stopped that way
-stays stopped until the picture has been gone for 5 s, and one started that way is not stopped. A video played from the
-Album, or the channel list, open for more than 5 s counts as no picture. A start the recorder refuses is not tried again until the
-picture has been gone; turning the setting off does not stop a recording that runs. Tried on Goggles 3 with upstream's PR build
-(2026-12-27), not on the N3; this merged build has only host tests.
+weak picture without a lock is still one, a video played from the Album or the open channel list is none. A press of Record or
+another mod's request comes first: what was stopped that way stays stopped until the picture has been gone for 5 s, and what
+was started that way is not stopped. Turning the setting off does not stop a recording that runs. Not tried on the N3.
 
-**Back pushed twice.** Over the picture, two pushes within half a second are a press of Record; menus and panels keep the button, and
-for a second after one closes the pushes left over from leaving it count for nothing. A single push over the picture does not reach DJI's UI.
+**Back pushed twice** over the picture, within half a second, starts or stops a recording. Menus and panels keep the button, and
+for a second after one closes it counts for nothing, as pilots push it several times to leave. A single push over the picture
+does not reach DJI's UI.
 
 **A question of DJI's, asked once.** While O4's background recorder is idle, DJI's UI keeps asking the media service for
 the last background clip, and the service decodes part of every stored clip each time. In analog that went on for the whole

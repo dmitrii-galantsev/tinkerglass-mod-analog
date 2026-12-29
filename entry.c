@@ -270,7 +270,7 @@ static int64_t wall_ms(void)
 static const tg_host *H;
 static char g_dir[96], g_cmd[192], g_conf[192], g_status[192];
 static char g_enter[192], g_menu[192], g_launch[192], g_leave[192];
-static char g_flying[192], g_rec[192], g_rec_taken[200], g_press[192];
+static char g_flying[192], g_rec[192], g_rec_taken[200];
 static char g_lock[192], g_radio[192], g_view[300], g_hook[300], g_out[300], g_home[300];
 
 /* One consumed press. Returns 0 on a clean decision, -1 when nothing should
@@ -486,7 +486,8 @@ static void no_signal(const char *status, char *out, size_t n)
  * left, in case it never does. */
 static int g_coming;
 
-/* Another mod's request file, consumed; anything but "on" and "off" asks nothing */
+/* The request file of another mod or of the picture (view/quickkey.c), consumed; anything but "on", "off" and "toggle" asks
+ * nothing */
 static int rec_request(void)
 {
     char v[8];
@@ -494,15 +495,8 @@ static int rec_request(void)
     if (rename(g_rec, g_rec_taken)) return REC_ASK_NONE;
     const long n = read_file(g_rec_taken, v, sizeof v);
     remove(g_rec_taken);        /* a directory too: it would stop the next one */
+    if (n == 6 && !memcmp(v, "toggle", 6)) return record_active() ? REC_ASK_STOP : REC_ASK_START;
     return n == 2 && !memcmp(v, "on", 2) ? REC_ASK_START : n == 3 && !memcmp(v, "off", 3) ? REC_ASK_STOP : REC_ASK_NONE;
-}
-
-static void press_record(void *arg) { (void)arg; record_press(RECORD_BY_QUICK_BAR, 0); }
-
-/* Back pushed twice (view/quickkey.c) */
-static void press_step(int analog)
-{
-    if (!unlink(g_press) && analog && stock_ui_post(press_record, NULL) < 0) TG_LOG(H, TG_WARN, "recording: Back twice: the UI takes nothing now");
 }
 
 static int auto_rec(void)
@@ -524,7 +518,6 @@ static void stock_ui_step(void)
     }
     if (g_coming > 0) g_coming--;
     stock_ui_set(on || g_coming > 0, connecting, battery, msg);
-    press_step(on);
     record_request(rec_request());
     record_auto(on && auto_rec(), have ? status : NULL);
     record_step(on, have ? status : NULL);
@@ -658,8 +651,6 @@ int analog_entry_start(const tg_host *host)
     snprintf(g_rec, sizeof g_rec, "%s/" TG_RECORD_REQUEST_FILE, g_dir);
     snprintf(g_rec_taken, sizeof g_rec_taken, "%s.taken", g_rec);
     unlink(g_rec);        /* so is a request */
-    snprintf(g_press, sizeof g_press, "%s/" TG_RECORD_PRESS_FILE, g_dir);
-    unlink(g_press);
     pthread_t th;
     pthread_attr_t a;
     pthread_attr_init(&a);

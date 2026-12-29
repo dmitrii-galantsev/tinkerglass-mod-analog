@@ -191,12 +191,8 @@
     "pal_fps_den": 1000,
     "ntsc_fps_num": 60000,
     "ntsc_fps_den": 1001,
-    "$comment_request": "Another mod's way to a recording: this file in the mod's data directory, \"on\" or \"off\" and nothing else, put there by rename (entry.c rec_request, README.md \"Recording from another mod\").",
-    "request_file": "rec-toggle",
-    "$comment_press": "Back pushed twice within double_ms over the picture is a press of Record (view/quickkey.c): the viewer makes press_file in the mod's data directory, the UI's process takes it (entry.c press_step). Not for after_menu_ms after a menu had the buttons: the rest of the presses that closed it.",
-    "press_file": "rec-press",
-    "double_ms": 500,
-    "after_menu_ms": 1000
+    "$comment_request": "Another mod's way to a recording: this file in the mod's data directory, \"on\", \"off\" or \"toggle\" and nothing else, put there by rename (entry.c rec_request, README.md \"Recording from another mod\").",
+    "request_file": "rec-toggle"
   },
   "capture": {
     "$comment": "DJI's screen capture, the source of its recordings (capture.c): the process and, in it, the library whose loop takes the panel's refreshes.",

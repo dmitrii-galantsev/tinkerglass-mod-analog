@@ -3,17 +3,16 @@
  * recording. Started with the lease (screen.c). */
 #ifndef ANALOG_QUICKKEY_H
 #define ANALOG_QUICKKEY_H
-/* A press at `now` (ms): 1 when it is the second within `window` of the first. One before `quiet` counts for nothing and
- * forgets the first: a menu has the buttons, or had them just now */
-static inline int quickkey_twice(long long *first, long long now, long long quiet, int window)
+/* A push at `at` (ms): 1 when it is the second within half a second */
+static inline int quickkey_twice(long long *first, long long at)
 {
-    if (now < quiet) { *first = 0; return 0; }
-    if (*first && now >= *first && now - *first <= window) { *first = 0; return 1; }
-    *first = now;
-    return 0;
+    const int twice = *first && at >= *first && at - *first <= 500;
+    *first = twice ? 0 : at;
+    return twice;
 }
-/* A push's time, from the wall clock that input events carry to the monotonic one */
-static inline long long quickkey_at(long long event, long long wall, long long mono) { return mono - (wall - event); }
+/* Before the lease is claimed. 1: Back can be read; if not it must stay the UI's, or it would do nothing at all */
+int quickkey_open(void);
 void quickkey_start(void);
+/* Also without a start: closes what quickkey_open opened */
 void quickkey_stop(void);
 #endif

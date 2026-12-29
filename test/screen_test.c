@@ -1,6 +1,7 @@
 /* screen.c's way back to DJI's timing, with a pretended display: what a picture that was killed, or DJI's liveview, can leave. */
 #include "../view/screen.c"
 
+int quickkey_open(void) { return 1; }
 void quickkey_start(void) {}
 void quickkey_stop(void) {}
 
