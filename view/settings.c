@@ -2,6 +2,7 @@
 #include "settings.h"
 #include "../gen/tg_analog_contract.h"
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 static int on(const char *v, int dflt) {
@@ -20,6 +21,14 @@ static int choice(const char *v, const char *const *labels, int dflt) {
     for (int i = 0; labels[i]; i++) if (!strcmp(v, labels[i])) return i;
     return dflt;
 }
+/* a number of mod.json's range; anything else keeps the default */
+static int slider(const char *v, int min, int max, int dflt) {
+    char *end;
+    const long n = strtol(v, &end, 10);
+    return end == v || *end || n < min || n > max ? dflt : (int)n;
+}
+static const char *const PICTURE_CALM[] = { "Off", "Colour", "Colour + edges", NULL };   /* picture.h's PICTURE_CALM_* */
+static const char *const FILM[] = { "Off", "Soft", "Strong", "Skyzone", NULL };         /* fm_cvbs_demod.h's CVBS_FILM_* */
 static const char *const HUD_SIDE[] = { "Off", "Left", "Right", "Center", NULL };
 static const char *const HUD_VPOS[] = { "Bottom", "Middle", "Top", NULL };
 static const char *const HUD_SIZE[] = { "Small", "Medium", "Large", "Extra large", NULL };
@@ -42,6 +51,10 @@ void settings_read(const char *path, analog_settings_t *s) {
     s->hud_side = 3;                    /* Center */
     s->hud_vpos = 2;                    /* Top */
     s->hud_size = 1;                    /* Medium */
+    s->film = CVBS_FILM_OFF;
+    s->brightness = s->hue = 0;
+    s->contrast = s->saturation = 100;
+    s->picture_calm = 0;
     FILE *f = fopen(path, "r");
     if (!f) return;
     char line[128];
@@ -69,6 +82,12 @@ void settings_read(const char *path, analog_settings_t *s) {
         if (!strcmp(line, "hud_side")) s->hud_side = choice(v, HUD_SIDE, 3);
         if (!strcmp(line, "hud_vpos")) s->hud_vpos = choice(v, HUD_VPOS, 2);
         if (!strcmp(line, "hud_size")) s->hud_size = choice(v, HUD_SIZE, 1);
+        if (!strcmp(line, "film")) s->film = choice(v, FILM, CVBS_FILM_OFF);
+        if (!strcmp(line, "brightness")) s->brightness = slider(v, -50, 50, 0);
+        if (!strcmp(line, "contrast")) s->contrast = slider(v, 50, 150, 100);
+        if (!strcmp(line, "saturation")) s->saturation = slider(v, 0, 200, 100);
+        if (!strcmp(line, "hue")) s->hue = slider(v, -30, 30, 0);
+        if (!strcmp(line, "picture_calm")) s->picture_calm = choice(v, PICTURE_CALM, 0);
     }
     fclose(f);
 }
@@ -82,4 +101,12 @@ void settings_apply(const analog_settings_t *s, int *despike, int *steady, int *
     __atomic_store_n(follow, s->weak_recovery, __ATOMIC_RELAXED);
     __atomic_store_n(calm, s->temporal, __ATOMIC_RELAXED);
     __atomic_store_n(grain, s->grain, __ATOMIC_RELAXED);
+}
+
+void settings_look(const analog_settings_t *s, int *picture, int *chroma_lp, int *film, cvbs_tune_t *tune) {
+    __atomic_store_n(picture, s->picture_calm, __ATOMIC_RELAXED);
+    *chroma_lp = s->picture_calm != 0;
+    *film = s->film;
+    *tune = (cvbs_tune_t){ .brightness = (int16_t)s->brightness, .contrast = (int16_t)s->contrast,
+                           .saturation = (int16_t)s->saturation, .hue = (int16_t)s->hue };
 }

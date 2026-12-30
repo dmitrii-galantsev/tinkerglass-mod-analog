@@ -180,6 +180,83 @@
       "live": true,
       "help": "4:3 fills 1440x1080; 16:9 fills the whole width for a wide camera. Native 2x centres 1280x960 with doubled pixels across and exact 2x NTSC height (4:3 on PAL), keeping the OSD crisp. Small centres 1024x768, 4:3 and 29 % smaller each way, the flight controller's OSD with it. The picture starts again a second or two later."
     },
+    "film": {
+      "type": "enum",
+      "label": "Picture profile",
+      "section": "picture",
+      "glyph": "film",
+      "default": "Off",
+      "options": [
+        "Off",
+        "Soft",
+        "Strong",
+        "Skyzone"
+      ],
+      "live": true,
+      "help": "Off keeps the stock picture. Skyzone matches tone and colour to a Skyzone recording. Soft and Strong lower contrast before clipping, Strong more than Soft. The sliders below work on top of any of them."
+    },
+    "brightness": {
+      "type": "int",
+      "label": "Brightness",
+      "section": "picture",
+      "default": 0,
+      "min": -50,
+      "max": 50,
+      "step": 5,
+      "unit": "%",
+      "live": true,
+      "help": "Lifts or lowers the whole picture, on top of the profile. 0 is unchanged."
+    },
+    "contrast": {
+      "type": "int",
+      "label": "Contrast",
+      "section": "picture",
+      "default": 100,
+      "min": 50,
+      "max": 150,
+      "step": 5,
+      "unit": "%",
+      "live": true,
+      "help": "Lower is flatter, higher is harder. 100 is unchanged."
+    },
+    "saturation": {
+      "type": "int",
+      "label": "Colour",
+      "section": "picture",
+      "default": 100,
+      "min": 0,
+      "max": 200,
+      "step": 5,
+      "unit": "%",
+      "live": true,
+      "help": "Colour strength. 0 is black and white, 100 is unchanged."
+    },
+    "hue": {
+      "type": "int",
+      "label": "Hue",
+      "section": "picture",
+      "default": 0,
+      "min": -30,
+      "max": 30,
+      "step": 5,
+      "unit": "°",
+      "live": true,
+      "help": "Higher turns red towards yellow, lower towards magenta. 0 is unchanged."
+    },
+    "picture_calm": {
+      "type": "enum",
+      "label": "Picture calm",
+      "section": "picture",
+      "glyph": "calm",
+      "default": "Off",
+      "options": [
+        "Off",
+        "Colour",
+        "Colour + edges"
+      ],
+      "live": true,
+      "help": "Experimental. Colour: less colour speckle, most in dark areas. Colour + edges: also takes off the bright and dark bands that a camera's sharpening puts along horizontal edges; OSD text is left alone. Applies from the next field."
+    },
     "hud_side": {
       "type": "enum",
       "label": "Reception HUD",
@@ -365,6 +442,12 @@
     }
   },
   "sections": {
+    "picture": {
+      "label": "Picture",
+      "glyph": "picture",
+      "summary": "Profile, sliders and calm",
+      "count": true
+    },
     "hud": {
       "label": "Reception HUD",
       "glyph": "display",

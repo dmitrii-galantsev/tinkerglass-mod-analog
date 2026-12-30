@@ -278,7 +278,7 @@ static void *scaler(void *arg) {
         picture_begin(&s, f);
         const tone_t tone = tone_make(tone_unpack(hud_tone()));    /* one for the whole field */
         screen_buf_t *b = NULL;
-        int lines = 0, rows = 0, state;
+        int lines = 0, rows = 0, done = 0, state;
         unsigned late = 0;
         double most = 0;
         uint64_t busy = 0;
@@ -304,12 +304,13 @@ static void *scaler(void *arg) {
                 /* a few lines at a time: their scaled copies are still in the cache when used */
                 for (int l = lines; l < have || (state == SHOW && rows < g_height);) {
                     const int e = l + 8 < have ? l + 8 : have;
-                    field_calm(&calm, f, l, e);
-                    field_grain(&grain, f, l, e);
-                    field_tone(&s, &tone, f, l, e);
-                    picture_across(&s, f, l, e);
+                    const int final = field_calm(&calm, f, l, e);
+                    field_grain(&grain, f, done, final);
+                    field_tone(&s, &tone, f, done, final);
+                    picture_across(&s, f, done, final);
+                    done = final;
                     l = e;
-                    const int r = state == SHOW && l >= have ? g_height : picture_ready(&s, f, rows, l);
+                    const int r = state == SHOW && l >= have ? g_height : picture_ready(&s, f, rows, done);
                     if (r > rows) {
                         picture_down(&s, f, b->y, b->uv, b->stride, rows, r);
                         if (chase) screen_rows(b, rows, r);
@@ -1159,6 +1160,7 @@ int main(int argc, char **argv) {
     tone_read();
     fm_cvbs_init(&D, RADIO_RATE, 1);
     settings_apply(&set, &D.despike, &D.steady_black, &g_calm, &g_lowpass, &g_follow, &D.flywheel, &g_hold_lost, &g_grain);
+    settings_look(&set, &g_picture_calm, &D.chroma_lp, &D.film, &D.tune);
     D.no_weak = !set.weak_picture;
     D.xc_on = set.cross_colour;
     D.late_core = g_calm;
@@ -1256,6 +1258,7 @@ int main(int argc, char **argv) {
                 set = g_set_next;
                 __atomic_store_n(&g_set_read, 0, __ATOMIC_RELEASE);
                 settings_apply(&set, &D.despike, &D.steady_black, &g_calm, &g_lowpass, &g_follow, &D.flywheel, &g_hold_lost, &g_grain);
+                settings_look(&set, &g_picture_calm, &D.chroma_lp, &D.film, &D.tune);
                 D.no_weak = !set.weak_picture;
                 D.xc_on = set.cross_colour;
                 D.late_core = g_calm;

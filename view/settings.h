@@ -6,6 +6,8 @@
 
 #define SETTINGS_FILE "analog.conf"     /* in TG_PATH_CONFIG, as for every mod's config */
 
+#include "fm_cvbs_demod.h"
+
 enum { PIC_SHAPE_43 = 0, PIC_SHAPE_169 = 1, PIC_SHAPE_2X = 2, PIC_SHAPE_SMALL = 3 };
 
 typedef struct {
@@ -25,9 +27,14 @@ typedef struct {
     int cp_offload;     /* four antennas: run MRC on Sparrow2 CP core (IQP_F_CP_OFFLOAD) */
     /* the reception HUD (hud.c), g3_analog_hud.h's G3H_* values */
     int hud_side, hud_vpos, hud_size;
+    /* the picture's look (settings_look) */
+    int film;           /* CVBS_FILM_* */
+    int brightness, contrast, saturation, hue;  /* cvbs_tune_t's units */
+    int picture_calm;   /* PICTURE_CALM_* */
 } analog_settings_t;
 
 /* Defaults for what the file does not say, or when there is no file */
 void settings_read(const char *path, analog_settings_t *s);
 void settings_apply(const analog_settings_t *s, int *despike, int *steady, int *calm, int *lowpass, int *follow, int *flywheel, int *hold, int *grain);
+void settings_look(const analog_settings_t *s, int *picture, int *chroma_lp, int *film, cvbs_tune_t *tune);
 #endif
