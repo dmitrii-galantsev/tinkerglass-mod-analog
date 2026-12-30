@@ -1,6 +1,6 @@
 {
   "schema": 3,
-  "sdk": "^1.5.0",
+  "sdk": "^1.11.0",
   "id": "analog",
   "name": "Analog FPV",
   "version": "0.10.0",
@@ -184,6 +184,7 @@
     "hud_side": {
       "type": "enum",
       "label": "Reception HUD",
+      "section": "hud",
       "default": "Center",
       "options": [
         "Center",
@@ -197,6 +198,7 @@
     "hud_vpos": {
       "type": "enum",
       "label": "HUD position",
+      "section": "hud",
       "default": "Top",
       "options": [
         "Top",
@@ -209,6 +211,7 @@
     "hud_size": {
       "type": "enum",
       "label": "HUD size",
+      "section": "hud",
       "default": "Medium",
       "options": [
         "Small",
@@ -222,6 +225,7 @@
     "click_filter": {
       "type": "enum",
       "label": "Click filter",
+      "section": "signal",
       "default": "Phase impulses",
       "options": [
         "Off",
@@ -234,6 +238,7 @@
     "channel_filter": {
       "type": "bool",
       "label": "Channel filter",
+      "section": "signal",
       "default": true,
       "live": true,
       "help": "All four antennas: a 6 MHz low-pass on the combined signal before its phase is taken. On recordings of a weak link about 1 dB less noise, the finest detail a little softer. Applies at once."
@@ -241,6 +246,7 @@
     "cross_colour": {
       "type": "bool",
       "label": "Cross-colour filter",
+      "section": "signal",
       "default": true,
       "live": true,
       "help": "NTSC: less rainbow on the edges of the flight controller's OSD and on fine slanted detail (fences, branches); colour on such edges gets a little paler. PAL is unchanged. Applies at once."
@@ -248,6 +254,7 @@
     "weak_recovery": {
       "type": "bool",
       "label": "Weak signal recovery",
+      "section": "signal",
       "default": true,
       "live": true,
       "help": "All four antennas at 20 MHz: on a weak link the goggles follow the carrier and take the phase in a band a third as wide. On recordings fewer white and black dots and torn lines, the more the weaker the signal. Flown three times with an NTSC camera. A strong signal is unchanged. Applies at once."
@@ -255,6 +262,7 @@
     "steady_black": {
       "type": "bool",
       "label": "Steady black level",
+      "section": "signal",
       "default": true,
       "live": true,
       "help": "Each line takes the black level learnt from clean lines instead of its own: fewer bright and dark stripes on a weak link, no dark band after a Wi-Fi burst. Applies at once."
@@ -262,6 +270,7 @@
     "weak_picture": {
       "type": "bool",
       "label": "Calm weak picture",
+      "section": "signal",
       "default": true,
       "live": true,
       "help": "On a weak link the decoder narrows its bandwidth as the noise grows: much less grain and colour confetti, softer detail and paler colour on small things. A strong picture is unchanged. Applies at once."
@@ -269,6 +278,7 @@
     "sync_flywheel": {
       "type": "bool",
       "label": "Sync flywheel",
+      "section": "signal",
       "default": true,
       "live": true,
       "help": "Line and field syncs are taken only where the camera's timing puts them; in noise the picture keeps its place instead of tearing or jumping. Off: any sync pulse is taken, and the antennas in the headband are not used. Applies at once."
@@ -276,6 +286,7 @@
     "hold_lost_lines": {
       "type": "bool",
       "label": "Hold lost lines",
+      "section": "signal",
       "default": true,
       "live": true,
       "help": "Lines with nothing of the picture left (the signal gone for a moment) show the frame before's, for up to two frames. Applies at once."
@@ -283,6 +294,7 @@
     "temporal_filter": {
       "type": "bool",
       "label": "Temporal filter",
+      "section": "signal",
       "default": true,
       "live": true,
       "help": "Mixes still parts of the picture with the frame before: less grain, by the noise the decoder measures. Also mends the dots left by clicks of a weak signal. Applies at once."
@@ -290,6 +302,7 @@
     "grain_filter": {
       "type": "bool",
       "label": "Grain filter",
+      "section": "signal",
       "default": true,
       "live": true,
       "help": "Smooths the grain in level parts of a noisy picture, such as the sky. Edges and the OSD stay; the finest texture softens, and at the edge of range thin OSD strokes get a little fainter. A clean picture is unchanged. Applies at once."
@@ -297,6 +310,7 @@
     "search_on_open": {
       "type": "bool",
       "label": "Search on open",
+      "section": "signal",
       "default": false,
       "live": true,
       "help": "Off by default: the channel matrix opens right away on your last channel so you can tune immediately or pick any channel. When on, opening in analog mode searches automatically if the last scan is old or found no video (never over a live picture)."
@@ -304,6 +318,7 @@
     "cp_offload": {
       "type": "bool",
       "label": "CP offload",
+      "section": "signal",
       "default": true,
       "live": true,
       "help": "All four antennas: offloads 4-antenna combining onto the radio's idle 624 MHz CP core, which leaves the goggles' own cores more idle. The picture has the same quality and comes a little later (estimated under 1 ms). Falls back automatically if unavailable. Off: the Goggles 3's antennas in the headband are not used. The picture starts again within a second."
@@ -311,6 +326,7 @@
     "power_save": {
       "type": "enum",
       "label": "Power save",
+      "section": "power",
       "default": "Off",
       "options": [
         "Off",
@@ -324,6 +340,7 @@
     "power_off": {
       "type": "enum",
       "label": "Power off after",
+      "section": "power",
       "default": "Off",
       "options": [
         "Off",
@@ -338,6 +355,7 @@
     "power_volume": {
       "type": "int",
       "label": "Warning volume",
+      "section": "power",
       "default": 50,
       "min": 0,
       "max": 200,
@@ -345,6 +363,24 @@
       "unit": "%",
       "live": true,
       "help": "Loudness of the warning's clicks; 100 % is a stock button click, whatever the Sounds mod is set to. A change plays one click. 0: silent, and then the goggles never switch off."
+    }
+  },
+  "sections": {
+    "hud": {
+      "label": "Reception HUD",
+      "glyph": "display",
+      "summary": "Place, position and size"
+    },
+    "signal": {
+      "label": "Signal filters",
+      "glyph": "settings",
+      "summary": "Click, channel, sync and decoder filters",
+      "count": true
+    },
+    "power": {
+      "label": "Power save",
+      "glyph": "settings",
+      "summary": "Park, power off, wear sensor, warning"
     }
   },
   "menu": [
