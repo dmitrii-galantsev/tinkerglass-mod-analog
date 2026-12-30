@@ -39,6 +39,11 @@ static int pin(const char *path, const char *v) {
     return ok ? 0 : -1;
 }
 
+int gfsk_agent_runs(void) {
+    char v[PROP_VALUE_MAX];
+    return __system_property_get(AGENT_SVC, v) > 0 && !strcmp(v, "running");
+}
+
 static int agent_gone(void) {
     char v[PROP_VALUE_MAX];
     for (int t = 0;; t += 20) {
@@ -154,24 +159,24 @@ static int asleep(void) {
     return heard ? -1 : SILENT;
 }
 
-static const char *not_asleep(int r) {
-    if (r == 0) return "sleeps, but its pins cannot be set";
-    if (r == SILENT) return "is not heard";
-    return "does not confirm the sleep";
-}
-
 /* The agent first: stopped, it leaves the module as it is, and alive it resets one that does not answer. Then the
  * module sleeps as DJI has it sleep with the goggles off; amplifier and sync as the agent leaves them then. Held in
  * reset instead, it is silent too, but its clock stands still, and that is the clock the goggles start from. */
 int gfsk_quiet(void) {
     if (__system_property_set(AGENT, "0") == 0 && agent_gone()) {
         const int r = asleep();
-        if (r == 0 && pin(TG_GFSK_AMPLIFIER, "1") == 0 && pin(TG_GFSK_SYNC, "0") == 0) return 0;
-        /* left asleep by a service that was killed: by now it may give no transfers */
-        if (r == SILENT && pin_is(TG_GFSK_RESET, '1') && pin_is(TG_GFSK_AMPLIFIER, '1') && pin_is(TG_GFSK_SYNC, '0'))
-            return 0;
-        fprintf(stderr, "gfsk: the module %s; held in reset\n", not_asleep(r));
-        if (pin(TG_GFSK_RESET, "0") == 0 && pin(TG_GFSK_AMPLIFIER, "1") == 0 && pin(TG_GFSK_SYNC, "0") == 0) return 0;
+        if (r == 0) {
+            if (pin(TG_GFSK_AMPLIFIER, "1") == 0 && pin(TG_GFSK_SYNC, "0") == 0) return 0;
+            fprintf(stderr, "gfsk: the module sleeps, but its pins cannot be set\n");
+            gfsk_back();        /* no reset either: it would only cost the clock */
+            return -1;
+        }
+        /* Asleep already, by another mod or a service that was killed: then it does not confirm again, or gives no transfers.
+         * Only a confirmed sleep leaves these pins, the agent has the last two the other way round (measured). No reset:
+         * the module's clock would be lost, and the goggles started 4 days behind (measured). */
+        if (pin_is(TG_GFSK_RESET, '1') && pin_is(TG_GFSK_AMPLIFIER, '1') && pin_is(TG_GFSK_SYNC, '0')) return 0;
+        fprintf(stderr, "gfsk: the module %s; held in reset\n", r == SILENT ? "is not heard" : "does not confirm the sleep");
+        if (pin(TG_GFSK_RESET, "0") == 0 && pin(TG_GFSK_AMPLIFIER, "1") == 0 && pin(TG_GFSK_SYNC, "0") == 0) return 1;
     }
     gfsk_back();
     return -1;

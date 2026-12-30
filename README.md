@@ -475,8 +475,17 @@ Analog row stays after DJI's rows, with a copy of the first aircraft tile that i
   own that hops over its channels without a remote too. Its DJI service is stopped and the module put to sleep the way
   DJI leaves it with the goggles off: its radio off, its clock on. The goggles have no clock of their own and take the
   time from this one at the next start. A module that does not answer is held in reset instead (answers still queued
-  for DJI's service are read before ours is sent, so only a fresh one counts); its clock then stands still, and
-  goggles switched off in analog start with the time they had when analog started. Leaving analog starts the
+  for DJI's service are read before ours is sent, so only a fresh one counts); its clock is then lost,
+  and goggles switched off in analog start with a wrong time (once 4 days behind). So the service is started once more to save
+  the time again. A module that is asleep already, put there
+  by another mod or by a service that was killed, is left as it is: its pins tell it from one that hangs. A new time reaches the module only
+  through that service. When the goggles' clock is set during analog, the module is therefore back on for about 10 s, but not
+  while someone may be flying: once there was video, a weak one too, it waits until the signal has been gone for 60 s without a break. It also
+  waits during a search, in the spectrum view and wherever else there is no picture to judge by. Leaving analog saves the
+  time too; goggles switched off before any of this start with the old time.
+  Measured on a Goggles 3 (01.00.1600) without a transmitter: back on 1.3 to 2.0 s after the set, for about 10 s, the picture
+  not restarted, the new time there after a reboot in analog; and a module put to sleep 1 s before analog was not reset, twice.
+  The 60 s and a signal that comes back have host tests only. Leaving analog starts the
   service, which wakes the module and sets it up again. After a killed service the next one does; if the modded UI is
   gone as well, a power cycle does. Held in reset, the module was measured silent; asleep, not yet. In the first minute
   after the goggles' start it stays on, as DJI's updater asks it for its version then. During analog a remote has no
