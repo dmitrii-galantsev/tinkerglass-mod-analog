@@ -10,6 +10,12 @@ static char g_settings[128];
 static _Atomic int g_up = 1000000;      /* ms since the goggles' start */
 #define SERVICE_UP_MS() g_up
 #define SERVICE_DDR "devfreq"           /* relative to g_dir, the test's working directory */
+#define SAVE_MS 80
+#define WAKE_MS 25
+#define CALM_MS 400
+#define NOISE_MS 150
+static _Atomic long long g_clock = 1000000, g_drift;
+#define CLOCK_MS() (g_clock += g_drift)
 #include "../view/service.c"
 #include "../view/ddr.c"
 #include "../view/settings.c"
@@ -33,9 +39,12 @@ int radio_load(const char *hook, const volatile int *stop) {
     return g_hooked = 1, 0;
 }
 /* DJI's 2.4 GHz module */
-static _Atomic int g_quiet, g_quiets, g_quiet_fails, g_late;      /* late: still quiet when the radio was put back */
-int gfsk_quiet(void) { g_quiets++; if (g_quiet_fails) return -1; g_quiet = 1; return 0; }
-void gfsk_back(void) { g_quiet = 0; }
+static _Atomic int g_resets;    /* so many times it hangs: held in reset, its clock lost */
+static _Atomic int g_quiet, g_quiets, g_wakes, g_quiet_fails, g_late;      /* late: still quiet when the radio was put back */
+int gfsk_quiet(void) { g_quiets++; if (g_quiet_fails) return -1; g_quiet = 1; if (g_resets) { g_resets--; return 1; } return 0; }
+static _Atomic int g_dead;      /* its agent does not start */
+void gfsk_back(void) { g_wakes += g_quiet; if (!g_dead) g_quiet = 0; }
+int gfsk_agent_runs(void) { return !g_quiet; }
 static int g_full, g_full_late;         /* a recording's change in DJI's capture; late: made while the radio is put back */
 int capture_full(int on) { const int was = g_full; g_full = on; return was == on ? CAPTURE_OK : CAPTURE_CHANGED; }
 int radio_stock(int wait) { (void)wait; g_late |= g_quiet; g_stocks++; if (g_full_late) g_full = 1; g_hooked = 0; g_held = 0; return 0; }
@@ -79,7 +88,7 @@ static int modes(int n) { struct stat st; return TG_PANEL_OWN_MODE ? stat(g_pane
 static pthread_t T; static int g_rc;
 static void *run(void *a) { (void)a; g_rc = service(g_dir, "/proc/self/exe", "hook", &g_quit); return NULL; }
 static void start(const char *cmd, const char *child) {
-    g_loads = 0; g_stocks = 0; g_quiets = 0; g_hooked = 0; g_quit = 0; g_load_ms = 5; g_backs = 0;
+    g_loads = 0; g_stocks = 0; g_quiets = 0; g_wakes = 0; g_hooked = 0; g_quit = 0; g_load_ms = 5; g_backs = 0;
     gone("analog.status"); gone("scan-results.txt"); unlink(g_panel);
     setenv("CHILD", child, 1);
     file("analog.conf", "locked=1\nband=R\nmode=1\n");
@@ -94,6 +103,15 @@ static int until(const char *name, const char *text) { for (int i = 0; i < 400; 
 /* The child: as the picture or the scan, behaving as $CHILD says */
 static volatile int c_term;
 static void on_term(int s) { (void)s; c_term = 1; }
+/* what the picture says of its channel: the test's file `link` */
+static const char *said(void) {
+    static char b[64];
+    const int fd = open("link", O_RDONLY);
+    const ssize_t n = fd >= 0 ? read(fd, b, sizeof b - 1) : 0;
+    if (fd >= 0) close(fd);
+    b[n > 0 ? n : 0] = 0;
+    return b;
+}
 static int child(int argc, char **argv) {
     const char *how = getenv("CHILD");
     if (argc == 2 && !strcmp(argv[1], "panel")) { const int fd = open(getenv("PANEL"), O_WRONLY | O_CREAT | O_APPEND, 0600); return write(fd, "1", 1) != 1; }
@@ -125,7 +143,11 @@ static int child(int argc, char **argv) {
         settings_read(getenv("SETTINGS"), &set);
         if (set.wide != was.wide) return VIEW_RESTART;
         if (!strcmp(how, "crash") && i == 3) raise(SIGSEGV);
-        if (strcmp(how, "hang") || i == 0) { FILE *f = fopen(argv[4], "w"); fprintf(f, "state=viewing\nfreq=%s name=%s\n", argv[2], argv[6]); fclose(f); }
+        if (!strcmp(how, "seldom") ? i % 12 == 0 : strcmp(how, "hang") || i == 0) {
+            char t[160];
+            snprintf(t, sizeof t, "state=viewing\n%sfreq=%s name=%s\n", said(), argv[2], argv[6]);
+            put(argv[4], t);        /* in one piece, as the picture does */
+        }
         usleep(10000);
     }
     if (!strcmp(how, "arms")) { FILE *f = fopen("flying", "w"); if (f) fclose(f); }     /* an O4 aircraft arms as the picture ends */
@@ -376,6 +398,18 @@ static void hang_is_restarted(void) {
     end();
     CHECK(g_stocks == 1);
 }
+/* The picture writes seldom, and by the new time what it wrote is ten minutes old */
+static void clock_set_does_not_restart_the_picture(void) {
+    start(R5, "seldom");
+    CHECK(until("analog.status", "name=R5"));
+    usleep(STALE_MS * 1500);
+    for (int i = 0; i < 10; i++, usleep(20000)) {
+        const struct timespec old = { .tv_sec = time(NULL) - 600 }, t[2] = { old, old };
+        utimensat(AT_FDCWD, F.status, t, 0);
+    }
+    CHECK(g_backs == 0);                        /* nobody killed it */
+    end();
+}
 static void stop_always_restores(void) {
     start(R5, "deaf");                          /* a child that ignores SIGTERM */
     CHECK(until("analog.status", "name=R5"));
@@ -544,6 +578,134 @@ static void module_comes_back_for_an_armed_aircraft(void) {
     CHECK(!g_stocks && !g_quiet);                   /* the radio waits, the remote's link does not */
     g_arms = g_linked = g_load_fails = 0;
     gone("flying"); gone("radio");
+}
+#define NONE  "link=0\nvideo=0\n"
+#define WEAK  "link=0\nvideo=1\n"
+#define THERE "link=1\nvideo=1\n"
+static int stays(int quiet, int ms) { for (; ms > 0; ms -= 5, usleep(5000)) if (g_quiet != quiet) return 0; return 1; }
+static int wakes(void) { for (int i = 0; i < 300 && g_quiet; i++) usleep(5000); return !g_quiet; }
+static void link_is(const char *s) {        /* in one piece, and until the service has seen it */
+    file("link.new", s);
+    if (rename("link.new", "link") != 0) fails++;
+    until("analog.status", s);
+    usleep(30000);
+}
+static void clock_set_without_a_signal(void) {
+    file("link", NONE);
+    int64_t t = mono_ms();
+    start(R5, "good");
+    CHECK(quiet_comes() && mono_ms() - t >= SAVE_MS);           /* a set just before analog is not known */
+    CHECK(until("analog.status", NONE));
+    g_drift = 30; CHECK(stays(1, 150)); g_drift = -30; CHECK(stays(1, 150)); g_drift = 0;    /* slewing, however far it goes */
+    g_clock += SET_MS - 1; CHECK(stays(1, 60));
+    g_clock += 600000; CHECK(wakes());
+    t = mono_ms();
+    CHECK(quiet_comes() && mono_ms() - t >= SAVE_MS - 10);
+    CHECK(stays(1, 150) && g_wakes == 1);                       /* once for one set */
+    g_clock -= 600000; CHECK(wakes());
+    usleep(50000);
+    g_clock += 5000; t = mono_ms();                             /* another during it: the time starts again */
+    CHECK(quiet_comes() && mono_ms() - t >= SAVE_MS - 10 && g_wakes == 2);
+    g_clock += 600000; CHECK(wakes());
+    end();                                                      /* leaving meanwhile */
+    CHECK(!g_quiet && g_rc == 0);
+}
+static void clock_set_with_a_signal(void) {
+    file("link", THERE);
+    start(R5, "good");
+    CHECK(quiet_comes());
+    link_is(NONE); CHECK(stays(1, CALM_MS + 100));              /* no set seen: nothing to wake it for */
+    link_is(THERE);
+    g_clock += 600000; CHECK(stays(1, CALM_MS + 100));
+    link_is(NONE); CHECK(stays(1, CALM_MS / 2));                /* a dropout */
+    link_is(THERE);
+    link_is(NONE); CHECK(stays(1, CALM_MS / 2));
+    link_is(WEAK);                                              /* neither: starts again too */
+    link_is(NONE); CHECK(stays(1, CALM_MS / 2));
+    file("analog.cmd", R6); CHECK(until("analog.status", "name=R6"));   /* so does a new picture */
+    CHECK(stays(1, CALM_MS / 2) && !g_wakes);
+    CHECK(wakes());
+    file("link.new", THERE); if (rename("link.new", "link") != 0) fails++;
+    CHECK(quiet_comes() && stays(1, CALM_MS + 100) && g_wakes == 1);    /* back during the wake: quiet, and still to do */
+    link_is(NONE); CHECK(wakes()); CHECK(quiet_comes());
+    CHECK(stays(1, CALM_MS + 100) && g_wakes == 2);
+    link_is(THERE); g_clock += 600000; CHECK(stays(1, 60));
+    end();
+    CHECK(!g_quiet);                                            /* leaving analog saves it */
+}
+static void clock_set_with_a_weak_signal_only(void) {
+    file("link", WEAK);
+    start(R5, "good");
+    CHECK(quiet_comes() && until("analog.status", WEAK));
+    usleep((NOISE_MS + 100) * 1000);
+    g_clock += 600000; CHECK(stays(1, CALM_MS + 100));          /* video, if a weak one: never during it */
+    link_is(NONE); CHECK(stays(1, CALM_MS / 2)); CHECK(wakes());
+    CHECK(quiet_comes() && stays(1, 200));
+    g_clock += 600000; CHECK(wakes());
+    file("link.new", WEAK); if (rename("link.new", "link") != 0) fails++;   /* back during the wake: as short as for a strong one */
+    CHECK(quiet_comes() && stays(1, CALM_MS + 100));
+    link_is(NONE); CHECK(wakes()); CHECK(quiet_comes());       /* so it was still to do */
+    end();
+    file("link", WEAK);                                         /* a new picture takes noise for video: no signal */
+    start(R5, "good");
+    CHECK(until("analog.status", WEAK));
+    link_is(NONE); CHECK(quiet_comes());
+    g_clock += 600000; const int64_t t = mono_ms(); CHECK(wakes() && mono_ms() - t < CALM_MS / 2);
+    end();
+}
+static void clock_lost_to_a_reset(void) {
+    file("link", NONE);
+    start(R5, "good");
+    CHECK(quiet_comes() && until("analog.status", NONE));
+    g_resets = 1; g_clock += 600000;
+    CHECK(wakes()); CHECK(quiet_comes()); CHECK(wakes()); CHECK(quiet_comes());     /* saved again */
+    CHECK(stays(1, 200) && g_wakes == 2);
+    g_resets = 100; g_clock += 600000;                          /* it always hangs: once more for this set, not for ever */
+    CHECK(wakes()); CHECK(quiet_comes()); CHECK(wakes()); CHECK(quiet_comes());
+    CHECK(stays(1, 300) && g_wakes == 4);
+    g_resets = 0;
+    g_dead = 1; g_clock += 600000;                              /* nor when its agent does not start */
+    CHECK(stays(1, 5 * SAVE_MS + 200) && g_wakes == 6);
+    g_dead = 0; g_clock += 600000; CHECK(wakes()); CHECK(quiet_comes() && stays(1, 200) && g_wakes == 7);
+    end();
+}
+static void clock_set_without_a_picture(void) {
+    file("link", NONE);
+    start("search all\n", "good");
+    CHECK(until("analog.status", "state=searched") && quiet_comes());
+    g_clock += 600000; CHECK(stays(1, CALM_MS + 100));
+    file("analog.cmd", R5); CHECK(wakes()); CHECK(quiet_comes());
+    end();
+    char b[64];                                                 /* after a killed service: was there a signal? */
+    get("/proc/sys/kernel/random/boot_id", b, sizeof b);
+    file("radio", b);
+    start(R5, "good");
+    CHECK(quiet_comes() && until("analog.status", NONE));
+    g_clock += 600000; CHECK(stays(1, CALM_MS / 2)); CHECK(wakes());
+    end();
+}
+static void clock_set_with_the_module_quiet_before_analog(void) {
+    file("link", NONE);
+    g_quiet = 1;                                                /* by another mod */
+    start(R5, "good");
+    CHECK(until("analog.status", NONE));
+    g_clock += 600000;
+    CHECK(wakes()); CHECK(quiet_comes() && g_quiets == 2);
+    CHECK(stays(1, 150));
+    end();
+}
+/* the module could not be made quiet: as before, once and no more */
+static void clock_set_while_the_module_stays(void) {
+    file("link", NONE);
+    g_quiet_fails = 1;
+    start(R5, "good");
+    CHECK(until("analog.status", NONE));
+    for (int i = 0; i < 400 && !g_quiets; i++) usleep(5000);
+    g_clock += 600000; usleep(200000);
+    CHECK(g_quiets == 1);
+    end();
+    g_quiet_fails = 0;
+    gone("link");
 }
 static void module_that_stays_is_no_reason_to_stop(void) {
     g_quiet_fails = 1;
@@ -801,7 +963,7 @@ int main(int argc, char **argv) {
     setenv("PANEL", g_panel, 1);
     if (chdir(g_dir) != 0) return 1;
     giving_up_keeps_unknown_keys();
-    log_stays_small(); log_stays_small_while_viewing(); linked_radio_is_loaded_again(); no_command_is_lost(); half_a_command_is_taken_back(); giving_up_spares_a_newer_choice(); an_armed_aircraft_keeps_its_radio(); nor_is_it_taken_by_a_second_try(); commands(); view_retune_leave(); a_clock_that_stays_is_no_reason_to_stop(); search_then_choose(); live_spectrum_then_choose(); live_spectrum_no_ipc_keeps_mode(); live_spectrum_stops_when_requester_gone(); crashes_end_in_digital(); hang_is_restarted();
+    log_stays_small(); log_stays_small_while_viewing(); linked_radio_is_loaded_again(); no_command_is_lost(); half_a_command_is_taken_back(); giving_up_spares_a_newer_choice(); an_armed_aircraft_keeps_its_radio(); nor_is_it_taken_by_a_second_try(); commands(); view_retune_leave(); a_clock_that_stays_is_no_reason_to_stop(); search_then_choose(); live_spectrum_then_choose(); live_spectrum_no_ipc_keeps_mode(); live_spectrum_stops_when_requester_gone(); crashes_end_in_digital(); hang_is_restarted(); clock_set_does_not_restart_the_picture();
     stop_always_restores(); radio_that_does_not_load(); after_a_killed_service(); only_one(); list_gets_the_plane();
     narrow_after_wide_gets_a_fresh_radio(); search_without_samples_gets_a_fresh_radio();
     module_is_quiet_while_analog_is_on(); module_is_left_to_the_updater_at_the_start(); module_comes_back_after_a_killed_service();
@@ -811,6 +973,7 @@ int main(int argc, char **argv) {
     a_stop_while_parked_hands_the_radio_back(); an_armed_aircraft_is_never_parked_under(); an_aircraft_armed_while_the_picture_ends_is_not_parked_under();
     a_park_released_with_the_list_open_says_paused(); a_radio_that_cannot_be_held_keeps_its_picture();
     a_park_lowers_ddr_and_puts_it_back(); a_killed_service_s_ddr_goes_back();
+    clock_set_without_a_signal(); clock_set_with_a_signal(); clock_set_with_a_weak_signal_only(); clock_lost_to_a_reset(); clock_set_without_a_picture(); clock_set_with_the_module_quiet_before_analog(); clock_set_while_the_module_stays();
     CHECK(log_starts > 0 && log_starts == log_stops);
     char c[100];
     snprintf(c, sizeof c, "rm -rf %s", g_dir);

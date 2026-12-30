@@ -7,7 +7,8 @@
 #ifndef ANALOG_GFSK_H
 #define ANALOG_GFSK_H
 
-/* 0, or -1: then it works on as before */
+/* 0 asleep; 1 held in reset, its clock is lost; -1: it works on as before */
 int gfsk_quiet(void);
 void gfsk_back(void);
+int gfsk_agent_runs(void);
 #endif

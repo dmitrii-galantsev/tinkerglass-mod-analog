@@ -94,10 +94,11 @@ static ssize_t t_write(int fd, const void *v, size_t n) {
     return (ssize_t)n;
 }
 
+static int g_reset_at_start;
 /* init and, at its start, the agent: it sets its pins itself */
 int __system_property_set(const char *name, const char *value) {
     if (strcmp(name, "dji.gfsk_agent_service")) return -1;
-    if (!strcmp(value, "1")) { if (!g_running) { set_pin(g_reset, "1"); set_pin(g_amp, "0"); set_pin(g_sync, "1"); } g_running = 1; }
+    if (!strcmp(value, "1")) { g_reset_at_start = at(g_reset); if (!g_running) { set_pin(g_reset, "1"); set_pin(g_amp, "0"); set_pin(g_sync, "1"); } g_running = 1; }
     else if (!g_stubborn && !(g_dying = g_takes)) g_running = 0;
     return 0;
 }
@@ -139,6 +140,14 @@ static void asleep_still_after_a_killed_service(void) {
     CHECK(gfsk_quiet() == 0 && asleep_by_us() && g_nlevels == 1);
     CHECK(gfsk_quiet() == 0 && asleep_by_us() && g_nlevels == 1);
 }
+static void left_asleep_when_it_does_not_confirm_again(void) {
+    fresh();
+    CHECK(gfsk_quiet() == 0 && asleep_by_us());
+    g_deaf = 1;                                     /* asleep, it still clocks transfers for a while */
+    CHECK(gfsk_quiet() == 0 && asleep_by_us());
+    __system_property_set("dji.gfsk_agent_service", "1");
+    CHECK(gfsk_quiet() == 1 && held());             /* awake and the same: it hangs */
+}
 static void waits_for_an_agent_still_stopping(void) {
     fresh();
     g_takes = 5;
@@ -156,7 +165,7 @@ static void back_with_the_agent(void) {
 static void held_in_reset_when_not_heard(void) {
     fresh();
     g_mute = 1;
-    CHECK(gfsk_quiet() == 0);
+    CHECK(gfsk_quiet() == 1);
     CHECK(!g_running && held() && g_nlevels == 0);
     gfsk_back();
     CHECK(g_running && working() && g_nlevels == 0);
@@ -164,7 +173,7 @@ static void held_in_reset_when_not_heard(void) {
 static void held_in_reset_when_the_level_is_not_taken(void) {
     fresh();
     g_deaf = 1;
-    CHECK(gfsk_quiet() == 0);
+    CHECK(gfsk_quiet() == 1);
     CHECK(!g_running && held() && g_nlevels == 1);
     gfsk_back();
     CHECK(g_running && working() && g_nlevels == 1);
@@ -173,7 +182,7 @@ static void held_in_reset_already(void) {     /* by an earlier version, killed *
     fresh();
     __system_property_set("dji.gfsk_agent_service", "0");
     set_pin(g_reset, "0");
-    CHECK(gfsk_quiet() == 0);
+    CHECK(gfsk_quiet() == 1);
     CHECK(held() && g_nlevels == 0);
 }
 static void left_alone_under_an_agent_that_stays(void) {
@@ -187,7 +196,7 @@ static void held_in_reset_when_only_a_queued_answer_comes(void) {
     fresh();
     g_deaf = 1;
     g_queued = 2;
-    CHECK(gfsk_quiet() == 0);
+    CHECK(gfsk_quiet() == 1);
     CHECK(!g_running && held() && g_nlevels == 1);
 }
 /* The same answer as late as the module answers: four transfers without a frame after the report. */
@@ -196,7 +205,7 @@ static void held_in_reset_when_a_queued_answer_comes_late(void) {
     g_deaf = 1;
     g_queued = 2;
     g_late = 4;
-    CHECK(gfsk_quiet() == 0);
+    CHECK(gfsk_quiet() == 1);
     CHECK(!g_running && held() && g_nlevels == 1);
 }
 /* A read cut short is no silence: the module is found and put to sleep, never taken as asleep unasked. */
@@ -226,6 +235,7 @@ static void back_when_a_pin_is_missing(void) {
     g_running = 1;
     CHECK(gfsk_quiet() < 0);
     strcpy(g_amp, was);
+    CHECK(g_nlevels == 1 && g_reset_at_start == '1');   /* asleep: no reset, which would cost its clock */
     CHECK(g_running && at(g_reset) == '1');
 }
 
@@ -235,7 +245,7 @@ int main(void) {
     snprintf(g_reset, sizeof g_reset, "%s/reset", dir);
     snprintf(g_amp, sizeof g_amp, "%s/amp", dir);
     snprintf(g_sync, sizeof g_sync, "%s/sync", dir);
-    asleep_once_the_agent_is_gone(); asleep_wherever_its_transfers_start(); asleep_still_after_a_killed_service(); waits_for_an_agent_still_stopping(); back_with_the_agent();
+    asleep_once_the_agent_is_gone(); asleep_wherever_its_transfers_start(); asleep_still_after_a_killed_service(); left_asleep_when_it_does_not_confirm_again(); waits_for_an_agent_still_stopping(); back_with_the_agent();
     held_in_reset_when_not_heard(); held_in_reset_when_the_level_is_not_taken(); held_in_reset_already();
     left_alone_under_an_agent_that_stays(); back_when_a_pin_is_missing();
     held_in_reset_when_only_a_queued_answer_comes(); held_in_reset_when_a_queued_answer_comes_late(); asleep_after_a_read_cut_short(); asleep_when_its_first_frame_wraps_and_another_follows();
