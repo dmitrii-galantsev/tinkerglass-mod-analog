@@ -428,6 +428,14 @@
       "live": true,
       "help": "Goggles 3 only. Experimental. Unused this long, the goggles switch off as their power button does, never sooner than 1 min after the time set for Power save. A warning of soft clicks fills the last minute; any use cancels it. Off: never."
     },
+    "power_wear": {
+      "type": "bool",
+      "label": "Wear sensor",
+      "section": "power",
+      "default": true,
+      "live": true,
+      "help": "Off: Power save and Power off after ignore the sensor that says the goggles are worn, so a covered sensor does not keep them awake. They then count as unused only lying still, and never with a signal."
+    },
     "power_volume": {
       "type": "int",
       "label": "Warning volume",

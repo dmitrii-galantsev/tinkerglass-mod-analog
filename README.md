@@ -111,6 +111,7 @@ In More > tinkerglass > Mods > Analog FPV (or `tg config analog key=value`):
 | `cp_offload` | on | All four antennas: the radio's idle second core (CP, `hook/cp_hook.c`) combines them instead of the goggles, and sends the combined I/Q (31 MB/s instead of 123 MB/s). The goggles still run `channel_filter` and take the phase. Without that core the goggles combine as before. The picture starts again within a second when it changes. |
 | `power_save` | Off | Experimental. `1 min`, `5 min` or `10 min`: unused that long and without a signal lock for as long, the picture ends, the radio is parked and DDR lowered, until a key, a move or putting the goggles on. See [Power save](#power-save). |
 | `power_off` | Off | Experimental. `5`, `10`, `15` or `30 min`: unused that long, the goggles switch off as their power key does, never sooner than 1 min after the time of `power_save` when that is set too. The last minute is the warning: two soft clicks every 10 s, every 2 s at the end; any use cancels it. |
+| `power_wear` | on | Off: `power_save` and `power_off` ignore the proximity sensor. See [Power save](#power-save). |
 | `power_volume` | 50 % | The warning's loudness, 0 to 200 % in steps of 10; 100 % is as loud as DJI's button click, whatever the Sounds mod's volume or Off. A change plays one click. 0 is silent, and then nothing is switched off. |
 
 Every picture also writes `radio.log` beside `analog.status`: every 10 s the fields, sync, noise, the weak-picture level (`weak`, 0 off), signal, gain and
@@ -132,6 +133,11 @@ for a reason of its own (a PC on USB, for one) or a key that cannot be read coun
 lock or a recording: the time without use starts when it ends. The goggles step down only off the face by the
 proximity sensor, or still on a desk where the sensor is off or missing (Goggles N3); a locked signal while they are worn never steps them
 down.
+
+With `power_wear` (Wear sensor) off, the detector does not read the proximity sensor and takes it as unknown, for a
+sensor that is covered or reads wrong: the goggles step down only lying still, and a locked signal never steps them
+down, on a desk too. It changes nothing in DJI's own blanking of the panels. Run on a Goggles 3 (01.00.1600)
+on 2026-12-26, on noise: parked after 1 min on a desk. The sensor was uncovered, so a covered one is host-tested only.
 
 - **Park** (`power_save`): the picture ends and the radio is held in reset, out of its firmware and off USB, with DJI's
   radio service still stopped; DDR goes from 4 to 2 GHz (`userspace` governor only, one blanked frame each way). Home
