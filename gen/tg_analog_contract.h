@@ -178,6 +178,19 @@
 #define TG_CLOCK_FIXED "dji,no-change-rate"
 #define TG_CLOCK_MOST_PPM 250
 
+#define TG_CAST_SOCKET "cast.sock"
+#define TG_CAST_MAGIC 1413956401
+#define TG_CAST_VERSION 1
+#define TG_CAST_WIDTH 640
+#define TG_CAST_HEIGHT_43 480
+#define TG_CAST_HEIGHT_169 360
+#define TG_CAST_MAX_HEIGHT 480
+#define TG_CAST_SLOTS 3
+#define TG_CAST_FPS 30
+#define TG_CAST_FPS_HIGH 60
+#define TG_CAST_IDLE_FPS 10
+#define TG_CAST_CLIENTS_MAX 4
+
 #define TG_POWER_REQUEST_FILE "power-want"
 #define TG_POWER_NOHOLD_FILE "/dev/analog-power-nohold"
 #define TG_POWER_DDR_DEVFREQ "/sys/class/devfreq/scmi_dev.3"

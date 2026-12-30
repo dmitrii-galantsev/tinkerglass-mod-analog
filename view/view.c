@@ -43,6 +43,8 @@
 #include "pace.h"
 #include "picture.h"
 #include "grain.h"
+#include "cast.h"
+#include "fields.h"
 #include "radio.h"
 #include "scan.h"
 #include "screen.h"
@@ -50,6 +52,7 @@
 #include "trim.h"
 #include "video.h"
 #include "tg_contract.h"
+#include "../gen/tg_analog_contract.h"
 
 
 /* Ahead of the goggles' other programs, which keep all four cores busy: with normal priority half of a
@@ -67,7 +70,6 @@ static volatile int g_exit;
 static void on_signal(int s) { (void)s; g_exit = 1; }
 
 /* ---- decoder → scaler: fields that are still growing ---- */
-#define FIELDS 3
 static struct {
     pthread_mutex_t mu; pthread_cond_t cv;
     field_t f[FIELDS];
@@ -77,6 +79,7 @@ static struct {
     int state[FIELDS];          /* GROWING, SHOW, or DROP */
     int clear[FIELDS];          /* SHOW: a clear picture */
     int quit;
+    int casting; unsigned cast; /* Screen Cast copies field `cast` (caster): its slot waits */
 } P = { .mu = PTHREAD_MUTEX_INITIALIZER, .cv = PTHREAD_COND_INITIALIZER };
 enum { GROWING, SHOW, DROP };
 
@@ -210,6 +213,7 @@ static void clock_keep(void) {
  * a field reaches the panel never changes with what is in it. Whole fields only before that and after it gave up. */
 static int g_learn;
 static int g_width = PIC_W, g_height = PIC_H;      /* the picture's, set before the HUD starts */
+static int g_video = 1;                 /* status()'s verdict; atomic */
 
 static const char *shape_name(int shape) {
     return shape == PIC_SHAPE_169 ? "16:9" : shape == PIC_SHAPE_2X ? "Native 2x" : shape == PIC_SHAPE_SMALL ? "Small" : "4:3";
@@ -221,6 +225,39 @@ static void show_black(void) {
     memset(b->y, 16, (size_t)b->stride * g_height);
     memset(b->uv, 128, (size_t)b->stride * g_height / 2);
     screen_push(b);
+}
+
+/* Screen Cast's copy of a shown field, on a thread of its own: on the scaler's it took the time in which the next field's
+ * first rows come in, and the panel, kept just behind the latest rows, waited for them. Under P.mu. */
+static struct { pthread_cond_t cv; const field_t *f; uint64_t pts; int live; } Q = { .cv = PTHREAD_COND_INITIALIZER };
+
+static void cast_hand(const field_t *f) {
+    if (!cast_wanted()) return;
+    pthread_mutex_lock(&P.mu);
+    if (!P.casting) {                   /* else the one before is still being copied: this one is left out */
+        P.casting = 1; P.cast = P.taken;
+        Q.f = f; Q.pts = f->t_us; Q.live = __atomic_load_n(&g_video, __ATOMIC_RELAXED);
+        pthread_cond_signal(&Q.cv);
+    }
+    pthread_mutex_unlock(&P.mu);
+}
+
+static void *caster(void *arg) {
+    (void)arg;
+    pthread_mutex_lock(&P.mu);
+    for (;;) {
+        while (!Q.f && !P.quit) pthread_cond_wait(&Q.cv, &P.mu);
+        if (P.quit) break;
+        const field_t *f = Q.f;
+        const uint64_t pts = Q.pts;
+        const int live = Q.live;
+        pthread_mutex_unlock(&P.mu);
+        cast_publish(f, pts, live);
+        pthread_mutex_lock(&P.mu);
+        Q.f = NULL; P.casting = 0;
+    }
+    pthread_mutex_unlock(&P.mu);
+    return NULL;
 }
 
 static void *scaler(void *arg) {
@@ -316,6 +353,7 @@ static void *scaler(void *arg) {
             if (ok) { g_out.shown++; g_out.lat_sum += lat; if (lat > g_out.lat_max) g_out.lat_max = lat; }
             g_out.scale_us += busy;
         } else if (b) screen_put_back(b);
+        if (state == SHOW) cast_hand(f);
         pthread_mutex_lock(&P.mu);
         /* a field we gave up on (no buffer) may still be growing: it is ours until it ends */
         while (P.state[i] == GROWING && !P.quit) pthread_cond_wait(&P.cv, &P.mu);
@@ -378,7 +416,7 @@ static void field_begin(void) {
     const int lower = parity_next(&V.parity, D.vs_frac);
     V.hsync0 = D.hsync_count; V.lines = 0; V.f = NULL;
     pthread_mutex_lock(&P.mu);
-    if (P.begun - P.taken < FIELDS) {
+    if (field_slot_free(P.begun, P.taken, P.casting, P.cast)) {
         V.slot = P.begun % FIELDS;
         V.f = &P.f[V.slot];
         V.f->h = D.out_h == 288 ? 288 : 240;
@@ -908,8 +946,6 @@ static int still_wanted(void) {
     return !g_exit;
 }
 
-static int g_video = 1;                 /* status()'s verdict; atomic */
-
 static void tone_read(void);
 
 /* For the HUD's thread, every 200 ms: the lines on time of the last second. Not the fields status() calls clear: a
@@ -1109,8 +1145,8 @@ int main(int argc, char **argv) {
         return 2;
     }
 
-    int rc = 1, scaling = 0, cleaning = 0, pacing = 0;
-    pthread_t th, cl, pa;
+    int rc = 1, scaling = 0, cleaning = 0, pacing = 0, casting = 0;
+    pthread_t th, cl, pa, ca;
     if (file && !(g_file = fopen(file, "rb"))) { perror(file); return 1; }
     if (!file && radio_open() < 0) return 1;
     const int fast = !file && g_auto && !fixed_flags;
@@ -1127,6 +1163,12 @@ int main(int argc, char **argv) {
     D.xc_on = set.cross_colour;
     D.late_core = g_calm;
     if (screen_open(g_width, g_height, still_wanted) < 0) goto out;
+    if (g_status) {
+        const char *root = getenv("TG_RUN_ROOT");
+        char cast_path[300];
+        snprintf(cast_path, sizeof cast_path, "%s/analog/%s", root && *root ? root : TG_PATH_RUN, TG_CAST_SOCKET);
+        (void)cast_open(cast_path, set.shape == PIC_SHAPE_169);
+    }
     show_black();
     int h, v;
     if (g_status) beside_status(g_clock, sizeof g_clock, "radio-clock");
@@ -1139,6 +1181,8 @@ int main(int argc, char **argv) {
     pacing = 1;
     if (pthread_create(&th, NULL, scaler, NULL) != 0) goto out;
     scaling = 1;
+    if (pthread_create(&ca, NULL, caster, NULL) != 0) goto out;
+    casting = 1;
     if (later_start() < 0) goto out;
     if (!fixed_flags) {
         flags = (set.wide ? RADIO_FLAGS_20 : RADIO_FLAGS)
@@ -1227,9 +1271,10 @@ int main(int argc, char **argv) {
 out:
     pthread_mutex_lock(&C.mu); C.end = 1; pthread_cond_broadcast(&C.cv); pthread_mutex_unlock(&C.mu);
     if (cleaning) pthread_join(cl, NULL);
-    if (scaling) {
-        pthread_mutex_lock(&P.mu); P.quit = 1; pthread_cond_broadcast(&P.cv); pthread_mutex_unlock(&P.mu);
-        pthread_join(th, NULL);
+    if (scaling || casting) {
+        pthread_mutex_lock(&P.mu); P.quit = 1; pthread_cond_broadcast(&P.cv); pthread_cond_broadcast(&Q.cv); pthread_mutex_unlock(&P.mu);
+        if (scaling) pthread_join(th, NULL);
+        if (casting) pthread_join(ca, NULL);
     }
     if (pacing) {
         pthread_mutex_lock(&G.mu); G.quit = 1; pthread_mutex_unlock(&G.mu);
@@ -1238,6 +1283,7 @@ out:
     hud_stop();
     later_stop();
     trim_close();
+    cast_close();
     screen_close();
     radio_close();
     fflush(NULL);

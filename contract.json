@@ -220,6 +220,21 @@
     "most_ppm": 250
   },
 
+  "cast": {
+    "$comment": "The clean analog picture for Screen Cast (view/cast.c, cast.h): a Unix stream socket (socket) in the mod's run directory (run/analog). A viewer gets the frame ring as one memfd (SCM_RIGHTS): a 64-byte header (magic 0x54474331, version, slots, width, height, stride, slot_size, fps, latest_seq), then slots of slot_size bytes, each a 64-byte head (seq, 0 while written; pts_us, when the field's last samples arrived, CLOCK_MONOTONIC) and an NV12 frame (Y width x height, then interleaved UV). A frame is one decoded field, interpolated to width x height_43 or width x height_169, at most fps a second while a viewer is connected, or every field (fps_high, bob: each field's lines placed at their own height) while any viewer asked for it by sending the byte fps_high (the byte fps asks for fps again; the header's fps is fps_high, the most this Analog publishes), idle_fps with no signal, for at most clients_max viewers; never UI or HUD.",
+    "socket": "cast.sock",
+    "magic": 1413956401,
+    "version": 1,
+    "width": 640,
+    "height_43": 480,
+    "height_169": 360,
+    "max_height": 480,
+    "slots": 3,
+    "fps": 30,
+    "fps_high": 60,
+    "idle_fps": 10,
+    "clients_max": 4
+  },
   "power": {
     "$comment": "Power save (power_watch.c, view/service.c, view/ddr.c, README.md \"Power save\"). ddr_devfreq: 0.8, 2, 3.2 and 4 GHz on Goggles 3, 4 GHz by DJI; at 0.8 GHz the display underflows; 1.6, 2.4, 3.2 and 3.733 GHz on the Goggles N3, 3.733 GHz by DJI. ddr_hz 0: no value known. sysmode_client: dji_glasses' own client (host id 0x1c00, interface mode 1, so the call returns at once); a second handle with that host id would take its callbacks from libapp_util. 0: not known, and power save does nothing. off_level: the power key's level; 5, the low-battery path, left the power key dead. buzzer_*: libapp_util's BuzzerManager on the Goggles 3's 01.00.1600 and the N3's 01.00.1500 (BuzzerManager::playBack): its policy pointer at buzzer_policy, a SoundWithBuzzerPolicy whose gs_buzzer context is at buzzer_context; its mute byte (set in a charger boot) at buzzer_mute. 0: not known, and the note goes through BuzzerManager::playBack.",
     "request_file": "power-want",
