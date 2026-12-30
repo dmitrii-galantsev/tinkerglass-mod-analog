@@ -139,6 +139,14 @@ static void asleep_still_after_a_killed_service(void) {
     CHECK(gfsk_quiet() == 0 && asleep_by_us() && g_nlevels == 1);
     CHECK(gfsk_quiet() == 0 && asleep_by_us() && g_nlevels == 1);
 }
+static void left_asleep_when_it_does_not_confirm_again(void) {
+    fresh();
+    CHECK(gfsk_quiet() == 0 && asleep_by_us());
+    g_deaf = 1;                                     /* asleep, it still clocks transfers for a while */
+    CHECK(gfsk_quiet() == 0 && asleep_by_us());
+    __system_property_set("dji.gfsk_agent_service", "1");
+    CHECK(gfsk_quiet() == 0 && held());             /* awake and the same: it hangs */
+}
 static void waits_for_an_agent_still_stopping(void) {
     fresh();
     g_takes = 5;
@@ -235,7 +243,7 @@ int main(void) {
     snprintf(g_reset, sizeof g_reset, "%s/reset", dir);
     snprintf(g_amp, sizeof g_amp, "%s/amp", dir);
     snprintf(g_sync, sizeof g_sync, "%s/sync", dir);
-    asleep_once_the_agent_is_gone(); asleep_wherever_its_transfers_start(); asleep_still_after_a_killed_service(); waits_for_an_agent_still_stopping(); back_with_the_agent();
+    asleep_once_the_agent_is_gone(); asleep_wherever_its_transfers_start(); asleep_still_after_a_killed_service(); left_asleep_when_it_does_not_confirm_again(); waits_for_an_agent_still_stopping(); back_with_the_agent();
     held_in_reset_when_not_heard(); held_in_reset_when_the_level_is_not_taken(); held_in_reset_already();
     left_alone_under_an_agent_that_stays(); back_when_a_pin_is_missing();
     held_in_reset_when_only_a_queued_answer_comes(); held_in_reset_when_a_queued_answer_comes_late(); asleep_after_a_read_cut_short(); asleep_when_its_first_frame_wraps_and_another_follows();
