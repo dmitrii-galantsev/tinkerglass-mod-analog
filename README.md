@@ -12,6 +12,10 @@ Status: **stable** on the Goggles 3 with firmware 01.00.1600 (build 38460), **ne
 transmitter, on the bench and in flight. What was validated and what was not is in
 [docs/safety.md](https://github.com/tinkerglass-org/tinkerglass/blob/main/docs/safety.md).
 
+This build, 0.10.0+tg.1, adds to it: picture profiles, sliders and `picture_calm`, the clean picture for
+Screen Cast, [IQ capture](#iq-capture) and the wear sensor switch, and it records by itself unless `auto_rec` is off. No
+real colour picture was judged on the goggles with `film` or `picture_calm` on.
+
 ## Using it
 
 1. Middle button > **Status** > **Switch** > **Analog**. If a channel is remembered it tunes straight to it; on the first
@@ -88,11 +92,18 @@ run. Not tried on a Goggles N3 or with a PAL camera.
 
 In More > tinkerglass > Mods > Analog FPV (or `tg config analog key=value`):
 
+On the goggles the mod page has a row per group: **Picture** (`film`, the sliders and `picture_calm`,
+its row showing how many are on), **Reception HUD** (`hud_side`, `hud_vpos`, `hud_size`, its row showing the side),
+**Signal filters** (`click_filter`, `channel_filter`, `cross_colour`, `weak_recovery`, `steady_black`, `weak_picture`,
+`sync_flywheel`, `hold_lost_lines`, `temporal_filter`, `grain_filter`, `search_on_open`, `cp_offload`, its row
+showing how many are active), **Power save** (`power_save`, `power_off`, `power_wear`, `power_volume`); `auto_rec`,
+`bandwidth`, `antennas` and `picture_shape` stay on the mod's own page.
+
 | Setting | Default | What it does |
 |---|---|---|
 | `film` | Off | **Picture profile**, applied live. `Off` keeps the stock picture. `Skyzone` approximates the tone and colour of paired indoor DVR recordings, not the optics or display. It maps the stock video levels with a curve and a colour matrix, then uses a fixed pattern to distribute fractional brightness levels without alternating between fields. It cannot restore clipped detail. `Soft` and `Strong` operate before clipping instead, with gentler limits on saturated colours to avoid a sudden brightness jump. On Goggles 3 (01.00.1600, 2026-12-26) `Skyzone` switched live on noise and took about 5 % of one core more than `Off`; no real colour picture has been checked on the goggles. |
 | `brightness`, `contrast`, `saturation`, `hue` | 0, 100 %, 100 %, 0° | Sliders on top of any `film`, applied live. Profile and sliders are folded into one table and one matrix, so their time does not depend on the values; with `film=Off` and neutral sliders the step is skipped and the picture is stock, bit for bit. They work after the 8-bit pack and cannot bring back clipped detail. Closest to the Skyzone recordings from `film=Off`: brightness 10, contrast 90, hue 5 (mean RGB error 5.6 of 255 against 4.4 for `Skyzone` and 10.2 untouched, on 17 frames of the first recording that were not used for the fit). |
-| `auto_rec` | off | A recording starts when the picture locks and stops once it has been gone for 5 s ("Recording by itself" below). |
+| `auto_rec` | on | A recording starts when the picture locks and stops once it has been gone for 5 s ("Recording by itself" below). On is this build's choice; upstream's default is off. |
 | `bandwidth` | 20 MHz | 20 MHz has less grain and stronger colour on a weak link; 10 MHz leaves the radio more spare time. The picture starts again within a second when it changes. |
 | `antennas` | All four | All four antennas combined on the goggles, the best two, or the best one alone. The picture starts again within a second when it changes. |
 | `picture_shape` | 4:3 | `16:9` fills the whole panel (1920x1080), for a camera that sends 16:9: in an analog signal it looks squeezed in 4:3 (1440x1080). `Native 2x` centres 1280x960 with doubled pixels across and exact 2x NTSC height (4:3 on PAL), keeping the OSD crisp. `Small` centres 1024x768, 4:3 and 29 % smaller each way, with the flight controller's OSD in it and in recordings too; its upper rows wait longer for the panel (calculated: up to 4 ms with NTSC, 5 ms with PAL), which runs down a lower picture faster than the camera sends it. The signal does not say which it is. The picture starts again a second or two after it changes. |
