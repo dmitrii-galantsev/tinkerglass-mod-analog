@@ -235,6 +235,18 @@
     "idle_fps": 10,
     "clients_max": 4
   },
+  "iqcap": {
+    "$comment": "A short copy of the receive stream on request (view/iqcap.c, README.md \"IQ capture\"). dir: RAM (tmpfs) for requests, status and RAM captures, made by the viewer. sd_mount: where the goggles mount the card; sd_dir: captures copied there (dest=sd), names iq-<id>.*. A request older than stale_ms is refused. Bytes: at most max_bytes, and mem_margin_bytes must stay available; the card must keep sd_margin_bytes free.",
+    "dir": "/mnt/tg-analog-iq",
+    "sd_mount": "/mnt/media_rw/sdcard0",
+    "sd_dir": "/mnt/media_rw/sdcard0/TINKERGLASS/IQ",
+    "min_ms": 100,
+    "max_ms": 3000,
+    "stale_ms": 5000,
+    "max_bytes": 100663296,
+    "mem_margin_bytes": 50331648,
+    "sd_margin_bytes": 268435456
+  },
   "power": {
     "$comment": "Power save (power_watch.c, view/service.c, view/ddr.c, README.md \"Power save\"). ddr_devfreq: 0.8, 2, 3.2 and 4 GHz on Goggles 3, 4 GHz by DJI; at 0.8 GHz the display underflows; 1.6, 2.4, 3.2 and 3.733 GHz on the Goggles N3, 3.733 GHz by DJI. ddr_hz 0: no value known. sysmode_client: dji_glasses' own client (host id 0x1c00, interface mode 1, so the call returns at once); a second handle with that host id would take its callbacks from libapp_util. 0: not known, and power save does nothing. off_level: the power key's level; 5, the low-battery path, left the power key dead. buzzer_*: libapp_util's BuzzerManager on the Goggles 3's 01.00.1600 and the N3's 01.00.1500 (BuzzerManager::playBack): its policy pointer at buzzer_policy, a SoundWithBuzzerPolicy whose gs_buzzer context is at buzzer_context; its mute byte (set in a charger boot) at buzzer_mute. 0: not known, and the note goes through BuzzerManager::playBack.",
     "request_file": "power-want",
