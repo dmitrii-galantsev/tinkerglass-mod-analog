@@ -191,6 +191,16 @@
 #define TG_CAST_IDLE_FPS 10
 #define TG_CAST_CLIENTS_MAX 4
 
+#define TG_IQCAP_DIR "/mnt/tg-analog-iq"
+#define TG_IQCAP_SD_MOUNT "/mnt/media_rw/sdcard0"
+#define TG_IQCAP_SD_DIR "/mnt/media_rw/sdcard0/TINKERGLASS/IQ"
+#define TG_IQCAP_MIN_MS 100
+#define TG_IQCAP_MAX_MS 3000
+#define TG_IQCAP_STALE_MS 5000
+#define TG_IQCAP_MAX_BYTES 100663296
+#define TG_IQCAP_MEM_MARGIN_BYTES 50331648
+#define TG_IQCAP_SD_MARGIN_BYTES 268435456
+
 #define TG_POWER_REQUEST_FILE "power-want"
 #define TG_POWER_NOHOLD_FILE "/dev/analog-power-nohold"
 #define TG_POWER_DDR_DEVFREQ "/sys/class/devfreq/scmi_dev.3"
